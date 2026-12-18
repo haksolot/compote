@@ -10,24 +10,25 @@ compote new Hello
 cd Hello
 ```
 
-compote creates a Swift package:
+The first time, compote asks for your organization ID: a reverse-DNS prefix that you
+own, such as `com.yourname`. The app's bundle ID becomes `com.yourname.Hello`. compote
+remembers it for your next projects; pass `--org-id` to use another one.
+
+compote creates a Swift package and a git repository:
 
 ```
 Hello/
 ├── Package.swift
-├── compote.yml              # app settings (bundle ID, icon, …)
+├── compote.yml              # app settings (bundle ID, icon, environments, …)
+├── README.md
 └── Sources/Hello/
     ├── HelloApp.swift       # the @main App
-    └── ContentView.swift    # your first view
+    ├── ContentView.swift    # your first view
+    └── AppEnvironment.swift # reads the values of the selected environment
 ```
 
-Open `compote.yml` and replace the bundle ID with one of your own, for example
-`com.yourname.Hello`. `com.example.*` IDs may be rejected by Apple.
-
-```yaml
-version: 1
-bundleID: com.yourname.Hello
-```
+Other templates: `-t tabs` (tab bar, list with navigation, settings) and `-t widget`
+(app and home screen widget).
 
 ## Prepare the iPhone
 
@@ -70,6 +71,14 @@ Open the app from the Home Screen.
 Edit `Sources/Hello/ContentView.swift`, then run `compote dev` again. Only what changed
 is rebuilt, and the app is reinstalled.
 
+To see what the app logs, run this in another terminal while you use it:
+
+```bash
+compote logs
+```
+
+The template's `ContentView` logs with `Logger`; your messages appear as you tap.
+
 > [!WARNING]
 > With a free Apple ID, installed apps stop launching after **7 days**. Run `compote dev`
 > again to re-sign and reinstall them.
@@ -78,5 +87,6 @@ is rebuilt, and the app is reinstalled.
 
 - Add an icon, custom `Info.plist` keys, entitlements or app extensions:
   [Configuration](configuration.md).
+- Build dev and prod variants of the app: [Environments](configuration.md#environments).
 - Build an `.ipa` to share: `compote dev build --sign --ipa`.
 - Something went wrong? See [Troubleshooting](troubleshooting.md).

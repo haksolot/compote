@@ -247,6 +247,7 @@ let package = Package(
                 .product(name: "SWBUtil", package: "swift-build"),
                 .product(name: "SwiftASN1", package: "swift-asn1"),
                 .product(name: "Superutils", package: "xtool-core"),
+                .product(name: "libimobiledevice", package: "xtool-core"),
                 .product(name: "Yams", package: "Yams"),
             ],
             cSettings: cSettings,

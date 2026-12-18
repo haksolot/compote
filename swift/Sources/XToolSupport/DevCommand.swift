@@ -23,6 +23,11 @@ struct PackOperation {
             help: "Xcode scheme to build (overrides compote.yml)"
         ) var scheme: String?
 
+        @Option(
+            name: .customLong("env"),
+            help: "Environment from compote.yml to build (defaults to its defaultEnvironment)"
+        ) var environment: String?
+
         init() {}
 
         // this is load bearing: synthesized init doesn't work with ArgumentParser
@@ -30,10 +35,12 @@ struct PackOperation {
             configuration: BuildConfiguration,
             verbose: Bool = false,
             scheme: String? = nil,
+            environment: String? = nil,
         ) {
             self.configuration = configuration
             self.verbose = verbose
             self.scheme = scheme
+            self.environment = environment
         }
     }
 
@@ -52,7 +59,10 @@ struct PackOperation {
     func run<R>(
         _ body: (ProjectBuildResult, BuildCoordinator) async throws -> R
     ) async throws -> R {
-        let project = try await XToolProject.discover(start: URL(filePath: "."))
+        let project = try await XToolProject.discover(
+            start: URL(filePath: "."),
+            environment: buildOptions.environment
+        )
 
         try await EnsureSDKOperation(quiet: true).run()
 

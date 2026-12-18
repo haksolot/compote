@@ -31,7 +31,7 @@ command, and every failure tells the user what to do next.
 - [ ] Migrate `~/.config/xtool` automatically on first run
 
 ### Debug & logs
-- [ ] `compote logs`: stream the app's own logs (filter syslog / OSLog by process)
+- [x] `compote logs`: stream the app's own logs, without framework noise
 - [ ] Crash reports: pull and symbolicate `.ips` files from the device
 - [ ] Developer Mode and Developer Disk Image handled automatically (iOS 17+ tunnel)
 - [ ] `compote debug`: attach lldb to the app via debugserver
@@ -39,10 +39,14 @@ command, and every failure tells the user what to do next.
 ### Real-world projects
 Already supported by the code inherited from xtool; to be tested on Linux with real projects:
 - [ ] App icon, Info.plist keys and entitlements (`iconPath`, `infoPath`, `entitlementsPath`)
-- [ ] App extensions such as widgets (`extensions`)
+- [x] App extensions such as widgets (`extensions`), tested with the widget template
 - [ ] Existing `.xcodeproj` / `.xcworkspace` (`project`, `scheme`)
 
 To build:
+- [x] Project templates: `compote new -t app|tabs|widget`, org ID remembered, git init
+- [x] Environments (dev/staging/prod): bundle ID, name, icon, Info.plist and runtime
+      values per environment, `--env`
+- [x] Info.plist keys and display name directly in `compote.yml`
 - [ ] Asset catalogs on Linux (`actool` replacement, see xtool #502)
 
 ### Fast dev loop

@@ -17,6 +17,7 @@ extension SwiftPMBuildDescriber {
             resources: schema.resources ?? [],
             iconPath: schema.iconPath,
             entitlementsPath: schema.entitlementsPath,
+            extraInfo: Self.extraInfo(from: schema),
         )
         let extensions = try (schema.extensions ?? []).map { ext in
             let product = try libraryProduct(in: project, matching: ext.product)
@@ -28,9 +29,19 @@ extension SwiftPMBuildDescriber {
                 resources: ext.resources ?? [],
                 iconPath: nil,
                 entitlementsPath: ext.entitlementsPath,
+                extraInfo: [:],
             )
         }
         return [app] + extensions
+    }
+
+    /// Info.plist entries from compote.yml (`info`, `displayName`), as property list objects.
+    static func extraInfo(from schema: PackSchema) -> [String: Any] {
+        var info = (schema.info ?? [:]).mapValues(\.propertyListObject)
+        if let displayName = schema.displayName {
+            info["CFBundleDisplayName"] = displayName
+        }
+        return info
     }
 
     private func libraryProduct(in project: XPIF.Project, matching expected: String?) throws -> XPIF.Target {
@@ -58,6 +69,8 @@ struct ProjectProduct {
     var resources: [String]
     var iconPath: String?
     var entitlementsPath: String?
+    /// Info.plist entries from compote.yml, applied over the file at `infoPath`.
+    var extraInfo: [String: Any] = [:]
 
     var targetName: String { "\(product)-\(isExtension ? "Extension" : "App")" }
 
@@ -70,6 +83,7 @@ struct ProjectProduct {
             plist = try (PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
                 .orThrow(Console.Error("Info.plist has invalid format: expected a dictionary."))
         }
+        plist.merge(extraInfo) { _, new in new }
         if let iconPath {
             plist["CFBundleIconFile"] = URL(fileURLWithPath: iconPath).deletingPathExtension().lastPathComponent
         }

@@ -31,7 +31,9 @@ enum XToolProject {
         }
     }
 
-    static func discover(start directory: URL) async throws -> XToolProject {
+    /// Finds the project in `directory`, applying the named environment from compote.yml
+    /// (or its `defaultEnvironment` when `environment` is nil).
+    static func discover(start directory: URL, environment: String? = nil) async throws -> XToolProject {
         // TODO: support running inside a child directory
         let configPath = ["compote.yml", "xtool.yml"]
             .map { directory.appendingPathComponent($0) }
@@ -41,10 +43,15 @@ enum XToolProject {
 
         let rootDirectory = configPath.deletingLastPathComponent()
 
-        let schema: PackSchema = if hasSchema {
+        var schema: PackSchema = if hasSchema {
             try await PackSchema(url: configPath)
         } else {
             .default
+        }
+        let resolved = try schema.resolvingEnvironment(environment)
+        schema = resolved.schema
+        if let selected = resolved.environment {
+            d.out.print("Environment: \(selected)")
         }
         let base = Base(rootDirectory: rootDirectory, schema: schema)
         let project = try await base.project()

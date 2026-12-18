@@ -17,6 +17,7 @@ No Mac. No third-party servers.
 ```bash
 compote new Hello && cd Hello
 compote dev        # build → sign → install on your USB-connected iPhone
+compote logs       # stream the app's logs
 ```
 
 compote cross-compiles real arm64 iOS apps with the Swift toolchain and Apple's iOS SDK
@@ -35,6 +36,9 @@ compote is a fork of [xtool](https://github.com/xtool-org/xtool) built around on
   retries automatically, so a login doesn't fail halfway through two-factor
   authentication.
 - **Your credentials only go to Apple.**
+- **Made for day-to-day work.** Project templates (app, tabs, widget), dev/staging/prod
+  environments, `compote logs` to follow your app's logs, and `compote doctor` to
+  diagnose your setup.
 
 Read [How it works](docs/how-it-works.md) for the details, including exactly what is
 downloaded and stored.
@@ -62,7 +66,7 @@ Developer Mode and trust your certificate on the iPhone: the
 |---|---|
 | [Installation](docs/installation.md) | Prerequisites, compote, Apple ID, iOS SDK |
 | [Getting started](docs/getting-started.md) | Your first app on your iPhone |
-| [Configuration](docs/configuration.md) | `compote.yml` reference: icon, Info.plist, entitlements, extensions |
+| [Configuration](docs/configuration.md) | `compote.yml` reference: icon, Info.plist, extensions, dev/prod environments |
 | [Commands](docs/commands.md) | Every command and its options |
 | [How it works](docs/how-it-works.md) | Build pipeline, local Anisette, privacy |
 | [Troubleshooting](docs/troubleshooting.md) | Common errors and fixes |

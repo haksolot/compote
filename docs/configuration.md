@@ -18,6 +18,11 @@ resources:
 
 ## Keys
 
+> [!NOTE]
+> For Xcode projects (`project:` pointing to an `.xcodeproj` or `.xcworkspace`), the
+> app's settings come from the Xcode project: compote only reads `version`, `project`
+> and `scheme`.
+
 | Key | Type | Description |
 |---|---|---|
 | `version` | integer | **Required.** Schema version. Only `1` exists. |
@@ -29,8 +34,12 @@ resources:
 | `infoPath` | string | `Info.plist` whose keys are merged into the generated one. |
 | `entitlementsPath` | string | Entitlements file to sign the app with. |
 | `iconPath` | string | App icon. Must be a `.png`. |
+| `displayName` | string | Name shown under the app icon (`CFBundleDisplayName`). |
+| `info` | dictionary | Info.plist keys, written in YAML. Take precedence over `infoPath`. |
 | `resources` | list of strings | Files or folders copied into the app bundle. |
 | `extensions` | list | App extensions (widgets, share extensions, …). See below. |
+| `environments` | dictionary | Variants of the app, such as dev and prod. See [Environments](#environments). |
+| `defaultEnvironment` | string | Environment used when `--env` isn't given. |
 | `skipLSP` | boolean | Don't create `.bsp/compote.json` (editor integration) automatically. |
 
 ### `extensions`
@@ -50,6 +59,70 @@ extensions:
   - product: HelloWidget
     infoPath: Widget/Info.plist
 ```
+
+### `info`
+
+```yaml
+info:
+  NSCameraUsageDescription: Scans QR codes
+  ITSAppUsesNonExemptEncryption: false
+  UIBackgroundModes: [audio]
+```
+
+Values can be strings, booleans, numbers, lists or dictionaries.
+
+## Environments
+
+Environments build variants of the same app, for example one talking to a test server
+and one to production. Select one with `--env`:
+
+```yaml
+version: 1
+bundleID: com.yourname.Hello
+displayName: Hello
+
+environments:
+  dev:
+    bundleIDSuffix: .dev          # com.yourname.Hello.dev: installs next to the main app
+    displayName: Hello Dev
+    iconPath: Resources/AppIcon-dev.png
+    values:
+      API_URL: https://dev.example.com
+  prod:
+    values:
+      API_URL: https://api.example.com
+
+defaultEnvironment: dev
+```
+
+```bash
+compote dev --env prod
+```
+
+An environment can set:
+
+| Key | Type | Description |
+|---|---|---|
+| `bundleID` | string | Replaces the app's bundle ID. |
+| `bundleIDSuffix` | string | Appended to the top-level `bundleID`. Ignored when `bundleID` is set. |
+| `displayName`, `iconPath`, `infoPath`, `entitlementsPath` | string | Replace the top-level value. |
+| `info` | dictionary | Info.plist keys, merged over the top-level `info`. |
+| `values` | dictionary of strings | Values the app reads at runtime. |
+
+The environment's name and values are stored in the app's Info.plist under
+`CompoteEnvironment`. Projects created with `compote new` include a helper to read them:
+
+```swift
+AppEnvironment.name               // "dev"
+AppEnvironment.value("API_URL")   // "https://dev.example.com"
+```
+
+> [!WARNING]
+> Values end up in the app bundle in plain text. Don't put secrets in them.
+
+> [!NOTE]
+> With a free Apple ID, each environment with its own bundle ID uses one of your 3
+> app slots on the device and one of your 10 App IDs per week.
 
 ## Editor support
 
