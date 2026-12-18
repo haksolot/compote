@@ -1,73 +1,36 @@
-# xtool
+# compote, Swift implementation
 
-Cross-platform Xcode replacement. Build and deploy iOS apps with SwiftPM on Linux, Windows, and macOS.
+This folder is the current implementation of compote, forked from
+[xtool](https://github.com/xtool-org/xtool) with its full git history.
 
-> [!IMPORTANT]
->
-> You're currently looking at a **beta** v2.x branch. The work here is experimental and pre-release. There are no stability guarantees until a non-prerelease 2.0.0 is tagged.
+For installation and usage, see the [main README](../README.md) and the
+[documentation](../docs/README.md).
 
-## Overview
-
-xtool is a cross-platform (Linux/WSL/macOS) tool that replicates Xcode functionality with open standards.
-
-✅ Build a SwiftPM package into an iOS app
-
-✅ Sign and install iOS apps
-
-✅ Interact with Apple Developer Services programmatically
-
-## Getting Started
-
-1. Follow the guide to install `xtool`
-    - [Installation (Linux/Windows)](https://xtool.sh/documentation/xtooldocs/installation-linux)
-    - [Installation (macOS)](https://xtool.sh/documentation/xtooldocs/installation-macos)
-2. Create and run your first xtool-powered app by following the [tutorial](https://xtool.sh/tutorials/xtooldocs/first-app)!
-
-## Examples
-
-### Screenshot
-
-![A screenshot of xtool being invoked from VSCode](Documentation/xtool.docc/Resources/Cover.png)
-
-### Command line interface
+## Build
 
 ```bash
-$ xtool --help
-OVERVIEW: Cross-platform Xcode replacement
-
-USAGE: xtool <subcommand>
-
-OPTIONS:
-  -h, --help              Show help information.
-
-CONFIGURATION SUBCOMMANDS:
-  setup                   Set up xtool for iOS development
-  auth                    Manage Apple Developer Services authentication
-  sdk                     Manage the Darwin Swift SDK
-
-DEVELOPMENT SUBCOMMANDS:
-  new                     Create a new xtool SwiftPM project
-  dev                     Build and run an xtool SwiftPM project
-  ds                      Interact with Apple Developer Services
-
-DEVICE SUBCOMMANDS:
-  devices                 List devices
-  install                 Install an ipa file to your device
-  uninstall               Uninstall an installed app
-  launch                  Launch an installed app
-
-  See 'xtool help <subcommand>' for detailed help.
+swift build --product compote -c release
 ```
 
-### Library
+Or build and install with [`../scripts/install.sh`](../scripts/install.sh). The binary
+needs the `*.bundle` folders from the build output next to it.
 
-You can consume xtool itself as a Swift Package, to enable your own app to interact with Apple Developer Services, iOS devices, and more. You can use this by adding `XKit` or `XToolSupport` as a SwiftPM dependency.
+## What differs from xtool
 
-Note: while we aim to uphold semver semantics on the CLI interface (breaking change = major version bump), the Swift interface does not offer the same guarantees.
+- Local Anisette generation (from xtool [#443](https://github.com/xtool-org/xtool/pull/443)),
+  with [swift-anisette](https://github.com/KishanBagaria/swift-anisette) vendored in
+  [`Vendor/`](Vendor/) and patched to build on Linux.
+- Retries on transient 502/503/504 responses from Apple (from xtool
+  [#526](https://github.com/xtool-org/xtool/pull/526)).
+- Renamed to `compote`: `compote.yml` (`xtool.yml` is still read), `~/.config/compote`,
+  `~/.cache/compote`, `<project>/compote/`.
 
-```swift
-// package dependency:
-.package(url: "https://github.com/xtool-org/xtool", .upToNextMinor(from: "1.2.0"))
-// target dependency:
-.product(name: "XKit", package: "xtool")
-```
+Internal module names (`XKit`, `XToolSupport`, …) are unchanged to keep merging upstream
+changes easy.
+
+## Inherited files
+
+Some files still describe xtool and are kept for reference while this implementation
+exists: [`README.xtool.md`](README.xtool.md), [`Documentation/`](Documentation/),
+[`CONTRIBUTING.md`](CONTRIBUTING.md), and the GitHub configuration in `.github/`, which
+GitHub ignores outside the repository root.

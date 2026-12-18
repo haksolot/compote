@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Build compote from source and install it for the current user.
+#
+#   ./scripts/install.sh              # build and install to ~/.local
+#   PREFIX=/opt/compote ./scripts/install.sh
+#
+# Installs the binary and its resource bundles to $PREFIX/lib/compote and links
+# $PREFIX/bin/compote to it. The bundles must stay next to the binary.
+set -euo pipefail
+
+PREFIX="${PREFIX:-$HOME/.local}"
+LIB_DIR="$PREFIX/lib/compote"
+BIN_DIR="$PREFIX/bin"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SWIFT_DIR="$REPO_ROOT/swift"
+MIN_SWIFT="6.4"
+
+bold() { printf '\033[1m%s\033[0m\n' "$*"; }
+ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
+warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
+fail() { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
+
+version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]; }
+
+bold "Checking prerequisites"
+
+[ "$(uname -s)" = "Linux" ] || fail "This script supports Linux only."
+
+command -v swift >/dev/null || fail "Swift not found. Install Swift $MIN_SWIFT+ from https://swift.org/install/linux"
+swift_version="$(swift --version 2>&1 | sed -nE 's/.*Swift version ([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/p' | head -1)"
+[ -n "$swift_version" ] || fail "Could not read the Swift version."
+version_ge "$swift_version" "$MIN_SWIFT" || fail "Swift $swift_version found, $MIN_SWIFT+ required."
+ok "Swift $swift_version"
+
+if command -v usbmuxd >/dev/null; then
+    ok "usbmuxd installed"
+    if command -v systemctl >/dev/null && ! systemctl is-active --quiet usbmuxd 2>/dev/null; then
+        warn "usbmuxd is not running yet. It starts automatically when an iPhone is plugged in."
+    fi
+else
+    warn "usbmuxd not found: compote needs it to talk to the iPhone over USB."
+    if command -v pacman >/dev/null; then warn "  Install it with: sudo pacman -S usbmuxd"
+    elif command -v apt-get >/dev/null; then warn "  Install it with: sudo apt-get install usbmuxd"
+    elif command -v dnf >/dev/null; then warn "  Install it with: sudo dnf install usbmuxd"
+    fi
+fi
+
+bold "Building compote (release). The first build takes 10-20 minutes."
+swift build --package-path "$SWIFT_DIR" --product compote -c release
+bin_path="$(swift build --package-path "$SWIFT_DIR" --product compote -c release --show-bin-path)"
+[ -x "$bin_path/compote" ] || fail "Build finished but $bin_path/compote is missing."
+ok "Built $bin_path/compote"
+
+bold "Installing to $LIB_DIR"
+mkdir -p "$LIB_DIR" "$BIN_DIR"
+tmp_dir="$(mktemp -d "$PREFIX/lib/.compote-install.XXXXXX")"
+trap 'rm -rf "$tmp_dir"' EXIT
+cp -a "$bin_path/compote" "$tmp_dir/"
+shopt -s nullglob
+bundles=("$bin_path"/*.bundle "$bin_path"/*.resources)
+shopt -u nullglob
+[ ${#bundles[@]} -gt 0 ] || fail "No resource bundles found next to the binary."
+cp -a "${bundles[@]}" "$tmp_dir/"
+rm -rf "$LIB_DIR"
+mv "$tmp_dir" "$LIB_DIR"
+trap - EXIT
+ln -sfn "$LIB_DIR/compote" "$BIN_DIR/compote"
+ok "Installed $("$BIN_DIR/compote" --version)"
+
+case ":$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *) warn "$BIN_DIR is not in your PATH. Add it to your shell profile." ;;
+esac
+
+bold "Next steps"
+cat <<EOF
+  1. Log in with your Apple ID:   compote auth
+  2. Install the iOS SDK from Xcode.xip (https://developer.apple.com/download/all/?q=Xcode):
+                                  compote sdk install ~/Downloads/Xcode_XX.X.xip
+  3. Create and run an app:       compote new Hello && cd Hello && compote dev
+EOF

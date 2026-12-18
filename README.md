@@ -1,0 +1,97 @@
+<div align="center">
+
+# compote 🍎
+
+**Build, sign and run native iOS apps from Linux.**<br>
+No Mac. No third-party servers.
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Platform: Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)](docs/installation.md)
+[![Swift 6.4+](https://img.shields.io/badge/Swift-6.4%2B-F05138?logo=swift&logoColor=white)](https://swift.org/install/linux)
+[![Rust: preview](https://img.shields.io/badge/Rust-preview-B7410E?logo=rust&logoColor=white)](rust/)
+[![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](ROADMAP.md)
+
+</div>
+
+```bash
+compote new Hello && cd Hello
+compote dev        # build → sign → install on your USB-connected iPhone
+```
+
+compote cross-compiles real arm64 iOS apps with the Swift toolchain and Apple's iOS SDK
+(extracted from your own `Xcode.xip`), signs them with your Apple ID (a free account
+works), and installs them on your iPhone or iPad.
+
+## Why compote
+
+compote is a fork of [xtool](https://github.com/xtool-org/xtool) built around one rule:
+**everything runs on your machine.**
+
+- **Local Anisette.** Apple's login requires device headers called Anisette. Other Linux
+  tools fetch them from a public third-party server, which is often down. compote
+  generates them locally, in under a second, by emulating Apple's own code.
+- **Reliable login.** Apple's login service intermittently answers HTTP 503. compote
+  retries automatically, so a login doesn't fail halfway through two-factor
+  authentication.
+- **Your credentials only go to Apple.**
+
+Read [How it works](docs/how-it-works.md) for the details, including exactly what is
+downloaded and stored.
+
+## Quick start
+
+You need Linux (x86_64 or arm64), Swift 6.4+, `usbmuxd`, an Apple ID, and `Xcode.xip`
+downloaded from <https://developer.apple.com/download/all/?q=Xcode>.
+
+```bash
+git clone https://github.com/haksolot/compote && cd compote
+./scripts/install.sh                               # build and install to ~/.local
+compote auth                                       # log in with your Apple ID
+compote sdk install ~/Downloads/Xcode_27.3.xip     # extract the iOS SDK
+```
+
+Then create an app, plug in your iPhone, and run `compote dev`. The first time, enable
+Developer Mode and trust your certificate on the iPhone: the
+[getting started guide](docs/getting-started.md) walks you through it.
+
+## Documentation
+
+| | |
+|---|---|
+| [Installation](docs/installation.md) | Prerequisites, compote, Apple ID, iOS SDK |
+| [Getting started](docs/getting-started.md) | Your first app on your iPhone |
+| [Configuration](docs/configuration.md) | `compote.yml` reference: icon, Info.plist, entitlements, extensions |
+| [Commands](docs/commands.md) | Every command and its options |
+| [How it works](docs/how-it-works.md) | Build pipeline, local Anisette, privacy |
+| [Troubleshooting](docs/troubleshooting.md) | Common errors and fixes |
+| [Migrating from xtool](docs/migrating-from-xtool.md) | Reuse your xtool setup and projects |
+
+## Free Apple ID limits
+
+These are Apple's rules: apps signed with a free Apple ID expire after **7 days** (run
+`compote dev` again to refresh them), with up to 3 sideloaded apps per device and 10 App
+IDs per 7 days. A paid Apple Developer account removes these limits.
+
+## Project status
+
+compote is alpha software. The current implementation, in [`swift/`](swift/), is a
+working proof of concept based on xtool: we have built, signed and installed SwiftUI apps
+on an iPhone running iOS 27.3. A Rust implementation, in [`rust/`](rust/), is being
+prepared to replace it once mature. See the [roadmap](ROADMAP.md).
+
+## Credits
+
+- [xtool](https://github.com/xtool-org/xtool) by Kabir Oberai and contributors. Its full
+  git history is kept under `swift/`.
+- [swift-anisette](https://github.com/KishanBagaria/swift-anisette) by Kishan Bagaria,
+  vendored in `swift/Vendor/`, and the local Anisette integration from xtool
+  [#443](https://github.com/xtool-org/xtool/pull/443).
+- [libimobiledevice](https://libimobiledevice.org/) and
+  [usbmuxd](https://github.com/libimobiledevice/usbmuxd).
+
+compote is not affiliated with or endorsed by Apple Inc. Apple, iPhone, iPad, iOS and
+Xcode are trademarks of Apple Inc.
+
+## License
+
+[MIT](LICENSE).

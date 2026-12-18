@@ -1,0 +1,61 @@
+# Troubleshooting
+
+Run any command with `XTL_DEBUG_ERRORS=1` for more detailed errors.
+
+## Installation
+
+### `Fatal error: unable to find bundle named swift-anisette_Anisette`
+
+The `compote` binary was copied without its resource bundles. Install with
+`./scripts/install.sh`, or copy the whole `lib/compote` folder, `*.bundle` folders
+included.
+
+### `cannot find 'pthread_setname_np' in scope` while building
+
+You're building an unpatched swift-anisette. compote vendors a fixed copy in
+`swift/Vendor/swift-anisette`; build from this repository.
+
+## Login
+
+### `POST https://gsa.apple.com/grandslam/GsService2 failed: HTTP 503`
+
+Apple's login service is having trouble. compote already retries six times; if it still
+fails, wait a few minutes and run `compote auth` again.
+
+### `HTTP 502 Bad Gateway` from an Anisette server
+
+You're using a remote Anisette server (`XTL_ANISETTE_PROVIDER=omnisette`). Unset the
+variable to generate Anisette locally, then run `compote auth` again.
+
+### `Your saved login was created with a different Anisette provider`
+
+The login was made with another Anisette provider. Run `compote auth` again.
+
+## Device
+
+### `Waiting for devices to be connected...` never ends
+
+- Unlock the iPhone and check the cable (some cables only charge).
+- Check that `usbmuxd` runs: `systemctl status usbmuxd`. It usually starts when a device
+  is plugged in.
+- Check detection outside compote: `idevice_id -l`.
+- If the iPhone asked whether to trust this computer, tap **Trust** and try again.
+
+### `Device is password protected`
+
+Unlock the iPhone and run the command again.
+
+### The app is installed but won't open
+
+- **Untrusted Developer**: Settings › General › VPN & Device Management › your Apple ID ›
+  **Trust**.
+- **Developer Mode required**: Settings › Privacy & Security › Developer Mode → on, then
+  restart.
+- **The app opened before but not anymore**: with a free Apple ID, apps expire after
+  7 days. Run `compote dev` again.
+
+## Apple account limits
+
+Free Apple IDs are limited by Apple to 3 sideloaded apps per device and 10 App IDs
+created per 7 days. If you hit these limits, uninstall apps you no longer use, wait,
+or use a paid Apple Developer account.
