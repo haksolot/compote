@@ -5,7 +5,7 @@ slug: discover-wi-fi-devices-with-mdns
 title: Discover Wi-Fi devices with mDNS
 created: 2026-12-18T20:45:18Z
 author: haksolot@omarchy
-status: in_progress
+status: done
 scope:
   - rust/crates/compote-device/**
 blocked_by: [TASK-4fe6863e9a1d]
@@ -14,6 +14,13 @@ done_criteria: |
 criteria_by: creator
 verify: [rust-test]
 method: tdd
+proof:
+  - type: test
+    ref: local/2a154a2ad11e@e55e78e
+    tree: scope/4af8475e7876
+    criteria: 813902bcc72b
+    verifier: rust-test@69cbd69fd05b
+    via: verifier
 schema: 4
-version: 3
+version: 4
 ---
