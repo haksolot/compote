@@ -5,15 +5,20 @@ slug: compote-targets-linux-windows-and-macos
 title: compote targets Linux, Windows and macOS
 created: 2026-12-18T20:44:59Z
 author: haksolot@omarchy
-status: proposed
+status: accepted
 scope:
   - rust/**
   - .github/workflows/**
   - scripts/**
 constraint: |
   Code under rust/ builds and runs on Linux, Windows and macOS: anything platform-specific has a cfg-gated alternative or a clear error, and the CI builds and tests it on all three.
+ratified: b4fd8804f8f0
+anchor: 36a9be19369e462f7e8805a6067b889ac3f133a0
+verified:
+  - by: haksolot@omarchy
+    at: 2026-12-18T20:49:11Z
 schema: 4
-version: 1
+version: 2
 ---
 
 ## Context

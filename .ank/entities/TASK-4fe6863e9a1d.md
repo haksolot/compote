@@ -5,7 +5,7 @@ slug: wi-fi-feasibility-launch-an-app-over-tcp-with-th
 title: "Wi-Fi feasibility: launch an app over TCP with the cable unplugged"
 created: 2026-12-18T20:45:16Z
 author: haksolot@omarchy
-status: open
+status: in_progress
 scope:
   - rust/crates/compote-device/**
 blocked_by: []
@@ -14,7 +14,7 @@ done_criteria: |
 criteria_by: creator
 verify: [rust-test]
 schema: 4
-version: 1
+version: 2
 ---
 
 Experiment before building the Wi-Fi feature (see ADR compote-device and ADR targets).

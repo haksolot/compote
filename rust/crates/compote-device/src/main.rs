@@ -3,7 +3,10 @@
 //! The Swift implementation of compote calls this helper. Human-readable messages go to
 //! stderr; lines starting with `@compote ` on stderr are JSON events for the caller.
 
-use std::path::{Path, PathBuf};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
@@ -14,7 +17,13 @@ use idevice::{
     crashreportcopymobile::{CrashReportCopyMobileClient, flush_reports},
     lockdown::LockdownClient,
     mobile_image_mounter::ImageMounter,
-    provider::{IdeviceProvider, RsdProvider},
+    pairing_file::PairingFile,
+    remote_pairing::{
+        RemotePairingClient, RemotePairingLockdownService, RpPairingFile, RpPairingSocket,
+        connect_tls_psk_tunnel_native,
+    },
+    tcp::{adapter::Adapter, handle::AdapterHandle},
+    provider::{IdeviceProvider, RsdProvider, TcpProvider},
     rsd::RsdHandshake,
     usbmuxd::{UsbmuxdAddr, UsbmuxdConnection},
 };
@@ -27,12 +36,46 @@ struct Cli {
     #[arg(long, global = true)]
     udid: Option<String>,
 
+    /// Connect over the network to this IP address instead of through usbmuxd.
+    #[arg(long, global = true, requires = "pairing_file")]
+    host: Option<std::net::IpAddr>,
+
+    /// Pairing record to use with --host (see `wifi-enable --save-pairing`).
+    #[arg(long, global = true)]
+    pairing_file: Option<PathBuf>,
+
+    /// Reach CoreDevice services over the network through Remote Pairing at host:port
+    /// (the device's _remotepairing._tcp service), instead of lockdown.
+    #[arg(long, global = true)]
+    rp_host: Option<SocketAddr>,
+
+    /// Remote Pairing record to use with --rp-host (see `rp-pair`).
+    #[arg(long, global = true)]
+    rp_pairing_file: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show the device's name, iOS version and Wi-Fi MAC address.
+    Info,
+    /// Allow network connections to the device and save its pairing record (run over USB).
+    WifiEnable {
+        /// Where to write the pairing record.
+        #[arg(long)]
+        save_pairing: PathBuf,
+    },
+    /// Create a Remote Pairing record, over USB, or over the network with --rp-host
+    /// (the device then shows a code to type in).
+    RpPair {
+        /// Where to write the Remote Pairing record.
+        #[arg(long)]
+        save: PathBuf,
+    },
+    /// List the services the device offers through the CoreDevice tunnel.
+    RsdServices,
     /// Show whether the developer disk image is mounted.
     DdiStatus,
     /// Mount the personalized developer disk image if it isn't mounted.
@@ -50,6 +93,9 @@ enum Command {
         /// Return once the app has started instead of streaming its output.
         #[arg(long)]
         detach: bool,
+        /// Skip the developer disk image check (experiments).
+        #[arg(long, hide = true)]
+        no_ddi_check: bool,
         /// Arguments passed to the app.
         #[arg(last = true)]
         args: Vec<String>,
@@ -85,23 +131,96 @@ async fn main() {
 }
 
 async fn run(cli: Cli) -> Result<()> {
-    let provider = provider(cli.udid.as_deref()).await?;
+    if let Command::RpPair { save } = &cli.command {
+        return rp_pair(cli.rp_host, cli.udid.as_deref(), save).await;
+    }
+    let remote = match (cli.rp_host, &cli.rp_pairing_file) {
+        (Some(addr), Some(path)) => Some(RemoteTarget {
+            addr,
+            pairing: RpPairingFile::read_from_file(path)
+                .await
+                .with_context(|| format!("reading the Remote Pairing record {}", path.display()))?,
+        }),
+        _ => None,
+    };
+    if let Command::RsdServices = &cli.command {
+        let remote = remote.context("rsd-services needs --rp-host and --rp-pairing-file")?;
+        let (_handle, handshake) = remote_tunnel(remote).await?;
+        let mut names: Vec<_> = handshake.services.keys().cloned().collect();
+        names.sort();
+        println!("{}", names.join("\n"));
+        return Ok(());
+    }
+    if let Command::Crashes { process } = &cli.command
+        && let Some(remote) = remote
+    {
+        // Experiment: crash reports through the tunnel (no flush: crashreportmover is lockdown-only here).
+        let (mut handle, mut handshake) = remote_tunnel(remote).await?;
+        let mut client = CrashReportCopyMobileClient::connect_rsd(&mut handle, &mut handshake).await?;
+        let names: Vec<String> = client
+            .ls(None)
+            .await?
+            .into_iter()
+            .filter(|n| process.as_deref().is_none_or(|p| n.starts_with(&format!("{p}-"))))
+            .collect();
+        println!("{}", serde_json::to_string(&names)?);
+        return Ok(());
+    }
+    if let Command::Launch { bundle_id, detach, args, .. } = &cli.command
+        && let Some(remote) = remote
+    {
+        let (handle, handshake) = remote_tunnel(remote).await?;
+        return launch_through(handle, handshake, bundle_id, args, *detach).await;
+    }
+    let provider: Box<dyn IdeviceProvider> = match (cli.host, &cli.pairing_file) {
+        (Some(addr), Some(path)) => Box::new(TcpProvider {
+            addr,
+            scope_id: None,
+            pairing_file: PairingFile::read_from_file(path)
+                .with_context(|| format!("reading the pairing record {}", path.display()))?,
+            label: "compote-device".into(),
+        }),
+        _ => Box::new(usbmuxd_provider(cli.udid.as_deref()).await?),
+    };
+    let provider = provider.as_ref();
     match cli.command {
+        Command::Info => {
+            let mut lockdown = lockdown_session(provider).await?;
+            for key in ["DeviceName", "ProductVersion", "WiFiAddress"] {
+                let value = lockdown.get_value(Some(key), None).await?;
+                println!("{key}: {}", value.as_string().unwrap_or("?"));
+            }
+            let wifi = lockdown.get_value(Some(WIFI_KEY), Some(WIFI_DOMAIN)).await;
+            println!("{WIFI_KEY}: {:?}", wifi.ok().and_then(|v| v.as_boolean()));
+        }
+        Command::RpPair { .. } | Command::RsdServices => unreachable!(),
+        Command::WifiEnable { save_pairing } => {
+            let mut lockdown = lockdown_session(provider).await?;
+            lockdown
+                .set_value(WIFI_KEY, plist::Value::Boolean(true), Some(WIFI_DOMAIN))
+                .await
+                .context("enabling network connections")?;
+            let record = provider.get_pairing_file().await?.serialize()?;
+            std::fs::write(&save_pairing, record)?;
+            println!("network connections enabled; pairing record saved to {}", save_pairing.display());
+        }
         Command::DdiStatus => {
-            let mounted = ddi_mounted(&provider).await?;
+            let mounted = ddi_mounted(provider).await?;
             println!("{}", if mounted { "mounted" } else { "not mounted" });
         }
-        Command::DdiMount { ddi } => ensure_ddi(&provider, Some(&ddi)).await?,
-        Command::Launch { bundle_id, ddi, detach, args } => {
-            ensure_ddi(&provider, ddi.as_deref()).await?;
-            launch(&provider, &bundle_id, &args, detach).await?;
+        Command::DdiMount { ddi } => ensure_ddi(provider, Some(&ddi)).await?,
+        Command::Launch { bundle_id, ddi, detach, no_ddi_check, args } => {
+            if !no_ddi_check {
+                ensure_ddi(provider, ddi.as_deref()).await?;
+            }
+            launch(provider, &bundle_id, &args, detach).await?;
         }
         Command::Crashes { process } => {
-            let reports = list_crashes(&provider, process.as_deref()).await?;
+            let reports = list_crashes(provider, process.as_deref()).await?;
             println!("{}", serde_json::to_string(&reports)?);
         }
         Command::PullCrash { names, out } => {
-            let mut client = CrashReportCopyMobileClient::connect(&provider).await?;
+            let mut client = CrashReportCopyMobileClient::connect(provider).await?;
             std::fs::create_dir_all(&out)?;
             for name in names {
                 let data = client.pull(name.clone()).await.with_context(|| format!("pulling {name}"))?;
@@ -114,7 +233,16 @@ async fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-async fn provider(udid: Option<&str>) -> Result<impl IdeviceProvider> {
+const WIFI_DOMAIN: &str = "com.apple.mobile.wireless_lockdown";
+const WIFI_KEY: &str = "EnableWifiConnections";
+
+async fn lockdown_session(provider: &dyn IdeviceProvider) -> Result<LockdownClient> {
+    let mut lockdown = LockdownClient::connect(provider).await?;
+    lockdown.start_session(&provider.get_pairing_file().await?).await?;
+    Ok(lockdown)
+}
+
+async fn usbmuxd_provider(udid: Option<&str>) -> Result<impl IdeviceProvider> {
     let mut usbmuxd = UsbmuxdConnection::default()
         .await
         .context("can't connect to usbmuxd; is it running?")?;
@@ -145,12 +273,12 @@ fn event(json: serde_json::Value) {
 /// Image type of the personalized developer disk image used since iOS 17.
 const PERSONALIZED: &str = "Personalized";
 
-async fn ddi_mounted(provider: &impl IdeviceProvider) -> Result<bool> {
+async fn ddi_mounted(provider: &dyn IdeviceProvider) -> Result<bool> {
     let mut mounter = ImageMounter::connect(provider).await?;
     Ok(mounter.lookup_image(PERSONALIZED).await.is_ok())
 }
 
-async fn ensure_ddi(provider: &impl IdeviceProvider, ddi: Option<&Path>) -> Result<()> {
+async fn ensure_ddi(provider: &dyn IdeviceProvider, ddi: Option<&Path>) -> Result<()> {
     if ddi_mounted(provider).await? {
         return Ok(());
     }
@@ -176,7 +304,7 @@ async fn ensure_ddi(provider: &impl IdeviceProvider, ddi: Option<&Path>) -> Resu
     Ok(())
 }
 
-async fn unique_chip_id(provider: &impl IdeviceProvider) -> Result<u64> {
+async fn unique_chip_id(provider: &dyn IdeviceProvider) -> Result<u64> {
     let mut lockdown = LockdownClient::connect(provider).await?;
     lockdown.start_session(&provider.get_pairing_file().await?).await?;
     let value = lockdown.get_value(Some("UniqueChipID"), None).await?;
@@ -187,7 +315,7 @@ async fn unique_chip_id(provider: &impl IdeviceProvider) -> Result<u64> {
 
 // MARK: - Launch
 
-async fn launch(provider: &impl IdeviceProvider, bundle_id: &str, args: &[String], detach: bool) -> Result<()> {
+async fn launch(provider: &dyn IdeviceProvider, bundle_id: &str, args: &[String], detach: bool) -> Result<()> {
     let proxy = CoreDeviceProxy::connect(provider)
         .await
         .context("can't open a CoreDevice tunnel (needs iOS 17.4 or later)")?;
@@ -195,7 +323,17 @@ async fn launch(provider: &impl IdeviceProvider, bundle_id: &str, args: &[String
     let adapter = proxy.create_software_tunnel()?;
     let mut handle = adapter.to_async_handle();
     let rsd = handle.connect_to_service_port(rsd_port).await?;
-    let mut handshake = RsdHandshake::new(rsd).await?;
+    let handshake = RsdHandshake::new(rsd).await?;
+    launch_through(handle, handshake, bundle_id, args, detach).await
+}
+
+async fn launch_through(
+    mut handle: AdapterHandle,
+    mut handshake: RsdHandshake,
+    bundle_id: &str,
+    args: &[String],
+    detach: bool,
+) -> Result<()> {
 
     // Same order as Xcode: the app service first, then the stdio socket.
     let mut apps = AppServiceClient::connect_rsd(&mut handle, &mut handshake)
@@ -221,10 +359,9 @@ async fn launch(provider: &impl IdeviceProvider, bundle_id: &str, args: &[String
     let Some(mut stdio) = stdio else { return Ok(()) };
     let mut stdout = tokio::io::stdout();
     tokio::select! {
-        result = tokio::io::copy(&mut stdio.inner, &mut stdout) => {
+        result = forward(&mut stdio.inner, &mut stdout) => {
             // The stream closes when the app exits.
             let _ = result;
-            stdout.flush().await?;
             event(serde_json::json!({ "event": "exited", "pid": response.pid }));
         }
         _ = tokio::signal::ctrl_c() => {
@@ -235,9 +372,94 @@ async fn launch(provider: &impl IdeviceProvider, bundle_id: &str, args: &[String
     Ok(())
 }
 
+/// Copies the app's output as it arrives, flushing each chunk so it shows up at once.
+async fn forward(
+    from: &mut (impl tokio::io::AsyncRead + Unpin + ?Sized),
+    to: &mut (impl tokio::io::AsyncWrite + Unpin),
+) -> std::io::Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = from.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        to.write_all(&buffer[..read]).await?;
+        to.flush().await?;
+    }
+}
+
+// MARK: - Remote Pairing (network)
+
+/// Name this computer gives itself when pairing.
+const HOST_NAME: &str = "compote";
+
+struct RemoteTarget {
+    addr: SocketAddr,
+    pairing: RpPairingFile,
+}
+
+async fn rp_pair(rp_host: Option<SocketAddr>, udid: Option<&str>, save: &Path) -> Result<()> {
+    let mut record = RpPairingFile::generate(HOST_NAME);
+    let pin = async || {
+        eprintln!("Enter the code shown on the device:");
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        // idevice panics on an empty code; send a wrong one instead so pairing fails cleanly.
+        let code = line.trim().to_string();
+        if code.is_empty() { "000000".to_string() } else { code }
+    };
+    match rp_host {
+        Some(addr) => {
+            let stream = tokio::net::TcpStream::connect(addr).await.with_context(|| format!("connecting to {addr}"))?;
+            let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), HOST_NAME);
+            client.connect(&mut record, pin).await.context("Remote Pairing over the network")?;
+        }
+        None => {
+            let provider = usbmuxd_provider(udid).await?;
+            let service = RemotePairingLockdownService::connect(&provider).await?;
+            let mut client = service.into_client(HOST_NAME)?;
+            // Over USB the device trusts the cable: the code is fixed (as in idevice's tools).
+            client
+                .connect(&mut record, async || "000000".to_string())
+                .await
+                .context("Remote Pairing over USB")?;
+        }
+    }
+    record.write_to_file(save).await?;
+    println!("Remote Pairing record saved to {}", save.display());
+    Ok(())
+}
+
+/// Opens the CoreDevice tunnel over the network: verify the Remote Pairing record,
+/// ask the device for a tunnel listener, then TLS-PSK and a userspace TCP stack.
+async fn remote_tunnel(mut remote: RemoteTarget) -> Result<(AdapterHandle, RsdHandshake)> {
+    let stream = tokio::net::TcpStream::connect(remote.addr)
+        .await
+        .with_context(|| format!("connecting to {}", remote.addr))?;
+    let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), HOST_NAME);
+    client
+        .connect(&mut remote.pairing, async || String::new())
+        .await
+        .context("verifying the Remote Pairing record (pair again with rp-pair)")?;
+    let port = client.create_tcp_listener().await.context("asking the device for a tunnel")?;
+    let tunnel_stream = tokio::net::TcpStream::connect(SocketAddr::new(remote.addr.ip(), port)).await?;
+    let tunnel = connect_tls_psk_tunnel_native(tunnel_stream, client.encryption_key())
+        .await
+        .context("opening the encrypted tunnel")?;
+    let client_ip: std::net::IpAddr = tunnel.info.client_address.parse()?;
+    let server_ip: std::net::IpAddr = tunnel.info.server_address.parse()?;
+    let rsd_port = tunnel.info.server_rsd_port;
+    let adapter = Adapter::new(Box::new(tunnel.into_inner()), client_ip, server_ip);
+    let mut handle = adapter.to_async_handle();
+    let rsd = handle.connect_to_service_port(rsd_port).await?;
+    let handshake = RsdHandshake::new(rsd).await?;
+    Ok((handle, handshake))
+}
+
 // MARK: - Crash reports
 
-async fn list_crashes(provider: &impl IdeviceProvider, process: Option<&str>) -> Result<Vec<String>> {
+async fn list_crashes(provider: &dyn IdeviceProvider, process: Option<&str>) -> Result<Vec<String>> {
     // Moves new reports to the folder the copy service can read.
     flush_reports(provider).await.context("flushing crash reports")?;
     let mut client = CrashReportCopyMobileClient::connect(provider).await?;

@@ -5,15 +5,20 @@ slug: device-communication-lives-in-compote-device-rus
 title: Device communication lives in compote-device (Rust, idevice)
 created: 2026-12-18T20:44:58Z
 author: haksolot@omarchy
-status: proposed
+status: accepted
 scope:
   - rust/crates/compote-device/**
   - swift/Sources/XToolSupport/**
   - swift/Sources/XKit/**
 constraint: |
   New code that talks to an iOS device is written in rust/crates/compote-device on top of the idevice crate; the Swift implementation only invokes that helper.
+ratified: e151e9112468
+anchor: cb16b743dac10958102285325a2ef3a8903b78d6
+verified:
+  - by: haksolot@omarchy
+    at: 2026-12-18T20:49:11Z
 schema: 4
-version: 1
+version: 2
 ---
 
 ## Context

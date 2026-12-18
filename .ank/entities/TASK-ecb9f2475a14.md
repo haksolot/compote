@@ -10,10 +10,10 @@ scope:
   - rust/crates/compote-device/**
 blocked_by: [TASK-4fe6863e9a1d]
 done_criteria: |
-  compote-device lists iPhones advertised on the local network (_apple-mobdev2._tcp) that have a stored pairing record, with their UDID and IP address, as JSON; an explicit --host <ip> bypasses discovery; parsing of the mDNS records is unit-tested; verified on the user's network.
+  compote-device lists the iPhones advertised on the local network as _remotepairing._tcp that match a stored Remote Pairing record (identified through the advertised authTag and the record's alt_irk, not by MAC address, which iOS randomizes), with their UDID, host and port, as JSON; an explicit --host bypasses discovery; record matching is unit-tested; verified on the user's network.
 criteria_by: creator
 verify: [rust-test]
 method: tdd
 schema: 4
-version: 1
+version: 2
 ---
