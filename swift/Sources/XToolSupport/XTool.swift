@@ -27,6 +27,7 @@ private struct XToolCommand: AsyncParsableCommand {
                 name: "Configuration",
                 subcommands: [
                     SetupCommand.self,
+                    DoctorCommand.self,
                     AuthCommand.self,
                     SDKCommand.self,
                     MetalToolchainCommand.self,

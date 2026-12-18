@@ -93,6 +93,15 @@ You can delete `Xcode.xip` afterwards. Check the result with `compote sdk status
 > [!NOTE]
 > `compote setup` runs steps 3 and 4 in one go.
 
+## Check your setup
+
+```bash
+compote doctor
+```
+
+`compote doctor` checks everything above, plus your connected iPhone (trust,
+Developer Mode, iOS version), and tells you how to fix what's missing.
+
 ## Next
 
 [Create your first app](getting-started.md).

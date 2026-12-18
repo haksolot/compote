@@ -6,6 +6,7 @@ Run `compote help <command>` for the full help of any command.
 
 | Command | Description |
 |---|---|
+| `compote doctor` | Check the toolchain, usbmuxd, login, SDK and connected devices, and explain how to fix problems. |
 | `compote setup` | Log in and install the SDK, whichever is missing. |
 | `compote auth` | Log in to Apple Developer Services (`login` is the default subcommand). |
 | `compote auth status` | Show the logged-in Apple ID, team and token expiry. |
@@ -13,6 +14,10 @@ Run `compote help <command>` for the full help of any command.
 | `compote sdk install <Xcode.xip>` | Extract and install the iOS SDK. `--slim` uses less space. |
 | `compote sdk status` | Show the installed SDK. |
 | `compote sdk update` / `remove` | Update or remove the SDK. |
+
+`compote doctor` exits with status 1 when something must be fixed, so you can use it in
+scripts. `--no-devices` skips the device checks. Checking a device that doesn't trust
+this computer yet makes the iPhone ask you to trust it.
 
 `compote auth login` accepts `--username`, `--password` and `--mode key|password` for
 scripted logins. Avoid `--password` on shared machines: it ends up in your shell history.

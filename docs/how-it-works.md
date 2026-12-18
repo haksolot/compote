@@ -47,6 +47,9 @@ After that first download, generating Anisette takes under a second.
 | `~/.cache/compote/` | Anisette runtime files (~100 MB). Safe to delete; downloaded again when needed. |
 | `<project>/compote/` | Build output. |
 
+If `XDG_CONFIG_HOME` or `XDG_CACHE_HOME` is set, compote uses `$XDG_CONFIG_HOME/compote`
+and `$XDG_CACHE_HOME/compote` instead.
+
 `compote auth logout` removes the login token. To remove everything, delete these
 folders.
 

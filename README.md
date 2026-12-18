@@ -49,6 +49,7 @@ git clone https://github.com/haksolot/compote && cd compote
 ./scripts/install.sh                               # build and install to ~/.local
 compote auth                                       # log in with your Apple ID
 compote sdk install ~/Downloads/Xcode_27.3.xip     # extract the iOS SDK
+compote doctor                                     # check that everything is ready
 ```
 
 Then create an app, plug in your iPhone, and run `compote dev`. The first time, enable

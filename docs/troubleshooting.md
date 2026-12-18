@@ -1,6 +1,8 @@
 # Troubleshooting
 
-Run any command with `XTL_DEBUG_ERRORS=1` for more detailed errors.
+Start with `compote doctor`: it checks your setup and connected devices and suggests a
+fix for each problem. Run any command with `XTL_DEBUG_ERRORS=1` for more detailed
+errors.
 
 ## Installation
 

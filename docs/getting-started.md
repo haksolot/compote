@@ -33,10 +33,10 @@ bundleID: com.yourname.Hello
 
 1. Connect the iPhone with a USB cable and unlock it.
 2. If asked, tap **Trust This Computer** and enter your passcode.
-3. Check that compote sees it:
+3. Check that everything is ready:
 
    ```bash
-   compote devices
+   compote doctor
    ```
 
 ## Build and run

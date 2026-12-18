@@ -22,8 +22,9 @@ command, and every failure tells the user what to do next.
 
 ### Zero-config install
 - [x] `scripts/install.sh`: checks prerequisites, builds, installs binary + resource bundles
-- [ ] `compote doctor`: Swift version, usbmuxd running, udev rules, SDK installed and
-      matching the device's iOS version, login state, device paired/trusted/Developer Mode
+- [x] `compote doctor`: Swift, usbmuxd, login, Anisette, SDK version vs device iOS,
+      device trust and Developer Mode, with a fix for each problem
+- [x] Honor `XDG_CONFIG_HOME` for the config directory
 - [ ] Prebuilt release binaries (GitHub Actions) so users don't need to compile
 - [ ] AUR package, then other distros
 - [ ] Rename `XTL_*` environment variables to `COMPOTE_*` (keep the old names as aliases)
