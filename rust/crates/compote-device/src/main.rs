@@ -3,6 +3,8 @@
 //! The Swift implementation of compote calls this helper. Human-readable messages go to
 //! stderr; lines starting with `@compote ` on stderr are JSON events for the caller.
 
+mod store;
+
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -17,13 +19,12 @@ use idevice::{
     crashreportcopymobile::{CrashReportCopyMobileClient, flush_reports},
     lockdown::LockdownClient,
     mobile_image_mounter::ImageMounter,
-    pairing_file::PairingFile,
     remote_pairing::{
         RemotePairingClient, RemotePairingLockdownService, RpPairingFile, RpPairingSocket,
         connect_tls_psk_tunnel_native,
     },
     tcp::{adapter::Adapter, handle::AdapterHandle},
-    provider::{IdeviceProvider, RsdProvider, TcpProvider},
+    provider::{IdeviceProvider, RsdProvider},
     rsd::RsdHandshake,
     usbmuxd::{UsbmuxdAddr, UsbmuxdConnection},
 };
@@ -36,20 +37,17 @@ struct Cli {
     #[arg(long, global = true)]
     udid: Option<String>,
 
-    /// Connect over the network to this IP address instead of through usbmuxd.
-    #[arg(long, global = true, requires = "pairing_file")]
-    host: Option<std::net::IpAddr>,
-
-    /// Pairing record to use with --host (see `wifi-enable --save-pairing`).
+    /// compote's config directory, where device records are kept.
+    /// Defaults to $XDG_CONFIG_HOME/compote or ~/.config/compote (%APPDATA%\compote on Windows).
     #[arg(long, global = true)]
-    pairing_file: Option<PathBuf>,
+    config_dir: Option<PathBuf>,
 
     /// Reach CoreDevice services over the network through Remote Pairing at host:port
     /// (the device's _remotepairing._tcp service), instead of lockdown.
     #[arg(long, global = true)]
     rp_host: Option<SocketAddr>,
 
-    /// Remote Pairing record to use with --rp-host (see `rp-pair`).
+    /// Remote Pairing record to use with --rp-host (see `wifi-enable`).
     #[arg(long, global = true)]
     rp_pairing_file: Option<PathBuf>,
 
@@ -61,19 +59,11 @@ struct Cli {
 enum Command {
     /// Show the device's name, iOS version and Wi-Fi MAC address.
     Info,
-    /// Allow network connections to the device and save its pairing record (run over USB).
-    WifiEnable {
-        /// Where to write the pairing record.
-        #[arg(long)]
-        save_pairing: PathBuf,
-    },
-    /// Create a Remote Pairing record, over USB, or over the network with --rp-host
-    /// (the device then shows a code to type in).
-    RpPair {
-        /// Where to write the Remote Pairing record.
-        #[arg(long)]
-        save: PathBuf,
-    },
+    /// Pair the device for Wi-Fi (over USB): allow network connections and save a
+    /// Remote Pairing record in the config directory. Running it again is harmless.
+    WifiEnable,
+    /// List paired devices and devices on USB, with their Wi-Fi state, as JSON.
+    WifiStatus,
     /// List the services the device offers through the CoreDevice tunnel.
     RsdServices,
     /// Show whether the developer disk image is mounted.
@@ -131,8 +121,14 @@ async fn main() {
 }
 
 async fn run(cli: Cli) -> Result<()> {
-    if let Command::RpPair { save } = &cli.command {
-        return rp_pair(cli.rp_host, cli.udid.as_deref(), save).await;
+    let config = match &cli.config_dir {
+        Some(dir) => dir.clone(),
+        None => default_config_dir()?,
+    };
+    match &cli.command {
+        Command::WifiEnable => return wifi_enable(cli.udid.as_deref(), &config).await,
+        Command::WifiStatus => return wifi_status(&config).await,
+        _ => {}
     }
     let remote = match (cli.rp_host, &cli.rp_pairing_file) {
         (Some(addr), Some(path)) => Some(RemoteTarget {
@@ -172,17 +168,8 @@ async fn run(cli: Cli) -> Result<()> {
         let (handle, handshake) = remote_tunnel(remote).await?;
         return launch_through(handle, handshake, bundle_id, args, *detach).await;
     }
-    let provider: Box<dyn IdeviceProvider> = match (cli.host, &cli.pairing_file) {
-        (Some(addr), Some(path)) => Box::new(TcpProvider {
-            addr,
-            scope_id: None,
-            pairing_file: PairingFile::read_from_file(path)
-                .with_context(|| format!("reading the pairing record {}", path.display()))?,
-            label: "compote-device".into(),
-        }),
-        _ => Box::new(usbmuxd_provider(cli.udid.as_deref()).await?),
-    };
-    let provider = provider.as_ref();
+    let provider = usbmuxd_provider(cli.udid.as_deref()).await?;
+    let provider = &provider as &dyn IdeviceProvider;
     match cli.command {
         Command::Info => {
             let mut lockdown = lockdown_session(provider).await?;
@@ -193,17 +180,7 @@ async fn run(cli: Cli) -> Result<()> {
             let wifi = lockdown.get_value(Some(WIFI_KEY), Some(WIFI_DOMAIN)).await;
             println!("{WIFI_KEY}: {:?}", wifi.ok().and_then(|v| v.as_boolean()));
         }
-        Command::RpPair { .. } | Command::RsdServices => unreachable!(),
-        Command::WifiEnable { save_pairing } => {
-            let mut lockdown = lockdown_session(provider).await?;
-            lockdown
-                .set_value(WIFI_KEY, plist::Value::Boolean(true), Some(WIFI_DOMAIN))
-                .await
-                .context("enabling network connections")?;
-            let record = provider.get_pairing_file().await?.serialize()?;
-            std::fs::write(&save_pairing, record)?;
-            println!("network connections enabled; pairing record saved to {}", save_pairing.display());
-        }
+        Command::WifiEnable | Command::WifiStatus | Command::RsdServices => unreachable!(),
         Command::DdiStatus => {
             let mounted = ddi_mounted(provider).await?;
             println!("{}", if mounted { "mounted" } else { "not mounted" });
@@ -399,35 +376,69 @@ struct RemoteTarget {
     pairing: RpPairingFile,
 }
 
-async fn rp_pair(rp_host: Option<SocketAddr>, udid: Option<&str>, save: &Path) -> Result<()> {
-    let mut record = RpPairingFile::generate(HOST_NAME);
-    let pin = async || {
-        eprintln!("Enter the code shown on the device:");
-        let mut line = String::new();
-        let _ = std::io::stdin().read_line(&mut line);
-        // idevice panics on an empty code; send a wrong one instead so pairing fails cleanly.
-        let code = line.trim().to_string();
-        if code.is_empty() { "000000".to_string() } else { code }
+fn default_config_dir() -> Result<PathBuf> {
+    let env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    let home = std::env::home_dir().context("can't find the home directory")?;
+    Ok(store::config_dir(&env, &home))
+}
+
+async fn wifi_enable(udid: Option<&str>, config: &Path) -> Result<()> {
+    let provider = usbmuxd_provider(udid)
+        .await
+        .context("plug the device in with a USB cable to pair it for Wi-Fi")?;
+    let mut lockdown = lockdown_session(&provider).await?;
+    let udid = lockdown
+        .get_value(Some("UniqueDeviceID"), None)
+        .await?
+        .as_string()
+        .context("the device didn't give its UDID")?
+        .to_string();
+    lockdown
+        .set_value(WIFI_KEY, plist::Value::Boolean(true), Some(WIFI_DOMAIN))
+        .await
+        .context("enabling network connections")?;
+    drop(lockdown);
+
+    // Reuse the saved record: the device then only verifies it instead of pairing anew.
+    let existing = match store::remote_pairing_path(config, &udid) {
+        Some(path) => RpPairingFile::read_from_file(&path).await.ok(),
+        None => None,
     };
-    match rp_host {
-        Some(addr) => {
-            let stream = tokio::net::TcpStream::connect(addr).await.with_context(|| format!("connecting to {addr}"))?;
-            let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), HOST_NAME);
-            client.connect(&mut record, pin).await.context("Remote Pairing over the network")?;
-        }
-        None => {
-            let provider = usbmuxd_provider(udid).await?;
-            let service = RemotePairingLockdownService::connect(&provider).await?;
-            let mut client = service.into_client(HOST_NAME)?;
-            // Over USB the device trusts the cable: the code is fixed (as in idevice's tools).
-            client
-                .connect(&mut record, async || "000000".to_string())
-                .await
-                .context("Remote Pairing over USB")?;
+    let mut record = existing.unwrap_or_else(|| RpPairingFile::generate(HOST_NAME));
+    let service = RemotePairingLockdownService::connect(&provider)
+        .await
+        .context("can't reach the device's pairing service (needs iOS 17 or later)")?;
+    let mut client = service.into_client(HOST_NAME)?;
+    // Over USB the device trusts the cable: the code is fixed (as in idevice's tools).
+    client
+        .connect(&mut record, async || "000000".to_string())
+        .await
+        .context("pairing for Wi-Fi")?;
+    let path = store::save_remote_pairing(config, &udid, &record.to_bytes())?;
+    event(serde_json::json!({ "event": "wifi-enabled", "udid": udid, "record": path }));
+    Ok(())
+}
+
+async fn wifi_status(config: &Path) -> Result<()> {
+    let paired = store::paired_devices(config);
+    let mut attached: Vec<(String, Option<bool>)> = Vec::new();
+    // No usbmuxd (or no device) just means nothing is on USB.
+    if let Ok(mut usbmuxd) = UsbmuxdConnection::default().await
+        && let Ok(devices) = usbmuxd.get_devices().await
+    {
+        for device in devices {
+            if attached.iter().any(|(udid, _)| *udid == device.udid) {
+                continue;
+            }
+            let provider = device.to_provider(UsbmuxdAddr::default(), "compote-device");
+            let setting = async {
+                let mut lockdown = lockdown_session(&provider).await?;
+                anyhow::Ok(lockdown.get_value(Some(WIFI_KEY), Some(WIFI_DOMAIN)).await?.as_boolean())
+            };
+            attached.push((device.udid.clone(), setting.await.ok().flatten()));
         }
     }
-    record.write_to_file(save).await?;
-    println!("Remote Pairing record saved to {}", save.display());
+    println!("{}", serde_json::to_string(&store::wifi_statuses(&paired, &attached))?);
     Ok(())
 }
 

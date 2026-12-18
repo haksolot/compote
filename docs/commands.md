@@ -38,7 +38,7 @@ Useful `compote dev run` options:
 |---|---|
 | `-c, --configuration debug\|release` | Build configuration (default: `debug`). |
 | `-u, --udid <udid>` | Target a specific device when several are connected. |
-| `--usb` / `--network` / `--all` | Look for devices over USB, Wi-Fi, or both (default). |
+| `--usb` / `--network` / `--all` | Which devices to use among those usbmuxd lists: USB, network, or both (default). |
 | `--env <name>` | Build an [environment](configuration.md#environments) from `compote.yml`. |
 | `--no-launch` | Install without launching. |
 | `--disable-console` | Launch without following the app. |
@@ -139,8 +139,32 @@ It also accepts `--udid`, `--usb` and `--network`.
 | `compote launch <app> [-- args…]` | Launch an installed app. `--console` follows it like `compote dev`. |
 | `compote crashes [app]` | List the app's crash reports and show the latest one. |
 | `compote uninstall <bundle-id>` | Uninstall an app. |
+| `compote wifi enable` | Pair the device on USB for Wi-Fi. See [Wi-Fi](#wi-fi). |
+| `compote wifi status` | Show which devices are paired for Wi-Fi. |
 
-All device commands accept `--udid`, `--usb`, `--network` and `--all`.
+The commands above, except `wifi`, accept `--udid`, `--usb`, `--network` and `--all`. `compote wifi enable` accepts `--udid`.
+
+### Wi-Fi
+
+compote reaches an iPhone over Wi-Fi the way Xcode does, through Remote Pairing (iOS 17 or later). The device has to be paired once with its USB cable:
+
+```console
+$ compote wifi enable
+00008130-0010393A366A001C is paired for Wi-Fi.
+Record: /home/you/.config/compote/devices/00008130-0010393A366A001C/remote-pairing.plist
+```
+
+This allows network connections on the device and saves a Remote Pairing record that only you can read. Running it again is harmless: the saved record is checked again and kept.
+
+```console
+$ compote wifi status
+00008130-0010393A366A001C: paired for Wi-Fi (on USB)
+```
+
+`(on USB)` means the device is plugged in right now. A device plugged in but not paired shows `not paired for Wi-Fi`.
+
+> [!NOTE]
+> Pairing is the first step: `compote dev`, `install`, `launch`, `logs` and `crashes` still need the cable. Using Wi-Fi when no cable is plugged in is on the [plan](../README.md#project-status).
 
 ## Apple Developer Services
 

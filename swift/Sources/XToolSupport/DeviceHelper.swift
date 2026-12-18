@@ -34,6 +34,7 @@ struct DeviceHelper: Sendable {
         case exited(pid: Int)
         case detached(pid: Int)
         case ddiMounted
+        case wifiEnabled(udid: String, record: String)
 
         static let prefix = "@compote "
 
@@ -50,9 +51,18 @@ struct DeviceHelper: Sendable {
             case "exited": self = .exited(pid: pid)
             case "detached": self = .detached(pid: pid)
             case "ddi-mounted": self = .ddiMounted
+            case "wifi-enabled":
+                guard let udid = json["udid"] as? String, let record = json["record"] as? String else { return nil }
+                self = .wifiEnabled(udid: udid, record: record)
             default: return nil
             }
         }
+    }
+
+    struct WifiStatus: Decodable, Equatable, Sendable {
+        var udid: String
+        var paired: Bool
+        var networkConnections: Bool?
     }
 
     /// Launches the app. Its standard output and error go to ours; returns when the app
@@ -71,6 +81,19 @@ struct DeviceHelper: Sendable {
         if detach { args.append("--detach") }
         if !arguments.isEmpty { args += ["--"] + arguments }
         return try await run(args, captureStdout: false, onEvent: onEvent).events
+    }
+
+    /// Pairs the device on USB for Wi-Fi and saves its Remote Pairing record in `configDirectory`.
+    func wifiEnable(udid: String?, configDirectory: URL) async throws -> [Event] {
+        var args = ["--config-dir", configDirectory.path]
+        if let udid { args += ["--udid", udid] }
+        return try await run(args + ["wifi-enable"], captureStdout: false).events
+    }
+
+    /// Devices paired for Wi-Fi, and devices on USB.
+    func wifiStatus(configDirectory: URL) async throws -> [WifiStatus] {
+        let output = try await run(["--config-dir", configDirectory.path, "wifi-status"], captureStdout: true).stdout
+        return try JSONDecoder().decode([WifiStatus].self, from: output)
     }
 
     /// Crash report names on the device, newest first.

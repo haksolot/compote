@@ -9,7 +9,7 @@
 | Build | Cross-compiles your package for `arm64-apple-ios` with the Swift toolchain and the iOS SDK extracted from `Xcode.xip`. | SwiftPM, swift-build |
 | Provision | Registers the device, an App ID, a development certificate and a provisioning profile with your Apple account. | Apple Developer Services |
 | Sign | Signs the app bundle with the certificate and entitlements. | rcodesign |
-| Install | Sends the app to the device over USB or Wi-Fi and installs it. | usbmuxd, libimobiledevice |
+| Install | Sends the app to the device over USB and installs it. | usbmuxd, libimobiledevice |
 | Launch | Launches the app and streams its output, logs and crash report. | [idevice](https://github.com/jkcoxson/idevice) (Rust) |
 
 ## Local Anisette
@@ -70,6 +70,7 @@ log, and crash reports from the device's crash report service.
 |---|---|
 | `~/.config/compote/data/` | Login token, Anisette provisioning state, team data. Readable only by you. |
 | `~/.config/compote/darwin.xtoolsdk/` | The iOS SDK (~7 GB). |
+| `~/.config/compote/devices/<udid>/` | The device's Remote Pairing record, saved by `compote wifi enable`. Readable only by you. |
 | `~/.cache/compote/` | Anisette runtime files (~100 MB) and the developer disk image (~17 MB). Safe to delete; downloaded again when needed. |
 | `<project>/compote/crashes/` | Crash reports saved by `compote dev`. |
 | `<project>/compote/` | Build output. |
