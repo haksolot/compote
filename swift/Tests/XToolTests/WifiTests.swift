@@ -44,3 +44,24 @@ struct WifiTests {
         #expect(lines == ["AAAA: paired, but network connections are off (on USB; run compote wifi enable)"])
     }
 }
+
+struct HelperInstallTests {
+    @Test func parsesInstallEvents() {
+        #expect(DeviceHelper.Event(line: #"@compote {"event":"uploading"}"#) == .uploading)
+        #expect(DeviceHelper.Event(line: #"@compote {"event":"install-progress","percent":90}"#) == .installProgress(percent: 90))
+        #expect(DeviceHelper.Event(line: #"@compote {"event":"installed"}"#) == .installed)
+    }
+
+    @Test func buildsInstallArguments() {
+        let ipa = URL(fileURLWithPath: "/tmp/Hello.ipa")
+        #expect(DeviceHelper.arguments(udid: "AAAA", wifi: false, ["install", ipa.path]) == ["--udid", "AAAA", "install", "/tmp/Hello.ipa"])
+        #expect(DeviceHelper.arguments(udid: "AAAA", wifi: true, ["name"]) == ["--udid", "AAAA", "--wifi", "name"])
+    }
+
+    @Test func mapsInstallEventsToStages() {
+        #expect(HelperInstallTarget.stage(for: .uploading) == .init(name: "Uploading", progress: nil))
+        #expect(HelperInstallTarget.stage(for: .installProgress(percent: 90)) == .init(name: "Installing", progress: 0.9))
+        #expect(HelperInstallTarget.stage(for: .installed) == .init(name: "Installing", progress: 1))
+        #expect(HelperInstallTarget.stage(for: .ddiMounted) == nil)
+    }
+}

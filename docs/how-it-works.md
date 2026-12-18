@@ -9,7 +9,7 @@
 | Build | Cross-compiles your package for `arm64-apple-ios` with the Swift toolchain and the iOS SDK extracted from `Xcode.xip`. | SwiftPM, swift-build |
 | Provision | Registers the device, an App ID, a development certificate and a provisioning profile with your Apple account. | Apple Developer Services |
 | Sign | Signs the app bundle with the certificate and entitlements. | rcodesign |
-| Install | Sends the app to the device over USB and installs it. | usbmuxd, libimobiledevice |
+| Install | Uploads the app to the device over USB and installs it, through `compote-device`. | usbmuxd, [idevice](https://github.com/jkcoxson/idevice) (Rust) |
 | Launch | Launches the app and streams its output, logs and crash report. | [idevice](https://github.com/jkcoxson/idevice) (Rust) |
 
 ## Local Anisette

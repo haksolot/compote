@@ -22,6 +22,8 @@ idevice = { version = "0.1.68", default-features = false, features = [
     "tcp",
     "pair",
     "remote_pairing",
+    "afc",
+    "installation_proxy",
 ] }
 mdns-sd = "0.23.1"
 plist = "1"

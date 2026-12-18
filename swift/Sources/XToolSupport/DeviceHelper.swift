@@ -35,6 +35,9 @@ struct DeviceHelper: Sendable {
         case detached(pid: Int)
         case ddiMounted
         case wifiEnabled(udid: String, record: String)
+        case uploading
+        case installProgress(percent: Int)
+        case installed
 
         static let prefix = "@compote "
 
@@ -51,12 +54,20 @@ struct DeviceHelper: Sendable {
             case "exited": self = .exited(pid: pid)
             case "detached": self = .detached(pid: pid)
             case "ddi-mounted": self = .ddiMounted
+            case "uploading": self = .uploading
+            case "install-progress": self = .installProgress(percent: json["percent"] as? Int ?? 0)
+            case "installed": self = .installed
             case "wifi-enabled":
                 guard let udid = json["udid"] as? String, let record = json["record"] as? String else { return nil }
                 self = .wifiEnabled(udid: udid, record: record)
             default: return nil
             }
         }
+    }
+
+    /// Arguments that run `command` on the device `udid`, over Wi-Fi if `wifi` is set.
+    static func arguments(udid: String, wifi: Bool, _ command: [String]) -> [String] {
+        ["--udid", udid] + (wifi ? ["--wifi"] : []) + command
     }
 
     struct WifiStatus: Decodable, Equatable, Sendable {
@@ -81,6 +92,22 @@ struct DeviceHelper: Sendable {
         if detach { args.append("--detach") }
         if !arguments.isEmpty { args += ["--"] + arguments }
         return try await run(args, captureStdout: false, onEvent: onEvent).events
+    }
+
+    /// The device's name.
+    func deviceName(udid: String, wifi: Bool = false) async throws -> String {
+        let output = try await run(Self.arguments(udid: udid, wifi: wifi, ["name"]), captureStdout: true).stdout
+        return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Installs a signed `.ipa` or `.app`, replacing the installed version.
+    func install(
+        udid: String,
+        package: URL,
+        wifi: Bool = false,
+        onEvent: @escaping @Sendable (Event) -> Void = { _ in }
+    ) async throws {
+        _ = try await run(Self.arguments(udid: udid, wifi: wifi, ["install", package.path]), captureStdout: false, onEvent: onEvent)
     }
 
     /// Pairs the device on USB for Wi-Fi and saves its Remote Pairing record in `configDirectory`.

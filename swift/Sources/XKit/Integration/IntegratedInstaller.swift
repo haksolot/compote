@@ -10,6 +10,14 @@ extension LockdownClient {
 
 #if !os(iOS)
 
+/// Reaches the device for `IntegratedInstaller`. Without one, it uses libimobiledevice.
+public protocol InstallTarget: Sendable {
+    /// The device's name, which Apple shows in the team's device list.
+    func deviceName(udid: String) async throws -> String
+    /// Installs a signed `.ipa`, reporting each stage's name and progress (0...1, nil if unknown).
+    func install(ipa: URL, udid: String, progress: @escaping @Sendable (String, Double?) -> Void) async throws
+}
+
 public protocol IntegratedInstallerDelegate: AnyObject, Sendable {
     func setPresentedMessage(_ message: IntegratedInstaller.Message?)
     func installerDidUpdate(toStage stage: String, progress: Double?)
@@ -98,12 +106,16 @@ public actor IntegratedInstaller {
         delegate?.installerDidUpdate(toStage: stage, progress: progress)
     }
 
+    let target: (any InstallTarget)?
+
     public init(
         auth: DeveloperAPIAuthData,
-        delegate: IntegratedInstallerDelegate
+        delegate: IntegratedInstallerDelegate,
+        target: (any InstallTarget)? = nil
     ) {
         self.auth = auth
         self.delegate = delegate
+        self.target = target
     }
 
     private func performWithRecovery<T>(
@@ -232,8 +244,57 @@ public actor IntegratedInstaller {
 
         try await updateStage(to: "Preparing device")
 
-        // TODO: Maybe use `Connection` here instead of creating the lockdown
-        // client manually?
+        let deviceName: String
+        if let target {
+            deviceName = try await target.deviceName(udid: udid)
+            try await updateProgress(to: 1)
+        } else {
+            deviceName = try await prepareDevice(udid: udid, lookupMode: lookupMode, configureDevice: configureDevice)
+        }
+
+        let bundleID = try await signInPlace(
+            app: appDir,
+            targetDevice: .init(udid: udid, name: deviceName),
+        )
+
+        try await self.updateStage(to: "Packaging", initialProgress: nil)
+
+        let ipa = try await compressor.compress(
+            directory: payload,
+            progress: { progress in
+                self.queueUpdateTask {
+                    $0.updateProgressIgnoringCancellation(to: progress)
+                }
+            }
+        )
+
+        try await self.updateProgress(to: 1)
+
+        if let target {
+            try await target.install(ipa: ipa, udid: udid) { stage, progress in
+                self.queueUpdateTask {
+                    $0.updateStageIgnoringCancellation(to: stage)
+                    $0.updateProgressIgnoringCancellation(to: progress)
+                }
+            }
+            return bundleID
+        }
+
+        let appInstaller = AppInstaller(ipa: ipa, udid: udid, connectionPreferences: .init(lookupMode: lookupMode))
+        self.appInstaller = appInstaller
+        try await appInstaller.install(
+            progress: { stage in
+                self.queueUpdateTask {
+                    $0.updateStageIgnoringCancellation(to: stage.displayName)
+                    $0.updateProgressIgnoringCancellation(to: stage.displayProgress)
+                }
+            }
+        )
+        return bundleID
+    }
+
+    /// Opens lockdown through libimobiledevice and returns the device's name.
+    private func prepareDevice(udid: String, lookupMode: LookupMode, configureDevice: Bool) async throws -> String {
         let device = try Device(udid: udid, lookupMode: lookupMode)
 
         try await updateProgress(to: configureDevice ? 1/3 : 1/2)
@@ -257,36 +318,7 @@ public actor IntegratedInstaller {
         _ = pairingKeys
 
         try await updateProgress(to: 1)
-
-        let bundleID = try await signInPlace(
-            app: appDir,
-            targetDevice: .init(udid: udid, name: deviceName),
-        )
-
-        try await self.updateStage(to: "Packaging", initialProgress: nil)
-
-        let ipa = try await compressor.compress(
-            directory: payload,
-            progress: { progress in
-                self.queueUpdateTask {
-                    $0.updateProgressIgnoringCancellation(to: progress)
-                }
-            }
-        )
-
-        try await self.updateProgress(to: 1)
-
-        let appInstaller = AppInstaller(ipa: ipa, udid: udid, connectionPreferences: .init(lookupMode: lookupMode))
-        self.appInstaller = appInstaller
-        try await appInstaller.install(
-            progress: { stage in
-                self.queueUpdateTask {
-                    $0.updateStageIgnoringCancellation(to: stage.displayName)
-                    $0.updateProgressIgnoringCancellation(to: stage.displayProgress)
-                }
-            }
-        )
-        return bundleID
+        return deviceName
     }
 
     @discardableResult

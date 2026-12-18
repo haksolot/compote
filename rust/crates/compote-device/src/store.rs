@@ -41,8 +41,7 @@ pub fn save_remote_pairing(config: &Path, udid: &str, record: &[u8]) -> Result<P
     // Write next to it, then rename: a crash never leaves a truncated record.
     let temporary = dir.join(format!(".{REMOTE_PAIRING}.tmp"));
     write_private(&temporary, record)?;
-    std::fs::rename(&temporary, &path)
-        .with_context(|| format!("saving {}", path.display()))?;
+    std::fs::rename(&temporary, &path).with_context(|| format!("saving {}", path.display()))?;
     Ok(path)
 }
 
@@ -80,14 +79,27 @@ pub struct WifiStatus {
 /// Every paired device, then every device on USB that isn't paired.
 /// `attached` gives the USB devices with their network connections setting, if it could be read.
 pub fn wifi_statuses(paired: &[String], attached: &[(String, Option<bool>)]) -> Vec<WifiStatus> {
-    let setting = |udid: &str| attached.iter().find(|(u, _)| u == udid).and_then(|(_, s)| *s);
+    let setting = |udid: &str| {
+        attached
+            .iter()
+            .find(|(u, _)| u == udid)
+            .and_then(|(_, s)| *s)
+    };
     let mut statuses: Vec<WifiStatus> = paired
         .iter()
-        .map(|udid| WifiStatus { udid: udid.clone(), paired: true, network_connections: setting(udid) })
+        .map(|udid| WifiStatus {
+            udid: udid.clone(),
+            paired: true,
+            network_connections: setting(udid),
+        })
         .collect();
     for (udid, network_connections) in attached {
         if !paired.contains(udid) {
-            statuses.push(WifiStatus { udid: udid.clone(), paired: false, network_connections: *network_connections });
+            statuses.push(WifiStatus {
+                udid: udid.clone(),
+                paired: false,
+                network_connections: *network_connections,
+            });
         }
     }
     statuses
@@ -112,7 +124,9 @@ fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(path).with_context(|| format!("writing {}", path.display()))?;
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("writing {}", path.display()))?;
     file.write_all(contents)?;
     file.sync_all()?;
     Ok(())
@@ -123,20 +137,29 @@ mod tests {
     use super::*;
 
     fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
     #[cfg(not(windows))]
     fn config_dir_honors_absolute_xdg_config_home() {
-        let dir = config_dir(&env(&[("XDG_CONFIG_HOME", "/tmp/xdg")]), Path::new("/home/me"));
+        let dir = config_dir(
+            &env(&[("XDG_CONFIG_HOME", "/tmp/xdg")]),
+            Path::new("/home/me"),
+        );
         assert_eq!(dir, PathBuf::from("/tmp/xdg/compote"));
     }
 
     #[test]
     #[cfg(not(windows))]
     fn config_dir_defaults_to_dot_config() {
-        assert_eq!(config_dir(&env(&[]), Path::new("/home/me")), PathBuf::from("/home/me/.config/compote"));
+        assert_eq!(
+            config_dir(&env(&[]), Path::new("/home/me")),
+            PathBuf::from("/home/me/.config/compote")
+        );
         // A relative XDG_CONFIG_HOME is invalid per the XDG spec and ignored, as in Swift.
         let relative = config_dir(&env(&[("XDG_CONFIG_HOME", "rel")]), Path::new("/home/me"));
         assert_eq!(relative, PathBuf::from("/home/me/.config/compote"));
@@ -145,14 +168,22 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn config_dir_uses_appdata_on_windows() {
-        let dir = config_dir(&env(&[("APPDATA", r"C:\Users\me\AppData\Roaming")]), Path::new(r"C:\Users\me"));
+        let dir = config_dir(
+            &env(&[("APPDATA", r"C:\Users\me\AppData\Roaming")]),
+            Path::new(r"C:\Users\me"),
+        );
         assert_eq!(dir, PathBuf::from(r"C:\Users\me\AppData\Roaming\compote"));
     }
 
     #[test]
     fn device_dir_is_per_udid() {
         let dir = device_dir(Path::new("/c"), "00008130-0010393A366A001C");
-        assert_eq!(dir, Path::new("/c").join("devices").join("00008130-0010393A366A001C"));
+        assert_eq!(
+            dir,
+            Path::new("/c")
+                .join("devices")
+                .join("00008130-0010393A366A001C")
+        );
     }
 
     #[test]
@@ -160,8 +191,14 @@ mod tests {
         let config = tempfile::tempdir().unwrap();
         assert_eq!(remote_pairing_path(config.path(), "UDID"), None);
         let path = save_remote_pairing(config.path(), "UDID", b"first").unwrap();
-        assert_eq!(path, config.path().join("devices/UDID/remote-pairing.plist"));
-        assert_eq!(remote_pairing_path(config.path(), "UDID"), Some(path.clone()));
+        assert_eq!(
+            path,
+            config.path().join("devices/UDID/remote-pairing.plist")
+        );
+        assert_eq!(
+            remote_pairing_path(config.path(), "UDID"),
+            Some(path.clone())
+        );
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
     }
 
@@ -178,7 +215,10 @@ mod tests {
     #[test]
     fn paired_devices_lists_only_devices_with_a_record() {
         let config = tempfile::tempdir().unwrap();
-        assert!(paired_devices(config.path()).is_empty(), "no devices folder yet");
+        assert!(
+            paired_devices(config.path()).is_empty(),
+            "no devices folder yet"
+        );
         save_remote_pairing(config.path(), "BBBB", b"r").unwrap();
         save_remote_pairing(config.path(), "AAAA", b"r").unwrap();
         std::fs::create_dir_all(config.path().join("devices/EMPTY")).unwrap();
@@ -196,13 +236,21 @@ mod tests {
         };
         assert_eq!(
             wifi_statuses(&paired, &attached),
-            vec![status("AAAA", true, None), status("BBBB", true, Some(true)), status("CCCC", false, None)]
+            vec![
+                status("AAAA", true, None),
+                status("BBBB", true, Some(true)),
+                status("CCCC", false, None)
+            ]
         );
     }
 
     #[test]
     fn status_serializes_in_camel_case() {
-        let status = WifiStatus { udid: "A".into(), paired: true, network_connections: Some(false) };
+        let status = WifiStatus {
+            udid: "A".into(),
+            paired: true,
+            network_connections: Some(false),
+        };
         assert_eq!(
             serde_json::to_string(&status).unwrap(),
             r#"{"udid":"A","paired":true,"networkConnections":false}"#
@@ -218,6 +266,10 @@ mod tests {
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o600, "record");
         assert_eq!(mode(path.parent().unwrap()), 0o700, "device folder");
-        assert_eq!(mode(&config.path().join("devices")), 0o700, "devices folder");
+        assert_eq!(
+            mode(&config.path().join("devices")),
+            0o700,
+            "devices folder"
+        );
     }
 }
