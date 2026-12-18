@@ -1,2 +1,4 @@
 /rust/target/
 .DS_Store
+
+.ank/index.db*

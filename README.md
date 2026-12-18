@@ -10,7 +10,7 @@ No Mac. No third-party servers.
 [![Platform: Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)](docs/installation.md)
 [![Swift 6.4+](https://img.shields.io/badge/Swift-6.4%2B-F05138?logo=swift&logoColor=white)](https://swift.org/install/linux)
 [![Rust: preview](https://img.shields.io/badge/Rust-preview-B7410E?logo=rust&logoColor=white)](rust/)
-[![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](ROADMAP.md)
+[![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#project-status)
 
 </div>
 
@@ -80,9 +80,17 @@ IDs per 7 days. A paid Apple Developer account removes these limits.
 ## Project status
 
 compote is alpha software. The current implementation, in [`swift/`](swift/), is a
-working proof of concept based on xtool: we have built, signed and installed SwiftUI apps
-on an iPhone running iOS 27.3. A Rust implementation, in [`rust/`](rust/), is being
-prepared to replace it once mature. See the [roadmap](ROADMAP.md).
+working proof of concept based on xtool: we build, sign, install and launch SwiftUI
+apps, with their console, on an iPhone running iOS 27.3. A Rust implementation, in
+[`rust/`](rust/), replaces it step by step; the device layer (`compote-device`) is
+already in Rust.
+
+Next: Wi-Fi install and launch, prebuilt releases, Windows support (WSL2 first, then
+native through the Rust implementation), and reinstall on save.
+
+The plan lives in the repository as [ank](https://github.com/haksolot/ank) tasks and
+architecture decisions, in `.ank/`. With ank installed, `ank graph` shows the tasks in
+order, `ank find --status open` what remains, and `ank tui` browses everything.
 
 ## Credits
 
