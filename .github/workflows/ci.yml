@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  swift-linux:
+    name: Swift (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: swift
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and test
+        env:
+          XTL_CI: "1"
+        run: |
+          docker compose run --build -e XTL_CI=1 xtool bash -c \
+            "swift build --product compote && .build/debug/compote --help && swift test"
+
+  rust:
+    name: Rust
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and test
+        run: |
+          cargo build --locked
+          cargo test --locked
+          ./target/debug/compote --version
