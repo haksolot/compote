@@ -47,7 +47,7 @@ struct SwiftPMBuildDescriber {
         // we don't use TemporaryDirectory: we need stable paths to avoid the PIF changing, but
         // TemporaryDirectory includes a random UUID in the path
         // Stable paths also keep Swift Build's incremental state reusable.
-        let temporaryDirectory = root.appending(path: "xtool/.xtool-tmp")
+        let temporaryDirectory = root.appending(path: "compote/.compote-tmp")
         try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
         let source = temporaryDirectory.appending(path: "empty.c")
         try writeIfChanged(Data(), to: source)
@@ -127,7 +127,7 @@ struct SwiftPMBuildDescriber {
         let (plist, plistSettings) = try product.infoPlistConfiguration(at: root)
         var settings = plistSettings
         if !plist.isEmpty {
-            let directory = root.appending(path: "xtool/.xtool-tmp/\(product.targetName)")
+            let directory = root.appending(path: "compote/.compote-tmp/\(product.targetName)")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let infoPath = directory.appending(path: "Info.plist")
             try writeIfChanged(PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0), to: infoPath)

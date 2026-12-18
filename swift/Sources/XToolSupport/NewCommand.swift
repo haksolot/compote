@@ -6,7 +6,7 @@ import Foundation
 struct NewCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "new",
-        abstract: "Create a new xtool SwiftPM project"
+        abstract: "Create a new compote SwiftPM project"
     )
 
     @Argument var name: String?
@@ -15,7 +15,7 @@ struct NewCommand: AsyncParsableCommand {
         help: ArgumentHelp(
             "Skip setup steps. (default: false)",
             discussion: """
-            By default, this command first invokes `xtool setup` to complete \
+            By default, this command first invokes `compote setup` to complete \
             any missing setup steps, like authenticating and installing the SDK. Use \
             this flag to always skip setup.
             """
@@ -98,7 +98,7 @@ struct NewCommand: AsyncParsableCommand {
             ),
 
             (
-                "xtool.yml",
+                "compote.yml",
                 """
                 version: 1
                 bundleID: com.example.\(name)
@@ -117,7 +117,7 @@ struct NewCommand: AsyncParsableCommand {
                 .swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
                 .netrc
 
-                /xtool
+                /compote
                 """
             ),
 
@@ -175,6 +175,6 @@ struct NewCommand: AsyncParsableCommand {
 
         d.out.print("\nFinished generating project \(name). Next steps:")
         d.out.print("- Enter the directory with `cd \(name)`")
-        d.out.print("- Build and run with `xtool dev`")
+        d.out.print("- Build and run with `compote dev`")
     }
 }

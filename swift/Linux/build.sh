@@ -13,9 +13,9 @@ fi
 rm -rf staging/tmp
 mkdir -p staging/tmp staging/linuxdeploy
 
-swift build --package-path .. -c release --product xtool
+swift build --package-path .. -c release --product compote
 bin="$(swift build --package-path .. -c release --show-bin-path)"
-strip "${bin}/xtool"
+strip "${bin}/compote"
 
 curr_git_info="$(curl -fsSL https://api.github.com/repos/linuxdeploy/linuxdeploy/git/refs/tags/continuous)"
 curr_arch="$(uname -m)"
@@ -46,7 +46,7 @@ export LDAI_UPDATE_INFORMATION="gh-releases-zsync|xtool-org|xtool|latest|xtool-$
 ./staging/linuxdeploy/linuxdeploy.AppImage \
     --appdir staging/tmp/AppDir \
     --output appimage \
-    -e "${bin}/xtool" \
+    -e "${bin}/compote" \
     -d xtool.desktop \
     -i xtool.png
 mkdir -p packages

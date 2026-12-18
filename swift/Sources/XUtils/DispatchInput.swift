@@ -9,7 +9,7 @@ public final class DispatchInput: Sendable {
 
     public static let defaultChunkSize: Int = 64 * 1024
 
-    let queue = DispatchQueue(label: "xtool.dispatch-reader")
+    let queue = DispatchQueue(label: "compote.dispatch-reader")
     let channel: DispatchIO
     let chunkSize: Int
     private let closeSignal: Task<Void, Never>

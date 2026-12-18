@@ -20,8 +20,8 @@ extension SwiftPMBuildDescriber {
         let app = products[0]
         let extensions = Array(products.dropFirst())
 
-        let xtoolDir = root.appendingPathComponent("xtool", isDirectory: true)
-        let projectDir = xtoolDir.appendingPathComponent(".xtool-tmp", isDirectory: true)
+        let xtoolDir = root.appendingPathComponent("compote", isDirectory: true)
+        let projectDir = xtoolDir.appendingPathComponent(".compote-tmp", isDirectory: true)
         try? FileManager.default.removeItem(at: projectDir)
         try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
 
@@ -239,7 +239,7 @@ extension SwiftPMBuildDescriber {
         let workspaceURL = xtoolDir.appending(path: "\(app.product).xcworkspace")
         let workspace = XcodeWorkspace(children: [
             .file(XcodeWorkspace.Location(base: .container, path: "..")),
-            .file(XcodeWorkspace.Location(base: .group, path: ".xtool-tmp/\(projectURL.lastPathComponent)"))
+            .file(XcodeWorkspace.Location(base: .group, path: ".compote-tmp/\(projectURL.lastPathComponent)"))
         ], url: workspaceURL)
         try workspace.write()
         return ProjectBuildResult(url: workspaceURL, bundleID: app.bundleID)

@@ -47,13 +47,13 @@ struct SwiftPMBuildDescriberTests {
         expectNoDifference(aggregate.common.buildConfigs.map(\.name), ["Debug", "Release"])
         let result = try describer.writeXcodeProject(basePIF: pif(root: root, products: ["App", "Widget"]))
         #expect(result.bundleID == "org.example.custom")
-        #expect(result.url == root.appending(path: "xtool/App.xcworkspace"))
+        #expect(result.url == root.appending(path: "compote/App.xcworkspace"))
         let workspace = try XcodeWorkspace(url: result.url)
         #expect(workspace.children == [
             .file(.init(base: .container, path: "..")),
-            .file(.init(base: .group, path: ".xtool-tmp/App.xcodeproj")),
+            .file(.init(base: .group, path: ".compote-tmp/App.xcodeproj")),
         ])
-        let projectDir = root.appending(path: "xtool/.xtool-tmp")
+        let projectDir = root.appending(path: "compote/.compote-tmp")
         let project = try XcodeProject(url: projectDir.appending(path: "App.xcodeproj")).project
         let targets = project.targets.compactMap { target -> XCSchema.CommonTargetProperties? in
             guard case .native(let properties) = target else { return nil }
@@ -135,9 +135,9 @@ struct SwiftPMBuildDescriberTests {
             return try await describer.writeXcodeProject()
         }
         #expect(result.bundleID == "com.example.Sample")
-        let project = try XcodeProject(url: root.appending(path: "xtool/.xtool-tmp/Sample.xcodeproj"))
+        let project = try XcodeProject(url: root.appending(path: "compote/.compote-tmp/Sample.xcodeproj"))
         #expect(project.project.targets.count == 1)
-        let plist = try readPlist(root.appending(path: "xtool/.xtool-tmp/Sample/Info.plist"))
+        let plist = try readPlist(root.appending(path: "compote/.compote-tmp/Sample/Info.plist"))
         #expect(plist["MinimumOSVersion"] == nil)
         #expect(plist["UILaunchScreen"] == nil)
         #expect(project.project.buildSettings["IPHONEOS_DEPLOYMENT_TARGET"] == .string("15.0"))
@@ -166,7 +166,7 @@ struct SwiftPMBuildDescriberTests {
         expectNoDifference(umbrellaTarget.common.dependencies.map(\.targetId), [product.id, app.id])
         let result = try describer.writeXcodeProject(basePIF: pif)
         expectNoDifference(result.bundleID, "com.example.App")
-        let project = try XcodeProject(url: root.appending(path: "xtool/.xtool-tmp/App.xcodeproj"))
+        let project = try XcodeProject(url: root.appending(path: "compote/.compote-tmp/App.xcodeproj"))
         expectNoDifference(project.project.targets.map(\.name), ["App-App"])
 
         // Separately declared dynamic libraries remain in the graph as dependencies, but
@@ -216,7 +216,7 @@ struct SwiftPMBuildDescriberTests {
         #expect(throws: Console.Error.self) {
             try describer.describe(basePIF: pif(root: root, products: ["App"]))
         }
-        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "xtool").path))
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "compote").path))
     }
 
     @Test(arguments: [nil, "App", "Tool"] as [String?])

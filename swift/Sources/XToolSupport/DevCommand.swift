@@ -20,7 +20,7 @@ struct PackOperation {
         ) var verbose = false
 
         @Option(
-            help: "Xcode scheme to build (overrides xtool.yml)"
+            help: "Xcode scheme to build (overrides compote.yml)"
         ) var scheme: String?
 
         init() {}
@@ -124,7 +124,7 @@ struct DevBuildCommand: AsyncParsableCommand {
         let signingAuthToken: AuthToken?
         if sign {
             signingAuthToken = try AuthToken.saved(
-                missingMessage: "`build --sign` requires logging in with `xtool auth`"
+                missingMessage: "`build --sign` requires logging in with `compote auth`"
             )
         } else {
             signingAuthToken = nil

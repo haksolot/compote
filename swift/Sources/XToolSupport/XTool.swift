@@ -16,9 +16,9 @@ public enum XTool {
 
 private struct XToolCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "xtool",
-        abstract: "Cross-platform Xcode replacement",
-        version: "xtool \(XTool.version)",
+        commandName: "compote",
+        abstract: "Build, sign and run native iOS apps from Linux",
+        version: "compote \(XTool.version)",
         subcommands: [
             EmulateToolCommand.self,
         ],
@@ -98,7 +98,7 @@ extension ParsableCommand where Self: SendableMetatype {
 extension XTool {
     fileprivate static func configureLogging() {
         // SKLogging (for swift-tools-protocols)
-        LoggingScope.configureDefaultLoggingSubsystem("sh.xtool")
+        LoggingScope.configureDefaultLoggingSubsystem("sh.compote")
         LogConfig.logLevel = .default
         // xtool
         Signposter.setup()

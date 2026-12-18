@@ -33,7 +33,10 @@ enum XToolProject {
 
     static func discover(start directory: URL) async throws -> XToolProject {
         // TODO: support running inside a child directory
-        let configPath = directory.appendingPathComponent("xtool.yml")
+        let configPath = ["compote.yml", "xtool.yml"]
+            .map { directory.appendingPathComponent($0) }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
+            ?? directory.appendingPathComponent("compote.yml")
         let hasSchema = FileManager.default.fileExists(atPath: configPath.path)
 
         let rootDirectory = configPath.deletingLastPathComponent()
@@ -102,7 +105,7 @@ extension XToolProject.Base {
             let directory = URL(fileURLWithPath: rootDirectory.path, isDirectory: true)
             let url = URL(fileURLWithPath: path, relativeTo: directory).standardizedFileURL
             guard FileManager.default.fileExists(atPath: url.path) else {
-                throw Console.Error("xtool.yml: Could not find project '\(path)'.")
+                throw Console.Error("compote.yml: Could not find project '\(path)'.")
             }
             if url.lastPathComponent == "Package.swift" {
                 return .swiftPM(.init(base: self, manifest: url))

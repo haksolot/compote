@@ -51,7 +51,7 @@ struct DevSDKBuildCommand: AsyncParsableCommand {
         let output = URL(fileURLWithPath: outputDir, isDirectory: true).appending(path: "darwin.xtoolsdk")
         let builder = SDKBuilder(input: input, output: output, arch: builderArch, mode: .buildSlim)
         try await builder.buildSDK()
-        d.out.print("Built SDK at \(output.path). You can install it with `xtool sdk install`.")
+        d.out.print("Built SDK at \(output.path). You can install it with `compote sdk install`.")
     }
 }
 
@@ -171,7 +171,7 @@ struct EnsureSDKOperation {
 
             Slim SDKs take less disk space, but can't be auto-updated.
             Please install a new SDK with
-                xtool sdk install [--slim]
+                compote sdk install [--slim]
             """)
         case (false, .normal)?: // swiftlint:disable:this optional_enum_case_matching
             d.out.print("Darwin SDK is out of date. Rebuilding...")
@@ -181,7 +181,7 @@ struct EnsureSDKOperation {
             Darwin SDK is incompatible: built with an older version of xtool.
 
             Requesting re-install. This is a one-time rebuild; after this,
-            xtool will be able to resolve incompatibilities automatically.
+            compote will be able to resolve incompatibilities automatically.
 
             """)
             try await generateSDK()
@@ -258,7 +258,7 @@ struct UpdateSDKOperation {
             // This includes prebuilt .xtoolsdk installs and installs created with --slim.
             throw Console.Error("""
             The installed SDK was built in 'slim' mode and cannot be updated in place. \
-            Please install a new copy with `xtool sdk install`.
+            Please install a new copy with `compote sdk install`.
             """)
         }
 

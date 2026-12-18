@@ -185,7 +185,7 @@ struct MetalToolchainManager {
         do {
             winePath = try await Executable.name("wine").resolveExecutablePath(in: environment)
         } catch let error where error.code == .executableNotFound {
-            throw Console.Error("xtool could not locate Wine. Please install it first.")
+            throw Console.Error("compote could not locate Wine. Please install it first.")
         }
         return Subprocess.Configuration(
             executable: .path(winePath),

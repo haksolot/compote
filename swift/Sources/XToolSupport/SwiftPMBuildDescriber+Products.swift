@@ -6,7 +6,7 @@ import XUtils
 extension SwiftPMBuildDescriber {
     func bundleProducts(in project: XPIF.Project) throws -> [ProjectProduct] {
         let idSpecifier = try self.project.base.schema.idSpecifier.orThrow(
-            Console.Error("xtool.yml: Must specify either orgID or bundleID")
+            Console.Error("compote.yml: Must specify either orgID or bundleID")
         )
         let appProduct = try libraryProduct(in: project, matching: schema.product)
         let app = ProjectProduct(
@@ -44,7 +44,7 @@ extension SwiftPMBuildDescriber {
         switch products.count {
         case 0: throw Console.Error("Could not find any library products in main target")
         case 1: return products[0]
-        default: throw Console.Error("Found multiple library products in main target; specify 'product' in xtool.yml")
+        default: throw Console.Error("Found multiple library products in main target; specify 'product' in compote.yml")
         }
     }
 }

@@ -63,7 +63,7 @@ public struct PackSchema: Sendable {
         self.base = base
 
         if base.version != .v1 {
-            throw StringError("xtool.yml: Unsupported schema version: \(base.version.rawValue)")
+            throw StringError("compote.yml: Unsupported schema version: \(base.version.rawValue)")
         }
 
         switch (base.bundleID, base.orgID) {
@@ -78,7 +78,7 @@ public struct PackSchema: Sendable {
         if let iconPath = base.iconPath {
             let ext = URL(fileURLWithPath: iconPath).pathExtension
             guard ext == "png" else {
-                throw StringError("xtool.yml: iconPath should have a 'png' path extension. Got '\(ext)'.")
+                throw StringError("compote.yml: iconPath should have a 'png' path extension. Got '\(ext)'.")
             }
         }
 
@@ -86,7 +86,7 @@ public struct PackSchema: Sendable {
             let url = URL(fileURLWithPath: project)
             guard url.lastPathComponent == "Package.swift"
                 || ["xcworkspace", "xcodeproj"].contains(url.pathExtension) else {
-                throw StringError("xtool.yml: project must point to Package.swift, an .xcworkspace, or an .xcodeproj.")
+                throw StringError("compote.yml: project must point to Package.swift, an .xcworkspace, or an .xcodeproj.")
             }
         }
     }

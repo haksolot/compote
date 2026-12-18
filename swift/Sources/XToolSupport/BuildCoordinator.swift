@@ -60,7 +60,7 @@ public actor BuildCoordinator {
         var targetLinkerFlags = "$(inherited)"
         var targetSwiftFlags = "$(inherited)"
 
-        let xtoolDir = description.directory.appending(path: "xtool")
+        let xtoolDir = description.directory.appending(path: "compote")
         // if you have a macOS Xcode project with a package dependency, and build in debug
         // mode, the Xcode targets will use [arm64, x86_64] but the package targets will
         // only declare [arm64], causing the build to fail
@@ -108,7 +108,7 @@ public actor BuildCoordinator {
         case .release:
             parameters.configurationName = "Release"
             parameters.action = "install"
-            overrides["DSTROOT"] = xtoolDir.appending(path: ".xtool-tmp/Install/\(description.triple)").path
+            overrides["DSTROOT"] = xtoolDir.appending(path: ".compote-tmp/Install/\(description.triple)").path
             overrides["INSTALL_PATH"] = "/"
         }
 
@@ -163,7 +163,7 @@ public actor BuildCoordinator {
         request.configuredTargets = description.targetSelection?.buildTargets.map {
             SWBConfiguredTarget(guid: $0.value)
         } ?? []
-        request.setDerivedDataPath(xtoolDir.appending(path: ".xtool-tmp/DerivedData"))
+        request.setDerivedDataPath(xtoolDir.appending(path: ".compote-tmp/DerivedData"))
         return request
     }
 
@@ -184,7 +184,7 @@ public actor BuildCoordinator {
         guard apps.count == 1, let app = apps.first else {
             throw Console.Error("""
                 Expected one application target in Xcode project or workspace, found \(apps.count). \
-                Select an application with --scheme or 'scheme' in xtool.yml.
+                Select an application with --scheme or 'scheme' in compote.yml.
                 """)
         }
         return app.id.value

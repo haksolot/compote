@@ -4,7 +4,7 @@ package enum XToolCache {
     package static var directory: URL {
         let env = ProcessInfo.processInfo.environment
         if let tmpdir = env["XTL_TMPDIR"], !tmpdir.isEmpty {
-            return URL(fileURLWithPath: tmpdir).appendingPathComponent("sh.xtool")
+            return URL(fileURLWithPath: tmpdir).appendingPathComponent("sh.compote")
         }
         #if os(Linux)
         let xdgCache: URL
@@ -14,9 +14,9 @@ package enum XToolCache {
         } else {
             xdgCache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache")
         }
-        return xdgCache.appending(component: "xtool")
+        return xdgCache.appending(component: "compote")
         #else
-        return URL.cachesDirectory.appending(component: "sh.xtool")
+        return URL.cachesDirectory.appending(component: "sh.compote")
         #endif
     }
 }

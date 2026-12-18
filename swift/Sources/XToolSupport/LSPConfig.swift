@@ -3,14 +3,14 @@ import Foundation
 
 enum LSPConfig {
     static let bsp: (String, String) = (
-        ".bsp/xtool.json",
+        ".bsp/compote.json",
         """
         {
-            "name": "xtool",
+            "name": "compote",
             "version": "1.0",
             "bspVersion": "2.2.0",
             "languages": ["c", "cpp", "objective-c", "objective-cpp", "swift"],
-            "argv": ["/usr/bin/env", "xtool", "dev", "build-server"]
+            "argv": ["/usr/bin/env", "compote", "dev", "build-server"]
         }
         """
     )
@@ -83,7 +83,7 @@ enum LSPConfig {
             d.out.print("""
             [LSP] Created \(primary.0) for enhanced IDE support. You may
                   need to restart your editor for the change to take effect.
-                  You can disable this with `skipLSP: true` in xtool.yml.
+                  You can disable this with `skipLSP: true` in compote.yml.
             """)
         }
     }

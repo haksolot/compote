@@ -39,7 +39,7 @@ actor HotReloader {
             try await Self.fetchXLoad(platform: "iphonesimulator").path
         }
 
-        let scratch = URL(filePath: "xtool/.xtool-tmp/HotReload").absoluteURL
+        let scratch = URL(filePath: "compote/.compote-tmp/HotReload").absoluteURL
         try? FileManager.default.removeItem(at: scratch)
         stagingDirectory = scratch.appending(path: "Staging")
         outputDirectory = scratch.appending(path: "Products")

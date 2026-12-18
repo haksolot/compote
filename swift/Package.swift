@@ -30,7 +30,7 @@ let swiftSettings: [SwiftSetting] = {
 }()
 
 let package = Package(
-    name: "xtool",
+    name: "compote",
     platforms: [
         .iOS(.v17),
         .macOS(.v14),
@@ -47,12 +47,12 @@ let package = Package(
             targets: ["XToolSupport"]
         ),
         .executable(
-            name: "xtool",
+            name: "compote",
             targets: ["xtool"]
         ),
     ],
     dependencies: [
-        .package(url: "https://github.com/KishanBagaria/swift-anisette", .upToNextMinor(from: "0.1.1")),
+        .package(path: "Vendor/swift-anisette"),
         .package(url: "https://github.com/xtool-org/xtool-core", .upToNextMinor(from: "1.5.1")),
         .package(url: "https://github.com/xtool-org/SwiftyMobileDevice", .upToNextMinor(from: "1.7.0")),
         .package(url: "https://github.com/xtool-org/swift-rcodesign", .upToNextMinor(from: "0.2.0")),

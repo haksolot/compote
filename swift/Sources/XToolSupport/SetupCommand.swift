@@ -5,11 +5,11 @@ import XKit
 struct SetupCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "setup",
-        abstract: "Set up xtool for iOS development",
+        abstract: "Set up compote for iOS development",
         discussion: """
         Authenticates with Apple if needed, then adds the iOS SDK to SwiftPM.
 
-        Equivalent to running `xtool auth && xtool sdk`
+        Equivalent to running `compote auth && compote sdk`
         """
     )
 

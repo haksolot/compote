@@ -68,7 +68,7 @@ public actor Connection {
         let preferences: Preferences
     }
 
-    private static let label = "xtool"
+    private static let label = "compote"
     private static let pool = WeakPool<ConnectionDescriptor, Connection, Error>()
 
     private var handle: AnyObject?

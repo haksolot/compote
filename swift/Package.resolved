@@ -119,15 +119,6 @@
       }
     },
     {
-      "identity" : "swift-anisette",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/KishanBagaria/swift-anisette",
-      "state" : {
-        "revision" : "7e726030f3dfb5426f6348f70405e6e33443030a",
-        "version" : "0.1.1"
-      }
-    },
-    {
       "identity" : "swift-argument-parser",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-argument-parser.git",

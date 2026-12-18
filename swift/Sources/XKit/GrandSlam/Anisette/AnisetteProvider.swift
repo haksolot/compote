@@ -133,7 +133,7 @@ public struct LocalAnisetteSetupError: Error, LocalizedError, CustomStringConver
         Could not set up local Anisette generation: \(underlying)
 
         As a fallback, you can use a remote Anisette server by setting \
-        XTL_ANISETTE_PROVIDER=omnisette. You will need to log in again with `xtool auth`.
+        XTL_ANISETTE_PROVIDER=omnisette. You will need to log in again with `compote auth`.
         """
     }
 

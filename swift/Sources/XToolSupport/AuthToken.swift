@@ -46,14 +46,14 @@ extension AuthToken {
     private static let decoder = JSONDecoder()
 
     static let otherAnisetteProviderMessage = """
-    Your saved login was created with a different Anisette provider than the one xtool is using now. \
-    Please log in again with `xtool auth`. To keep using the previous login instead, set \
+    Your saved login was created with a different Anisette provider than the one compote is using now. \
+    Please log in again with `compote auth`. To keep using the previous login instead, set \
     XTL_ANISETTE_PROVIDER to the provider it was created with (`omnisette` if you logged in \
-    before xtool generated Anisette data locally).
+    if the login used a remote Anisette server).
     """
 
     static func saved(
-        missingMessage: String = "Please log in with `xtool auth` before running this command."
+        missingMessage: String = "Please log in with `compote auth` before running this command."
     ) throws -> Self {
         switch try load() {
         case .token(let token):

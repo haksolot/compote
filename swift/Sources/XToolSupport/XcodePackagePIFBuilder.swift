@@ -21,7 +21,7 @@ struct XcodePackagePIFBuilder {
         // SwiftPM's checkout paths appear in PIF. Keep the workspace stable across builds.
         let key = SHA256.hash(data: Data(builder.packageWorkspaceURL.path.utf8))
             .map { String(format: "%02x", $0) }.joined()
-        let directory = rootDirectory.appending(path: "xtool/.xtool-tmp/packages/\(key)")
+        let directory = rootDirectory.appending(path: "compote/.compote-tmp/packages/\(key)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let manifestURL = directory.appending(path: "Package.swift")
         if (try? String(contentsOf: manifestURL, encoding: .utf8)) != manifest {

@@ -12,7 +12,7 @@ struct DevBSPCommand: AsyncParsableCommand {
     @Option
     var triple: String?
 
-    @Option(help: "Xcode scheme to build (overrides xtool.yml)")
+    @Option(help: "Xcode scheme to build (overrides compote.yml)")
     var scheme: String?
 
     func run() async throws {

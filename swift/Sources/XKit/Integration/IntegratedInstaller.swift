@@ -5,7 +5,7 @@ import Dependencies
 import XUtils
 
 extension LockdownClient {
-    static let installerLabel = "xtool"
+    static let installerLabel = "compote"
 }
 
 #if !os(iOS)

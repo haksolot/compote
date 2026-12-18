@@ -27,7 +27,7 @@ struct LaunchCommand: AsyncParsableCommand {
     func run() async throws {
         let client = try await connectionOptions.client()
 
-        let installProxy = try InstallationProxyClient(device: client.device, label: "xtool-inst")
+        let installProxy = try InstallationProxyClient(device: client.device, label: "compote-inst")
         let executable: URL
         do {
             executable = try installProxy.executable(forBundleID: bundleID)
@@ -37,7 +37,7 @@ struct LaunchCommand: AsyncParsableCommand {
 
         d.out.print("Launching \(executable.lastPathComponent)...")
 
-        let debugserver = try DebugserverClient(device: client.device, label: "xtool")
+        let debugserver = try DebugserverClient(device: client.device, label: "compote")
         guard try debugserver.launch(executable: executable, arguments: args) == "OK" else {
             throw Console.Error("Launch failed (!OK)")
         }
