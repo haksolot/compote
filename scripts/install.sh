@@ -4,7 +4,7 @@
 #   ./scripts/install.sh              # build and install to ~/.local
 #   PREFIX=/opt/compote ./scripts/install.sh
 #
-# Installs the binary and its resource bundles to $PREFIX/lib/compote and links
+# Installs compote, compote-device and the resource bundles to $PREFIX/lib/compote and links
 # $PREFIX/bin/compote to it. The bundles must stay next to the binary.
 set -euo pipefail
 
@@ -32,6 +32,9 @@ swift_version="$(swift --version 2>&1 | sed -nE 's/.*Swift version ([0-9]+\.[0-9
 version_ge "$swift_version" "$MIN_SWIFT" || fail "Swift $swift_version found, $MIN_SWIFT+ required."
 ok "Swift $swift_version"
 
+command -v cargo >/dev/null || fail "Rust not found. compote-device (app launch, crash reports) is written in Rust: install it from https://rustup.rs"
+ok "$(cargo --version)"
+
 if command -v usbmuxd >/dev/null; then
     ok "usbmuxd installed"
     if command -v systemctl >/dev/null && ! systemctl is-active --quiet usbmuxd 2>/dev/null; then
@@ -51,11 +54,17 @@ bin_path="$(swift build --package-path "$SWIFT_DIR" --product compote -c release
 [ -x "$bin_path/compote" ] || fail "Build finished but $bin_path/compote is missing."
 ok "Built $bin_path/compote"
 
+bold "Building compote-device (release)"
+cargo build --manifest-path "$REPO_ROOT/rust/Cargo.toml" -p compote-device --release --locked
+device_helper="$REPO_ROOT/rust/target/release/compote-device"
+[ -x "$device_helper" ] || fail "Build finished but $device_helper is missing."
+ok "Built $device_helper"
+
 bold "Installing to $LIB_DIR"
 mkdir -p "$LIB_DIR" "$BIN_DIR"
 tmp_dir="$(mktemp -d "$PREFIX/lib/.compote-install.XXXXXX")"
 trap 'rm -rf "$tmp_dir"' EXIT
-cp -a "$bin_path/compote" "$tmp_dir/"
+cp -a "$bin_path/compote" "$device_helper" "$tmp_dir/"
 shopt -s nullglob
 bundles=("$bin_path"/*.bundle "$bin_path"/*.resources)
 shopt -u nullglob

@@ -1,0 +1,26 @@
+[package]
+name = "compote-device"
+description = "Device services for compote: developer disk image, app launch with console, crash reports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+idevice = { version = "0.1.68", default-features = false, features = [
+    "aws-lc",
+    "usbmuxd",
+    "core_device",
+    "core_device_proxy",
+    "tunnel_tcp_stack",
+    "rsd",
+    "mobile_image_mounter",
+    "tss",
+    "crashreportcopymobile",
+] }
+plist = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "io-std", "signal", "time"] }
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }

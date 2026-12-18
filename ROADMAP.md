@@ -32,8 +32,12 @@ command, and every failure tells the user what to do next.
 
 ### Debug & logs
 - [x] `compote logs`: stream the app's own logs, without framework noise
-- [ ] Crash reports: pull and symbolicate `.ips` files from the device
-- [ ] Developer Mode and Developer Disk Image handled automatically (iOS 17+ tunnel)
+- [x] Crash reports: pulled after a crash, summarized with the crashed thread's backtrace,
+      and `compote crashes`
+- [ ] Symbolicate app frames that iOS leaves unsymbolicated (dSYM)
+- [x] Developer disk image downloaded, personalized and mounted automatically (iOS 17+
+      tunnel, in Rust with idevice)
+- [ ] Cryptex variant of the disk image, for devices newer than the image's manifest
 - [ ] `compote debug`: attach lldb to the app via debugserver
 
 ### Real-world projects
@@ -52,7 +56,7 @@ To build:
 ### Fast dev loop
 - [ ] Wi-Fi install: `--network` exists, to be tested on Linux
 - [ ] Hot reload on device (`--watch` currently targets the macOS simulator only)
-- [ ] Launch the app after installing, with its console attached
+- [x] Launch the app after installing, with its output, logs and crashes attached
 - [ ] Auto-refresh before the 7-day free-account expiry
 - [ ] Incremental install (only changed files)
 
@@ -67,6 +71,9 @@ One static binary, no Swift runtime to ship. Crates to evaluate rather than rewr
 | Apple developer services (certificates, App IDs, profiles) | [`isideload`](https://docs.rs/isideload) |
 | Local Anisette | port of swift-anisette on top of the `unicorn-engine` crate |
 | Building | keep driving `swift build` with the Darwin SDK |
+
+Started: `rust/crates/compote-device` already handles launching apps, the developer disk
+image and crash reports on top of `idevice`; the Swift implementation calls it.
 
 Plan: rewrite subcommand by subcommand (`devices` → `install` → `auth` → `dev`), checking
 each one against the Swift implementation on a real device. Switch the default binary when

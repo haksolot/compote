@@ -64,13 +64,20 @@ struct LogsCommand: AsyncParsableCommand {
     }
 
     private func resolveTarget() async throws -> String {
+        try await ProjectApp.resolve(app, environment: environment, command: "logs")
+    }
+}
+
+/// The app a command acts on: the one given, or the one in compote.yml.
+enum ProjectApp {
+    static func resolve(_ app: String?, environment: String?, command: String) async throws -> String {
         if let app { return app }
         let configURL = ["compote.yml", "xtool.yml"]
             .map { URL(fileURLWithPath: $0) }
             .first { FileManager.default.fileExists(atPath: $0.path) }
         guard let configURL else {
             throw Console.Error(
-                "No app given and no compote.yml here. Pass a bundle ID (`compote logs com.you.App`) or use --all-processes."
+                "No app given and no compote.yml here. Pass a bundle ID: `compote \(command) com.you.App`."
             )
         }
         let schema = try await PackSchema(url: configURL).resolvingEnvironment(environment).schema
@@ -78,7 +85,7 @@ struct LogsCommand: AsyncParsableCommand {
         case .bundleID(let bundleID):
             return bundleID
         case .orgID, nil:
-            throw Console.Error("compote.yml has no bundleID. Pass the app's bundle ID: `compote logs com.you.App`.")
+            throw Console.Error("compote.yml has no bundleID. Pass the app's bundle ID: `compote \(command) com.you.App`.")
         }
     }
 }
@@ -107,6 +114,14 @@ enum InstalledApps {
     }
 
     static func executableName(matching query: String, on device: Device) async throws -> String {
+        let app = try await app(matching: query, on: device)
+        guard let executable = app.executable else {
+            throw Console.Error("\(app.bundleID) has no executable.")
+        }
+        return executable
+    }
+
+    static func app(matching query: String, on device: Device) async throws -> App {
         let proxy = try InstallationProxyClient(device: device, label: "compote-logs")
         let collected = LockIsolated<[App]>([])
         try await proxy.browse(
@@ -118,14 +133,14 @@ enum InstalledApps {
             }
         }
         let apps = collected.value
-        guard let app = find(query, in: apps), let executable = app.executable else {
+        guard let app = find(query, in: apps) else {
             let installed = apps.map(\.bundleID).sorted().map { "  \($0)" }.joined(separator: "\n")
             throw Console.Error("""
             No installed app matches '\(query)'. Installed apps:
             \(installed.isEmpty ? "  (none)" : installed)
             """)
         }
-        return executable
+        return app
     }
 }
 

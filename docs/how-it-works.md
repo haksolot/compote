@@ -10,6 +10,7 @@
 | Provision | Registers the device, an App ID, a development certificate and a provisioning profile with your Apple account. | Apple Developer Services |
 | Sign | Signs the app bundle with the certificate and entitlements. | rcodesign |
 | Install | Sends the app to the device over USB or Wi-Fi and installs it. | usbmuxd, libimobiledevice |
+| Launch | Launches the app and streams its output, logs and crash report. | [idevice](https://github.com/jkcoxson/idevice) (Rust) |
 
 ## Local Anisette
 
@@ -38,13 +39,39 @@ file doesn't match, compote refuses to use it.
 
 After that first download, generating Anisette takes under a second.
 
+## Launching apps
+
+Since iOS 17, a computer launches apps through CoreDevice services, which the device only
+offers inside an encrypted tunnel and once a developer disk image is mounted.
+
+`compote-device`, a small Rust program installed next to `compote`, does this with the
+[idevice](https://github.com/jkcoxson/idevice) library. The tunnel runs entirely inside
+the process, with its own TCP stack: no root, no network interface, no daemon.
+
+The developer disk image is a file from Xcode that Apple doesn't ship in `Xcode.xip`.
+compote downloads it once from the
+[DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) repository, at a
+pinned commit, and checks its SHA-256. To mount it, the device needs a signature that
+Apple's signing server (`gs.apple.com`) issues for this device only, and that covers the
+image's digest: the device refuses a modified image. compote sends Apple the device
+identifiers this signature requires, as Xcode does. The image stays mounted until the
+device restarts.
+
+| File | Source | Size |
+|---|---|---|
+| Developer disk image (`Image.dmg`, trust cache, build manifest) | `raw.githubusercontent.com` (DeveloperDiskImage) | ~17 MB |
+
+App output comes from the CoreDevice stdio service, log messages from the device's system
+log, and crash reports from the device's crash report service.
+
 ## What compote stores
 
 | Path | Content |
 |---|---|
 | `~/.config/compote/data/` | Login token, Anisette provisioning state, team data. Readable only by you. |
 | `~/.config/compote/darwin.xtoolsdk/` | The iOS SDK (~7 GB). |
-| `~/.cache/compote/` | Anisette runtime files (~100 MB). Safe to delete; downloaded again when needed. |
+| `~/.cache/compote/` | Anisette runtime files (~100 MB) and the developer disk image (~17 MB). Safe to delete; downloaded again when needed. |
+| `<project>/compote/crashes/` | Crash reports saved by `compote dev`. |
 | `<project>/compote/` | Build output. |
 
 If `XDG_CONFIG_HOME` or `XDG_CACHE_HOME` is set, compote uses `$XDG_CONFIG_HOME/compote`

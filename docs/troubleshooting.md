@@ -56,6 +56,15 @@ Unlock the iPhone and run the command again.
 - **The app opened before but not anymore**: with a free Apple ID, apps expire after
   7 days. Run `compote dev` again.
 
+### The app installs but doesn't launch
+
+- **Device locked**: unlock the iPhone; iOS doesn't launch apps from a computer while it
+  is locked.
+- **Developer Mode** and **Untrusted Developer**: see above.
+- **`can't open a CoreDevice tunnel`**: the device runs iOS older than 17.4. Update it, or
+  use `compote dev --no-launch` and open the app from the Home Screen.
+- **`compote-device not found`**: reinstall with `./scripts/install.sh` (needs Rust).
+
 ## Apple account limits
 
 Free Apple IDs are limited by Apple to 3 sideloaded apps per device and 10 App IDs

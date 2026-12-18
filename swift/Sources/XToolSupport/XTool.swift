@@ -49,6 +49,7 @@ private struct XToolCommand: AsyncParsableCommand {
                     UninstallCommand.self,
                     LaunchCommand.self,
                     LogsCommand.self,
+            CrashesCommand.self,
                 ]
             )
         ]

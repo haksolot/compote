@@ -1,49 +1,54 @@
-import XCLIUtils
-import XUtils
-import Foundation
-import XKit
-import SwiftyMobileDevice
 import ArgumentParser
+import Foundation
+import XCLIUtils
+import XKit
+import XUtils
 
 struct LaunchCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "launch",
-        abstract: "Launch an installed app"
+        abstract: "Launch an installed app",
+        discussion: """
+        Launches the app and returns. With --console, follows its output, log messages \
+        and crash report until it exits, like `compote dev`.
+
+        The first launch downloads Apple's developer disk image (17 MB) and mounts it \
+        on the device. The device must be unlocked.
+        """
     )
 
     @OptionGroup var connectionOptions: ConnectionOptions
 
-    @Argument(
-        help: "The app to launch"
-    ) var bundleID: String
+    @Argument(help: "Bundle ID or executable name of the app")
+    var app: String
+
+    @Flag(help: "Follow the app's output, logs and crash report until it exits")
+    var console = false
 
     @Argument(
-        help: .init(
-            "Launch arguments to pass to the app",
-            valueName: "arg"
-        )
+        parsing: .postTerminator,
+        help: .init("Arguments to pass to the app, after --", valueName: "arg")
     ) var args: [String] = []
 
     func run() async throws {
         let client = try await connectionOptions.client()
+        let app = try await InstalledApps.app(matching: self.app, on: client.device)
 
-        let installProxy = try InstallationProxyClient(device: client.device, label: "compote-inst")
-        let executable: URL
-        do {
-            executable = try installProxy.executable(forBundleID: bundleID)
-        } catch {
-            throw Console.Error("Could not find an installed app with bundle ID '\(bundleID)'")
+        if console {
+            try await AppRunner(
+                client: client,
+                bundleID: app.bundleID,
+                crashDirectory: URL(fileURLWithPath: "."),
+                arguments: args
+            ).run()
+            return
         }
 
-        d.out.print("Launching \(executable.lastPathComponent)...")
-
-        let debugserver = try DebugserverClient(device: client.device, label: "compote")
-        guard try debugserver.launch(executable: executable, arguments: args) == "OK" else {
-            throw Console.Error("Launch failed (!OK)")
+        let helper = try DeviceHelper.locate()
+        let ddi = try await DeveloperDiskImage.ensure()
+        let events = try await helper.launch(udid: client.udid, bundleID: app.bundleID, ddi: ddi, detach: true, arguments: args)
+        for case .launched(let pid) in events {
+            d.out.print("Launched \(app.executable ?? app.bundleID) (pid \(pid)).")
         }
-        guard try debugserver.send(command: "qLaunchSuccess", arguments: []) == Data("OK".utf8) else {
-            throw Console.Error("Launch failed (!qLaunchSuccess)")
-        }
-        try debugserver.send(command: "D", arguments: [])
     }
 }

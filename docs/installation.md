@@ -8,13 +8,14 @@ compote itself, your Apple ID, and the iOS SDK.
 | Requirement | Why | Check |
 |---|---|---|
 | Swift 6.4 or later | compiles compote and your apps | `swift --version` |
+| Rust (stable) | compiles `compote-device`, which launches apps and reads crash reports | `cargo --version` |
 | `usbmuxd` | talks to the iPhone over USB | `usbmuxd --version` |
 | An Apple ID | signs your apps (a free account works) | |
 | An iPhone or iPad | runs your apps | |
 | About 10 GB of free disk space | iOS SDK (~7 GB) and build files | `df -h ~` |
 
-Install Swift from <https://swift.org/install/linux>. Install `usbmuxd` from your
-distribution:
+Install Swift from <https://swift.org/install/linux> and Rust from <https://rustup.rs>
+(or your distribution's `rust` package). Install `usbmuxd` from your distribution:
 
 ```bash
 sudo pacman -S usbmuxd          # Arch, Manjaro, Omarchy
@@ -42,8 +43,9 @@ PREFIX=/opt/compote ./scripts/install.sh
 ```
 
 > [!IMPORTANT]
-> The `compote` binary needs the `*.bundle` folders installed next to it. Don't copy the
-> binary alone; use the script, or copy the whole `lib/compote` folder.
+> The `compote` binary needs the `*.bundle` folders and `compote-device` installed next
+> to it. Don't copy the binary alone; use the script, or copy the whole `lib/compote`
+> folder.
 
 Check the installation:
 

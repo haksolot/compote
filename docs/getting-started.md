@@ -47,8 +47,11 @@ compote dev
 ```
 
 compote builds the app, registers the device and an App ID with your Apple account,
-creates a signing certificate and provisioning profile if needed, signs the app and
-installs it. The first build takes a few minutes; later builds take seconds.
+creates a signing certificate and provisioning profile if needed, signs the app, installs
+it and launches it. The first build takes a few minutes; later builds take seconds.
+
+compote then follows the app: what it prints, what it logs and, if it crashes, where.
+Press Ctrl-C to stop; the app keeps running.
 
 > [!NOTE]
 > compote prefixes the bundle ID with a team-specific marker on Apple's side, so the
@@ -64,20 +67,17 @@ iOS asks for two one-time confirmations:
 2. **Trust your certificate.** Settings › General › VPN & Device Management › your
    Apple ID › **Trust**.
 
-Open the app from the Home Screen.
+Then run `compote dev` again: the app launches. Until both are done, iOS refuses to
+launch it.
 
 ## Iterate
 
 Edit `Sources/Hello/ContentView.swift`, then run `compote dev` again. Only what changed
 is rebuilt, and the app is reinstalled.
 
-To see what the app logs, run this in another terminal while you use it:
-
-```bash
-compote logs
-```
-
-The template's `ContentView` logs with `Logger`; your messages appear as you tap.
+The template's `ContentView` logs with `Logger`: your messages appear as you tap. To
+follow an app that is already running, use `compote logs`; to see its last crash,
+`compote crashes`.
 
 > [!WARNING]
 > With a free Apple ID, installed apps stop launching after **7 days**. Run `compote dev`

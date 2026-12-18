@@ -209,8 +209,14 @@ struct DevRunCommand: AsyncParsableCommand {
 
     @Flag(
         inversion: .prefixedEnableDisable,
-        help: "Attach console when running on the simulator (default: true)",
+        help: "Follow the app's output, logs and crash report after launching it (default: true)",
     ) var console: Bool?
+
+    @Flag(help: "Install the app without launching it")
+    var noLaunch = false
+
+    @Flag(help: "Also show messages that system frameworks such as UIKit log inside the app")
+    var frameworks = false
 
     @Flag(
         name: .shortAndLong,
@@ -287,24 +293,39 @@ struct DevRunCommand: AsyncParsableCommand {
             delegate: installDelegate
         )
 
-        defer {
-            await installDelegate.finish()
-            d.out.print()
-        }
-
+        let installedBundleID: String
         do {
-            try await installer.install(
+            installedBundleID = try await installer.install(
                 app: output.url,
                 udid: client.udid,
                 lookupMode: .only(client.connectionType),
                 configureDevice: false,
             )
+            await installDelegate.finish()
+            d.out.print()
         } catch let error as CancellationError {
+            await installDelegate.finish()
             throw error
         } catch {
+            await installDelegate.finish()
             d.out.print("\nError: \(error)")
             throw ExitCode.failure
         }
+
+        guard !noLaunch else { return }
+        if console == false {
+            let helper = try DeviceHelper.locate()
+            let ddi = try await DeveloperDiskImage.ensure()
+            try await helper.launch(udid: client.udid, bundleID: installedBundleID, ddi: ddi, detach: true)
+            d.out.print("Launched.")
+            return
+        }
+        try await AppRunner(
+            client: client,
+            bundleID: installedBundleID,
+            crashDirectory: output.url.deletingLastPathComponent().appendingPathComponent("crashes"),
+            showFrameworkLogs: frameworks
+        ).run()
     }
 
     func validate() throws {
@@ -314,9 +335,6 @@ struct DevRunCommand: AsyncParsableCommand {
         }
         #endif
 
-        if console == true && !simulator {
-            throw ValidationError("`--enable-console` is only supported when targeting the simulator")
-        }
 
         if watch && packOptions.configuration != .debug {
             throw ValidationError("`--watch` is only supported with the debug configuration")

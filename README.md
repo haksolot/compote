@@ -16,8 +16,7 @@ No Mac. No third-party servers.
 
 ```bash
 compote new Hello && cd Hello
-compote dev        # build → sign → install on your USB-connected iPhone
-compote logs       # stream the app's logs
+compote dev        # build → sign → install → launch on your iPhone, with its console
 ```
 
 compote cross-compiles real arm64 iOS apps with the Swift toolchain and Apple's iOS SDK
@@ -36,16 +35,16 @@ compote is a fork of [xtool](https://github.com/xtool-org/xtool) built around on
   retries automatically, so a login doesn't fail halfway through two-factor
   authentication.
 - **Your credentials only go to Apple.**
-- **Made for day-to-day work.** Project templates (app, tabs, widget), dev/staging/prod
-  environments, `compote logs` to follow your app's logs, and `compote doctor` to
-  diagnose your setup.
+- **Made for day-to-day work.** `compote dev` launches the app and shows its output, logs
+  and crash backtraces, like Xcode's Run. Project templates (app, tabs, widget),
+  dev/staging/prod environments, and `compote doctor` to diagnose your setup.
 
 Read [How it works](docs/how-it-works.md) for the details, including exactly what is
 downloaded and stored.
 
 ## Quick start
 
-You need Linux (x86_64 or arm64), Swift 6.4+, `usbmuxd`, an Apple ID, and `Xcode.xip`
+You need Linux (x86_64 or arm64), Swift 6.4+, Rust, `usbmuxd`, an Apple ID, and `Xcode.xip`
 downloaded from <https://developer.apple.com/download/all/?q=Xcode>.
 
 ```bash

@@ -27,7 +27,7 @@ scripted logins. Avoid `--password` on shared machines: it ends up in your shell
 | Command | Description |
 |---|---|
 | `compote new [name]` | Create an app project from a template. See [Creating a project](#creating-a-project). |
-| `compote dev` | Build, sign and install the app on a device (same as `compote dev run`). Open it from the Home Screen. |
+| `compote dev` | Build, sign, install and launch the app, then follow its output, logs and crash report (same as `compote dev run`). See [Running the app](#running-the-app). |
 | `compote dev build` | Build only. `--sign` signs, `--ipa` produces an `.ipa`, `-c release` builds in release mode. |
 | `compote dev generate-xcode-project` | Generate an Xcode project for the package. |
 | `compote logs [app]` | Stream an app's logs from the device. See [Logs](#logs). |
@@ -40,10 +40,49 @@ Useful `compote dev run` options:
 | `-u, --udid <udid>` | Target a specific device when several are connected. |
 | `--usb` / `--network` / `--all` | Look for devices over USB, Wi-Fi, or both (default). |
 | `--env <name>` | Build an [environment](configuration.md#environments) from `compote.yml`. |
+| `--no-launch` | Install without launching. |
+| `--disable-console` | Launch without following the app. |
+| `--frameworks` | Also show what system frameworks (UIKit, …) log inside the app. |
 | `--scheme <scheme>` | Xcode scheme, for Xcode projects. |
 | `-v, --verbose` | Verbose build output. |
 
 Build output goes to the `compote/` folder of your project (add it to `.gitignore`).
+
+### Running the app
+
+`compote dev` installs the app, launches it and stays attached to it, like Xcode's Run:
+
+```
+Launching Hello. Press Ctrl-C to stop following it; the app keeps running.
+print() : Hello démarre
+21:25:18 Hello[14430] notice Hello est lancée
+21:25:23 Hello[14430] notice Bouton tapé 1 fois
+Je vais planter…
+Swift/ContiguousArrayBuffer.swift:695: Fatal error: Index out of range
+Hello exited.
+Hello crashed: EXC_BREAKPOINT (SIGTRAP)
+Termination: Trace/BPT trap: 5
+Thread 0:
+   0 libswiftCore.dylib closure #1 in closure #1 in _assertionFailure(_:_:file:line:flags:) + 388
+   1 libswiftCore.dylib _assertionFailure(_:_:file:line:flags:) + 228
+   2 libswiftCore.dylib Array._checkSubscript(_:wasNativeTypeChecked:) + 156
+   3 libswiftCore.dylib Array.subscript.getter + 88
+>  4 Hello              closure #2 in closure #1 in ContentView.body.getter + 372
+   5 SwiftUI            <deduplicated_symbol> + 32
+   …
+Full report: compote/crashes/Hello-2026-12-18-212526.ips
+```
+
+- The app's standard output and error appear as is: `print()` output and Swift runtime
+  errors such as `Fatal error: Index out of range`.
+- Its log messages (`Logger`, `os_log`, `NSLog`) appear with their time and level.
+- If the app crashes, compote shows the exception and the crashed thread's backtrace, and
+  saves the full report in `compote/crashes/`. Frames of your app are marked with `>`.
+- Ctrl-C stops following the app; it keeps running on the device.
+
+The device must be unlocked to launch an app. The first launch downloads Apple's developer
+disk image (17 MB) and mounts it on the device, which iOS requires to launch apps from a
+computer; see [How it works](how-it-works.md#launching-apps).
 
 ### Creating a project
 
@@ -97,7 +136,8 @@ It also accepts `--udid`, `--usb` and `--network`.
 |---|---|
 | `compote devices` | List connected devices. Waits for one unless `--no-wait`. |
 | `compote install <path>` | Install an `.app` or `.ipa`. |
-| `compote launch <bundle-id> [args…]` | Launch an installed app. |
+| `compote launch <app> [-- args…]` | Launch an installed app. `--console` follows it like `compote dev`. |
+| `compote crashes [app]` | List the app's crash reports and show the latest one. |
 | `compote uninstall <bundle-id>` | Uninstall an app. |
 
 All device commands accept `--udid`, `--usb`, `--network` and `--all`.

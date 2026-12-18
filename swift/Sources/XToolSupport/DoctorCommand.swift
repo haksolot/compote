@@ -84,6 +84,24 @@ struct DoctorCommand: AsyncParsableCommand {
         }
         #endif
 
+        if let helper = try? DeviceHelper.locate() {
+            checks.append(.ok("compote-device found", detail: helper.executable.path))
+        } else {
+            checks.append(.warn(
+                "compote-device not found",
+                detail: "It launches apps and reads crash reports. Building and installing still work without it.",
+                fix: "Reinstall with ./scripts/install.sh (needs Rust), or set COMPOTE_DEVICE_HELPER"
+            ))
+        }
+        if DeveloperDiskImage.isDownloaded {
+            checks.append(.ok("Developer disk image downloaded (\(DeveloperDiskImage.build))"))
+        } else {
+            checks.append(.ok(
+                "Developer disk image not downloaded yet",
+                detail: "Downloaded automatically (17 MB) the first time an app is launched."
+            ))
+        }
+
         return checks
     }
 
