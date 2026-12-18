@@ -34,8 +34,8 @@ struct CrashesCommand: AsyncParsableCommand {
     func run() async throws {
         let target = try await ProjectApp.resolve(app, environment: environment, command: "crashes")
         let client = try await connectionOptions.client()
-        let processName = try await InstalledApps.executableName(matching: target, on: client.device)
         let helper = try DeviceHelper.locate()
+        let processName = try await InstalledApps.executableName(matching: target, udid: client.udid, helper: helper)
 
         let reports = try await helper.crashReports(udid: client.udid, process: processName)
         guard let latest = reports.first else {

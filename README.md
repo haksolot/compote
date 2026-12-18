@@ -100,7 +100,8 @@ order, `ank find --status open` what remains, and `ank tui` browses everything.
   vendored in `swift/Vendor/`, and the local Anisette integration from xtool
   [#443](https://github.com/xtool-org/xtool/pull/443).
 - [idevice](https://github.com/jkcoxson/idevice) by Jackson Coxson, which `compote-device`
-  uses to install and launch apps, pair for Wi-Fi and read crash reports.
+  uses to install and launch apps, stream the system log, pair for Wi-Fi and read crash
+  reports.
 - [libimobiledevice](https://libimobiledevice.org/) and
   [usbmuxd](https://github.com/libimobiledevice/usbmuxd).
 

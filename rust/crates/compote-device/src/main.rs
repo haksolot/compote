@@ -3,6 +3,7 @@
 //! The Swift implementation of compote calls this helper. Human-readable messages go to
 //! stderr; lines starting with `@compote ` on stderr are JSON events for the caller.
 
+mod apps;
 mod device_error;
 mod discovery;
 mod store;
@@ -20,6 +21,7 @@ use idevice::{
     core_device::{AppServiceClient, OpenStdioSocketClient},
     core_device_proxy::CoreDeviceProxy,
     crashreportcopymobile::{CrashReportCopyMobileClient, flush_reports},
+    installation_proxy::InstallationProxyClient,
     lockdown::LockdownClient,
     mobile_image_mounter::ImageMounter,
     provider::{IdeviceProvider, RsdProvider},
@@ -28,6 +30,7 @@ use idevice::{
         connect_tls_psk_tunnel_native,
     },
     rsd::RsdHandshake,
+    syslog_relay::SyslogRelayClient,
     tcp::{adapter::Adapter, handle::AdapterHandle},
     usbmuxd::{UsbmuxdAddr, UsbmuxdConnection},
     utils::installation::{install_package_with_callback, install_package_with_callback_rsd},
@@ -83,6 +86,10 @@ enum Command {
     RsdServices,
     /// Print the device's name.
     Name,
+    /// List the user apps installed on the device, as JSON.
+    Apps,
+    /// Stream the device's system log, one raw relay record per line, until stopped.
+    Syslog,
     /// Install a signed .ipa or .app, replacing the installed version.
     Install { path: PathBuf },
     /// Show whether the developer disk image is mounted.
@@ -125,8 +132,27 @@ enum Command {
     },
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    unblock_signals();
+    tokio::runtime::Runtime::new()
+        .expect("can't start the async runtime")
+        .block_on(async_main());
+}
+
+/// compote (Swift) starts this helper with SIGINT and SIGTERM blocked, inherited from its
+/// own threads; unblocked, Ctrl-C and `terminate()` reach the helper. Must run before the
+/// runtime starts its threads, which inherit the mask.
+fn unblock_signals() {
+    #[cfg(unix)]
+    // SAFETY: an empty set is a valid mask, and no other thread exists yet.
+    unsafe {
+        let mut empty: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut empty);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
+    }
+}
+
+async fn async_main() {
     // RUST_LOG=debug shows what idevice does, to diagnose a device that doesn't answer.
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -200,9 +226,12 @@ async fn run(cli: Cli) -> Result<()> {
         println!("{}", serde_json::to_string(&names)?);
         return Ok(());
     }
-    if let Some(target) =
-        remote.take_if(|_| matches!(cli.command, Command::Name | Command::Install { .. }))
-    {
+    if let Some(target) = remote.take_if(|_| {
+        matches!(
+            cli.command,
+            Command::Name | Command::Install { .. } | Command::Apps | Command::Syslog
+        )
+    }) {
         let (mut handle, mut handshake) = remote_tunnel(target).await?;
         match &cli.command {
             Command::Name => {
@@ -222,6 +251,15 @@ async fn run(cli: Cli) -> Result<()> {
                 .await
                 .context("installing the app")?;
                 event(serde_json::json!({ "event": "installed" }));
+            }
+            Command::Apps => {
+                let mut proxy =
+                    InstallationProxyClient::connect_rsd(&mut handle, &mut handshake).await?;
+                print_apps(&mut proxy).await?;
+            }
+            Command::Syslog => {
+                let mut relay = SyslogRelayClient::connect_rsd(&mut handle, &mut handshake).await?;
+                stream_syslog(&mut relay).await?;
             }
             _ => unreachable!(),
         }
@@ -249,6 +287,14 @@ async fn run(cli: Cli) -> Result<()> {
             }
             let wifi = lockdown.get_value(Some(WIFI_KEY), Some(WIFI_DOMAIN)).await;
             println!("{WIFI_KEY}: {:?}", wifi.ok().and_then(|v| v.as_boolean()));
+        }
+        Command::Apps => {
+            let mut proxy = InstallationProxyClient::connect(provider).await?;
+            print_apps(&mut proxy).await?;
+        }
+        Command::Syslog => {
+            let mut relay = SyslogRelayClient::connect(provider).await?;
+            stream_syslog(&mut relay).await?;
         }
         Command::Name => {
             let mut lockdown = lockdown_session(provider).await?;
@@ -342,6 +388,31 @@ async fn usbmuxd_provider(udid: Option<&str>) -> Result<impl IdeviceProvider> {
         }
     };
     Ok(device.to_provider(UsbmuxdAddr::default(), "compote-device"))
+}
+
+async fn print_apps(proxy: &mut InstallationProxyClient) -> Result<()> {
+    let lookup = proxy
+        .get_apps(Some("User"), None)
+        .await
+        .context("listing installed apps")?;
+    println!("{}", serde_json::to_string(&apps::from_lookup(&lookup))?);
+    Ok(())
+}
+
+/// Copies log records to stdout as they arrive, until Ctrl-C or the device goes away.
+async fn stream_syslog(relay: &mut SyslogRelayClient) -> Result<()> {
+    let mut stdout = tokio::io::stdout();
+    loop {
+        tokio::select! {
+            record = relay.next() => {
+                let record = record.context("the device stopped sending logs")?;
+                stdout.write_all(record.as_bytes()).await?;
+                stdout.write_all(b"\n").await?;
+                stdout.flush().await?;
+            }
+            _ = tokio::signal::ctrl_c() => return Ok(()),
+        }
+    }
 }
 
 async fn device_name(lockdown: &mut LockdownClient) -> Result<String> {

@@ -32,7 +32,8 @@ struct LaunchCommand: AsyncParsableCommand {
 
     func run() async throws {
         let client = try await connectionOptions.client()
-        let app = try await InstalledApps.app(matching: self.app, on: client.device)
+        let helper = try DeviceHelper.locate()
+        let app = try await InstalledApps.app(matching: self.app, udid: client.udid, helper: helper)
 
         if console {
             try await AppRunner(
@@ -44,7 +45,6 @@ struct LaunchCommand: AsyncParsableCommand {
             return
         }
 
-        let helper = try DeviceHelper.locate()
         let ddi = try await DeveloperDiskImage.ensure()
         let events = try await helper.launch(udid: client.udid, bundleID: app.bundleID, ddi: ddi, detach: true, arguments: args)
         for case .launched(let pid) in events {

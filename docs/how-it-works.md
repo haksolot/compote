@@ -62,7 +62,7 @@ device restarts.
 | Developer disk image (`Image.dmg`, trust cache, build manifest) | `raw.githubusercontent.com` (DeveloperDiskImage) | ~17 MB |
 
 App output comes from the CoreDevice stdio service, log messages from the device's system
-log, and crash reports from the device's crash report service.
+log, and crash reports from the device's crash report service, all read by `compote-device`.
 
 ## What compote stores
 

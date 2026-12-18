@@ -51,20 +51,28 @@ mod tests {
     fn takes_the_innermost_failure_reason() {
         assert_eq!(
             readable_reason(LOCKED).as_deref(),
-            Some("Unable to launch XTL-3F3S2CJARV.dev.haksolot.Hello.dev because the device was not, or could not be, unlocked.")
+            Some(
+                "Unable to launch XTL-3F3S2CJARV.dev.haksolot.Hello.dev because the device was not, or could not be, unlocked."
+            )
         );
     }
 
     #[test]
     fn unescapes_quotes() {
         let message = r#"Dictionary({"NSLocalizedDescription": String("The request to open \"X\" failed.")})"#;
-        assert_eq!(readable_reason(message).as_deref(), Some(r#"The request to open "X" failed."#));
+        assert_eq!(
+            readable_reason(message).as_deref(),
+            Some(r#"The request to open "X" failed."#)
+        );
     }
 
     #[test]
     fn falls_back_to_the_description() {
         let message = r#"Dictionary({"NSLocalizedDescription": String("The application failed to launch.")})"#;
-        assert_eq!(readable_reason(message).as_deref(), Some("The application failed to launch."));
+        assert_eq!(
+            readable_reason(message).as_deref(),
+            Some("The application failed to launch.")
+        );
     }
 
     #[test]

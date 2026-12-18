@@ -110,6 +110,56 @@ struct DeviceHelper: Sendable {
         _ = try await run(Self.arguments(udid: udid, wifi: wifi, ["install", package.path]), captureStdout: false, onEvent: onEvent)
     }
 
+    /// The user apps installed on the device.
+    func apps(udid: String, wifi: Bool = false) async throws -> [InstalledApps.App] {
+        let output = try await run(Self.arguments(udid: udid, wifi: wifi, ["apps"]), captureStdout: true).stdout
+        return try JSONDecoder().decode([InstalledApps.App].self, from: output)
+    }
+
+    /// Lines of the device's system log, until the stream is dropped or the helper stops.
+    func syslog(udid: String, wifi: Bool = false) -> HelperLines {
+        let arguments = Self.arguments(udid: udid, wifi: wifi, ["syslog"])
+        let executable = executable
+        let process = Process()
+        let stream = AsyncThrowingStream<String, Error> { continuation in
+            process.executableURL = executable
+            process.arguments = arguments
+            let stdout = Pipe()
+            let stderr = Pipe()
+            process.standardOutput = stdout
+            process.standardError = stderr
+            continuation.onTermination = { _ in
+                if process.isRunning { process.terminate() }
+            }
+            do {
+                try process.run()
+            } catch {
+                continuation.finish(throwing: error)
+                return
+            }
+            Thread {
+                var splitter = SyslogLineSplitter()
+                while true {
+                    let chunk = stdout.fileHandleForReading.availableData
+                    if chunk.isEmpty { break }
+                    for line in splitter.feed([UInt8](chunk)) { continuation.yield(line) }
+                }
+                process.waitUntilExit()
+                let errors = String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                if process.terminationReason == .exit, process.terminationStatus != 0 {
+                    let message = errors.split(separator: "\n").last { $0.hasPrefix("error: ") }
+                        .map { String($0.dropFirst("error: ".count)) }
+                    continuation.finish(throwing: Console.Error(message ?? "\(Self.name) stopped with status \(process.terminationStatus)"))
+                } else {
+                    continuation.finish()
+                }
+            }.start()
+        }
+        return HelperLines(stream: stream) {
+            Self.stop(process)
+        }
+    }
+
     /// Pairs the device on USB for Wi-Fi and saves its Remote Pairing record in `configDirectory`.
     func wifiEnable(udid: String?, configDirectory: URL) async throws -> [Event] {
         var args = ["--config-dir", configDirectory.path]
@@ -164,8 +214,13 @@ struct DeviceHelper: Sendable {
         async let output: Data = captureStdout ? await Self.readAll(stdout.fileHandleForReading) : Data()
         async let result: (events: [Event], errors: [String]) = Self.readEvents(stderr.fileHandleForReading, onEvent: onEvent)
 
+        // Ctrl-C cancels the task: pass it on as SIGINT, which `launch` takes as "stop following".
         var status: Int32 = 0
-        for await code in exited { status = code }
+        await withTaskCancellationHandler {
+            for await code in exited { status = code }
+        } onCancel: {
+            Self.stop(process, signal: SIGINT)
+        }
         let (events, errors) = await result
         let data = await output
         guard status == 0 else {
@@ -173,6 +228,18 @@ struct DeviceHelper: Sendable {
             throw Console.Error(message ?? "\(Self.name) failed with status \(status)")
         }
         return (data, events)
+    }
+
+    /// `signal` (SIGTERM by default), then SIGKILL if the process is still there half a second later: a helper
+    /// built before it unblocked its signals, or any child that inherited compote's blocked
+    /// SIGTERM, would ignore the first.
+    static func stop(_ process: Process, signal: Int32 = SIGTERM) {
+        guard process.isRunning else { return }
+        let pid = process.processIdentifier
+        kill(pid, signal)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+            if process.isRunning { kill(pid, SIGKILL) }
+        }
     }
 
     private static func readAll(_ handle: FileHandle) async -> Data {
@@ -210,5 +277,40 @@ struct DeviceHelper: Sendable {
             if !buffer.isEmpty { handle(line: String(decoding: buffer, as: UTF8.self)) }
             return (events, errors)
         }.value
+    }
+}
+
+/// Lines a long-running helper command prints. The helper is stopped when the reading task
+/// is cancelled or the lines are no longer read, even if lines are still buffered.
+struct HelperLines: AsyncSequence, Sendable {
+    typealias Element = String
+
+    let stream: AsyncThrowingStream<String, Error>
+    let stop: @Sendable () -> Void
+
+    final class AsyncIterator: AsyncIteratorProtocol {
+        private var inner: AsyncThrowingStream<String, Error>.AsyncIterator
+        private let stop: @Sendable () -> Void
+
+        init(inner: AsyncThrowingStream<String, Error>.AsyncIterator, stop: @escaping @Sendable () -> Void) {
+            self.inner = inner
+            self.stop = stop
+        }
+
+        deinit { stop() }
+
+        func next() async throws -> String? {
+            // A full buffer never suspends, so cancellation has to be checked here.
+            try Task.checkCancellation()
+            return try await withTaskCancellationHandler {
+                try await inner.next()
+            } onCancel: { [stop] in
+                stop()
+            }
+        }
+    }
+
+    func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(inner: stream.makeAsyncIterator(), stop: stop)
     }
 }

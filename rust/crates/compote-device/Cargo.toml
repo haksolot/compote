@@ -24,6 +24,7 @@ idevice = { version = "0.1.68", default-features = false, features = [
     "remote_pairing",
     "afc",
     "installation_proxy",
+    "syslog_relay",
 ] }
 mdns-sd = "0.23.1"
 plist = "1"
@@ -35,3 +36,6 @@ tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 [dev-dependencies]
 base64 = "0.23.1"
 tempfile = "3.27.0"
+
+[target."cfg(unix)".dependencies]
+libc = "0.2"

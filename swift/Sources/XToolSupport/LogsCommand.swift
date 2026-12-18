@@ -1,8 +1,6 @@
 import ArgumentParser
 import ConcurrencyExtras
 import Foundation
-import libimobiledevice
-import SwiftyMobileDevice
 import XCLIUtils
 import XKit
 import XUtils
@@ -45,9 +43,10 @@ struct LogsCommand: AsyncParsableCommand {
         let target = try await allProcesses ? nil : resolveTarget()
         let client = try await connectionOptions.client()
 
+        let helper = try DeviceHelper.locate()
         let processName: String?
         if let target {
-            processName = try await InstalledApps.executableName(matching: target, on: client.device)
+            processName = try await InstalledApps.executableName(matching: target, udid: client.udid, helper: helper)
             d.out.print("Streaming logs of \(processName!) on \(client.deviceName). Press Ctrl-C to stop.", stream: .stderr)
         } else {
             processName = nil
@@ -56,8 +55,7 @@ struct LogsCommand: AsyncParsableCommand {
 
         var filter = SyslogFilter(processName: processName, match: match, includeFrameworks: frameworks || processName == nil)
         let formatter = SyslogFormatter(style: .current)
-        let relay = try SyslogRelay(device: client.device)
-        for try await line in relay.lines() {
+        for try await line in helper.syslog(udid: client.udid) {
             guard let entry = filter.accept(line) else { continue }
             d.out.print(formatter.format(entry))
         }
@@ -113,26 +111,20 @@ enum InstalledApps {
             ?? apps.first { $0.executable == query }
     }
 
-    static func executableName(matching query: String, on device: Device) async throws -> String {
-        let app = try await app(matching: query, on: device)
+    static func executableName(matching query: String, udid: String, helper: DeviceHelper, wifi: Bool = false) async throws -> String {
+        let app = try await app(matching: query, udid: udid, helper: helper, wifi: wifi)
         guard let executable = app.executable else {
             throw Console.Error("\(app.bundleID) has no executable.")
         }
         return executable
     }
 
-    static func app(matching query: String, on device: Device) async throws -> App {
-        let proxy = try InstallationProxyClient(device: device, label: "compote-logs")
-        let collected = LockIsolated<[App]>([])
-        try await proxy.browse(
-            resultType: App.self,
-            options: .init(applicationType: "User", returnAttributes: ["CFBundleIdentifier", "CFBundleExecutable"])
-        ) { _, _, result in
-            if case .success(let apps) = result {
-                collected.withValue { $0 += apps }
-            }
-        }
-        let apps = collected.value
+    static func app(matching query: String, udid: String, helper: DeviceHelper, wifi: Bool = false) async throws -> App {
+        try select(query, from: try await helper.apps(udid: udid, wifi: wifi))
+    }
+
+    /// The app matching `query`, or an error listing the installed apps.
+    static func select(_ query: String, from apps: [App]) throws -> App {
         guard let app = find(query, in: apps) else {
             let installed = apps.map(\.bundleID).sorted().map { "  \($0)" }.joined(separator: "\n")
             throw Console.Error("""
@@ -144,53 +136,7 @@ enum InstalledApps {
     }
 }
 
-// MARK: - Syslog relay
-
-final class SyslogRelay: @unchecked Sendable {
-    private let raw: syslog_relay_client_t
-
-    init(device: Device) throws {
-        var client: syslog_relay_client_t?
-        let error = syslog_relay_client_start_service(device.raw, &client, "compote-logs")
-        guard error == SYSLOG_RELAY_E_SUCCESS, let client else {
-            throw Console.Error("Could not start the device's log service (error \(error.rawValue)). Is the device unlocked and trusted? Run `compote doctor`.")
-        }
-        raw = client
-    }
-
-    deinit {
-        syslog_relay_client_free(raw)
-    }
-
-    /// Lines of the device log, until the task is cancelled or the device disconnects.
-    func lines() -> AsyncThrowingStream<String, Error> {
-        AsyncThrowingStream { continuation in
-            let stopped = LockIsolated(false)
-            let thread = Thread { [self] in
-                var splitter = SyslogLineSplitter()
-                var buffer = [CChar](repeating: 0, count: 16 * 1024)
-                while !stopped.value {
-                    var received: UInt32 = 0
-                    let error = syslog_relay_receive_with_timeout(raw, &buffer, UInt32(buffer.count), &received, 250)
-                    if error == SYSLOG_RELAY_E_SUCCESS || error == SYSLOG_RELAY_E_TIMEOUT {
-                        if received > 0 {
-                            let bytes = buffer[..<Int(received)].map { UInt8(bitPattern: $0) }
-                            for line in splitter.feed(bytes) {
-                                continuation.yield(line)
-                            }
-                        }
-                    } else {
-                        continuation.finish(throwing: Console.Error("The device stopped sending logs (error \(error.rawValue)). Was it disconnected?"))
-                        return
-                    }
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in stopped.setValue(true) }
-            thread.start()
-        }
-    }
-}
+// MARK: - Syslog lines
 
 /// Splits the raw relay stream into lines. Messages are separated by newlines and NUL bytes.
 struct SyslogLineSplitter {

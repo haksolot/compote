@@ -18,14 +18,14 @@ struct AppRunner {
     func run() async throws {
         let helper = try DeviceHelper.locate()
         let ddi = try await DeveloperDiskImage.ensure()
-        let processName = try await InstalledApps.executableName(matching: bundleID, on: client.device)
+        let processName = try await InstalledApps.executableName(matching: bundleID, udid: client.udid, helper: helper)
 
         // Reports already on the device, so that only a new one is shown afterwards.
         let previousReports = Set((try? await helper.crashReports(udid: client.udid, process: processName)) ?? [])
 
         d.out.print("Launching \(processName). Press Ctrl-C to stop following it; the app keeps running.", stream: .stderr)
         let logs = Task {
-            try await streamLogs(processName: processName)
+            try await streamLogs(helper: helper, processName: processName)
         }
         defer { logs.cancel() }
 
@@ -48,11 +48,10 @@ struct AppRunner {
         }
     }
 
-    private func streamLogs(processName: String) async throws {
+    private func streamLogs(helper: DeviceHelper, processName: String) async throws {
         var filter = SyslogFilter(processName: processName, match: nil, includeFrameworks: showFrameworkLogs)
         let formatter = SyslogFormatter(style: .current)
-        let relay = try SyslogRelay(device: client.device)
-        for try await line in relay.lines() {
+        for try await line in helper.syslog(udid: client.udid) {
             try Task.checkCancellation()
             guard let entry = filter.accept(line) else { continue }
             d.out.print(formatter.format(entry))
