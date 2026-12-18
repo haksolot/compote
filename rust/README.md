@@ -5,7 +5,7 @@ subcommand; the default binary switches once it covers every Swift subcommand.
 
 | Crate | Status |
 |---|---|
-| `compote-device` | Used by the Swift implementation: developer disk image, app launch with console, crash reports. |
+| `compote-device` | Used by the Swift implementation: developer disk image, app launch with console, crash reports, Wi-Fi pairing and discovery. |
 | `compote` | Skeleton of the future CLI. |
 
 ```bash

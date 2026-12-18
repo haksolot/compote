@@ -3,10 +3,12 @@
 //! The Swift implementation of compote calls this helper. Human-readable messages go to
 //! stderr; lines starting with `@compote ` on stderr are JSON events for the caller.
 
+mod discovery;
 mod store;
 
 use std::{
     net::SocketAddr,
+    time::Duration,
     path::{Path, PathBuf},
 };
 
@@ -42,14 +44,15 @@ struct Cli {
     #[arg(long, global = true)]
     config_dir: Option<PathBuf>,
 
-    /// Reach CoreDevice services over the network through Remote Pairing at host:port
-    /// (the device's _remotepairing._tcp service), instead of lockdown.
+    /// Reach the device over Wi-Fi instead of USB. It must have been paired with
+    /// `wifi-enable`; it is found on the local network unless --host is given.
     #[arg(long, global = true)]
-    rp_host: Option<SocketAddr>,
+    wifi: bool,
 
-    /// Remote Pairing record to use with --rp-host (see `wifi-enable`).
-    #[arg(long, global = true)]
-    rp_pairing_file: Option<PathBuf>,
+    /// With --wifi, the device's address and port, as `wifi-devices` lists them,
+    /// instead of looking for it on the network.
+    #[arg(long, global = true, requires = "wifi")]
+    host: Option<SocketAddr>,
 
     #[command(subcommand)]
     command: Command,
@@ -64,6 +67,12 @@ enum Command {
     WifiEnable,
     /// List paired devices and devices on USB, with their Wi-Fi state, as JSON.
     WifiStatus,
+    /// List the paired devices found on the local network, as JSON.
+    WifiDevices {
+        /// How long to listen, in milliseconds.
+        #[arg(long, default_value_t = 3000)]
+        timeout_ms: u64,
+    },
     /// List the services the device offers through the CoreDevice tunnel.
     RsdServices,
     /// Show whether the developer disk image is mounted.
@@ -128,19 +137,21 @@ async fn run(cli: Cli) -> Result<()> {
     match &cli.command {
         Command::WifiEnable => return wifi_enable(cli.udid.as_deref(), &config).await,
         Command::WifiStatus => return wifi_status(&config).await,
+        Command::WifiDevices { timeout_ms } => {
+            let paired = discovery::load_paired(&config);
+            let adverts = if paired.is_empty() {
+                Vec::new()
+            } else {
+                discovery::browse(Duration::from_millis(*timeout_ms), |_| false).await?
+            };
+            println!("{}", serde_json::to_string(&discovery::match_adverts(&paired, &adverts))?);
+            return Ok(());
+        }
         _ => {}
     }
-    let remote = match (cli.rp_host, &cli.rp_pairing_file) {
-        (Some(addr), Some(path)) => Some(RemoteTarget {
-            addr,
-            pairing: RpPairingFile::read_from_file(path)
-                .await
-                .with_context(|| format!("reading the Remote Pairing record {}", path.display()))?,
-        }),
-        _ => None,
-    };
+    let remote = if cli.wifi { Some(wifi_target(&config, cli.udid.as_deref(), cli.host).await?) } else { None };
     if let Command::RsdServices = &cli.command {
-        let remote = remote.context("rsd-services needs --rp-host and --rp-pairing-file")?;
+        let remote = remote.context("rsd-services needs --wifi")?;
         let (_handle, handshake) = remote_tunnel(remote).await?;
         let mut names: Vec<_> = handshake.services.keys().cloned().collect();
         names.sort();
@@ -180,7 +191,9 @@ async fn run(cli: Cli) -> Result<()> {
             let wifi = lockdown.get_value(Some(WIFI_KEY), Some(WIFI_DOMAIN)).await;
             println!("{WIFI_KEY}: {:?}", wifi.ok().and_then(|v| v.as_boolean()));
         }
-        Command::WifiEnable | Command::WifiStatus | Command::RsdServices => unreachable!(),
+        Command::WifiEnable | Command::WifiStatus | Command::WifiDevices { .. } | Command::RsdServices => {
+            unreachable!()
+        }
         Command::DdiStatus => {
             let mounted = ddi_mounted(provider).await?;
             println!("{}", if mounted { "mounted" } else { "not mounted" });
@@ -376,6 +389,45 @@ struct RemoteTarget {
     pairing: RpPairingFile,
 }
 
+/// How long to look for a device on the network before giving up.
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The paired device to reach over Wi-Fi: `udid`, or the only paired device; at `host`,
+/// or wherever it advertises itself on the local network.
+async fn wifi_target(config: &Path, udid: Option<&str>, host: Option<SocketAddr>) -> Result<RemoteTarget> {
+    let paired = store::paired_devices(config);
+    let udid = match udid {
+        Some(udid) => udid.to_string(),
+        None => match paired.as_slice() {
+            [only] => only.clone(),
+            [] => bail!("no device is paired for Wi-Fi; plug one in and run compote wifi enable"),
+            _ => bail!("several devices are paired for Wi-Fi; pass --udid"),
+        },
+    };
+    let record = store::remote_pairing_path(config, &udid)
+        .with_context(|| format!("{udid} is not paired for Wi-Fi; plug it in and run compote wifi enable"))?;
+    let addr = match host {
+        Some(addr) => addr,
+        None => {
+            let device: Vec<_> = discovery::load_paired(config).into_iter().filter(|d| d.udid == udid).collect();
+            let wanted = device.clone();
+            let adverts = discovery::browse(DISCOVERY_TIMEOUT, move |seen| {
+                discovery::match_adverts(&wanted, seen).iter().any(|f| f.host.is_ipv4())
+            })
+            .await?;
+            let found = discovery::match_adverts(&device, &adverts);
+            let found = found.first().with_context(|| {
+                format!("{udid} wasn't found on the local network; check that it is unlocked and on the same Wi-Fi")
+            })?;
+            SocketAddr::new(found.host, found.port)
+        }
+    };
+    let pairing = RpPairingFile::read_from_file(&record)
+        .await
+        .with_context(|| format!("reading {}", record.display()))?;
+    Ok(RemoteTarget { addr, pairing })
+}
+
 fn default_config_dir() -> Result<PathBuf> {
     let env: std::collections::HashMap<String, String> = std::env::vars().collect();
     let home = std::env::home_dir().context("can't find the home directory")?;
@@ -500,5 +552,22 @@ mod tests {
         assert_eq!(report_date("Hello-2026-12-18-204306.ips"), "2026-12-18-204306");
         assert_eq!(report_date("my-app-2026-01-02-030405.ips"), "2026-01-02-030405");
         assert!(report_date("Hello-2026-12-18-204306.ips") > report_date("Hello-2026-12-17-235959.ips"));
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn host_requires_wifi() {
+        assert!(Cli::try_parse_from(["compote-device", "--host", "192.168.1.18:49152", "rsd-services"]).is_err());
+        let cli = Cli::try_parse_from(["compote-device", "--wifi", "--host", "192.168.1.18:49152", "rsd-services"]).unwrap();
+        assert_eq!(cli.host, Some("192.168.1.18:49152".parse().unwrap()));
+    }
+
+    #[test]
+    fn host_needs_a_port() {
+        assert!(Cli::try_parse_from(["compote-device", "--wifi", "--host", "192.168.1.18", "rsd-services"]).is_err());
     }
 }
