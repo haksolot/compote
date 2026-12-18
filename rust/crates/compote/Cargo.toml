@@ -1,0 +1,9 @@
+[package]
+name = "compote"
+description = "Build, sign and run native iOS apps from Linux (Rust implementation, work in progress)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
