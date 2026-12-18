@@ -3,39 +3,43 @@ import Foundation
 import XKit
 import ArgumentParser
 
-extension ClientDevice.SearchMode: EnumerableFlag {
-//    public static func name(for value: ConnectionManager.SearchMode) -> NameSpecification {
-//        [.short, .long]
-//    }
-}
-
 struct DevicesCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "devices",
-        abstract: "List devices"
+        abstract: "List devices",
+        discussion: """
+        Lists the devices plugged in with a cable, and the devices paired for Wi-Fi \
+        (with compote wifi enable) that answer on the local network.
+        """
     )
 
-    @Flag(help: "Which devices to search for") var search: ClientDevice.SearchMode = .all
+    @Flag var transport: Transport = .all
     @Flag(
         inversion: .prefixedNo,
         help: "If no devices are found at first, wait until at least one is connected."
     ) var wait = true
 
     func run() async throws {
-        var shouldPrint = true
-        var foundDevices: [ClientDevice] = []
-        for await devices in try await ClientDevice.search(mode: search) {
-            if !devices.isEmpty {
-                foundDevices = devices
-                break
+        let helper = try DeviceHelper.locate()
+        var waiting = false
+        while true {
+            let devices = try await helper.devices(transport: transport.helperValue)
+            if !devices.isEmpty || !wait {
+                d.out.print(Self.describe(devices))
+                return
             }
-            guard wait else { break }
-            if shouldPrint {
-                shouldPrint = false
-                d.out.print("Waiting for devices to be connected...")
+            if !waiting {
+                waiting = true
+                d.out.print(transport.waitingMessage)
             }
+            try await Task.sleep(for: .seconds(1))
         }
+    }
 
-        d.out.print(foundDevices.map { "\($0.deviceName) [\($0.connectionType)]: \($0.udid)" }.joined(separator: "\n"))
+    static func describe(_ devices: [DeviceHelper.ListedDevice]) -> String {
+        devices.map { device in
+            let connection = device.wifi ? "Wi-Fi" + (device.host.map { " \($0)" } ?? "") : "USB"
+            return "\(device.name) [\(connection)]: \(device.udid)"
+        }.joined(separator: "\n")
     }
 }

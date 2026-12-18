@@ -284,22 +284,22 @@ struct DevRunCommand: AsyncParsableCommand {
 
         let token = try AuthToken.saved()
 
-        let client = try await connectionOptions.client()
-        d.out.print("Installing to device: \(client.deviceName) (udid: \(client.udid))")
+        let device = try await connectionOptions.target()
+        d.out.print("Installing to device: \(device.description)")
 
         let installDelegate = XToolInstallerDelegate()
         let installer = IntegratedInstaller(
             auth: token.authData(),
             delegate: installDelegate,
-            target: HelperInstallTarget(helper: try DeviceHelper.locate())
+            target: HelperInstallTarget(helper: try DeviceHelper.locate(), wifi: device.wifi)
         )
 
         let installedBundleID: String
         do {
             installedBundleID = try await installer.install(
                 app: output.url,
-                udid: client.udid,
-                lookupMode: .only(client.connectionType),
+                udid: device.udid,
+                lookupMode: .only(.usb), // unused: the helper reaches the device
                 configureDevice: false,
             )
             await installDelegate.finish()
@@ -317,12 +317,12 @@ struct DevRunCommand: AsyncParsableCommand {
         if console == false {
             let helper = try DeviceHelper.locate()
             let ddi = try await DeveloperDiskImage.ensure()
-            try await helper.launch(udid: client.udid, bundleID: installedBundleID, ddi: ddi, detach: true)
+            try await helper.launch(udid: device.udid, bundleID: installedBundleID, ddi: ddi, wifi: device.wifi, detach: true)
             d.out.print("Launched.")
             return
         }
         try await AppRunner(
-            client: client,
+            device: device,
             bundleID: installedBundleID,
             crashDirectory: output.url.deletingLastPathComponent().appendingPathComponent("crashes"),
             showFrameworkLogs: frameworks

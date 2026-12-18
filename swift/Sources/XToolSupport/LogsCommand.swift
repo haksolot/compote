@@ -41,21 +41,21 @@ struct LogsCommand: AsyncParsableCommand {
 
     func run() async throws {
         let target = try await allProcesses ? nil : resolveTarget()
-        let client = try await connectionOptions.client()
+        let device = try await connectionOptions.target()
 
         let helper = try DeviceHelper.locate()
         let processName: String?
         if let target {
-            processName = try await InstalledApps.executableName(matching: target, udid: client.udid, helper: helper)
-            d.out.print("Streaming logs of \(processName!) on \(client.deviceName). Press Ctrl-C to stop.", stream: .stderr)
+            processName = try await InstalledApps.executableName(matching: target, udid: device.udid, helper: helper, wifi: device.wifi)
+            d.out.print("Streaming logs of \(processName!) on \(device.name). Press Ctrl-C to stop.", stream: .stderr)
         } else {
             processName = nil
-            d.out.print("Streaming all logs of \(client.deviceName). Press Ctrl-C to stop.", stream: .stderr)
+            d.out.print("Streaming all logs of \(device.name). Press Ctrl-C to stop.", stream: .stderr)
         }
 
         var filter = SyslogFilter(processName: processName, match: match, includeFrameworks: frameworks || processName == nil)
         let formatter = SyslogFormatter(style: .current)
-        for try await line in helper.syslog(udid: client.udid) {
+        for try await line in helper.syslog(udid: device.udid, wifi: device.wifi) {
             guard let entry = filter.accept(line) else { continue }
             d.out.print(formatter.format(entry))
         }

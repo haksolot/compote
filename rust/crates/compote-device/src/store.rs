@@ -65,6 +65,29 @@ pub fn paired_devices(config: &Path) -> Vec<String> {
     udids
 }
 
+/// File name of the address where a device last answered over Wi-Fi.
+pub const LAST_ADDRESS: &str = "last-address";
+
+/// Remembers where the device answered: iOS stops advertising itself over mDNS while it
+/// sleeps, but still answers at its address.
+pub fn save_last_address(config: &Path, udid: &str, address: std::net::SocketAddr) -> Result<()> {
+    let dir = device_dir(config, udid);
+    create_private_dir(&dir)?;
+    let temporary = dir.join(format!(".{LAST_ADDRESS}.tmp"));
+    write_private(&temporary, address.to_string().as_bytes())?;
+    let path = dir.join(LAST_ADDRESS);
+    std::fs::rename(&temporary, &path).with_context(|| format!("saving {}", path.display()))
+}
+
+/// Where the device last answered over Wi-Fi, if known.
+pub fn last_address(config: &Path, udid: &str) -> Option<std::net::SocketAddr> {
+    std::fs::read_to_string(device_dir(config, udid).join(LAST_ADDRESS))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 /// What `wifi-status` reports for one device.
 #[derive(Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,6 +196,29 @@ mod tests {
             Path::new(r"C:\Users\me"),
         );
         assert_eq!(dir, PathBuf::from(r"C:\Users\me\AppData\Roaming\compote"));
+    }
+
+    #[test]
+    fn remembers_the_last_address() {
+        let config = tempfile::tempdir().unwrap();
+        assert_eq!(last_address(config.path(), "UDID"), None);
+        let address: std::net::SocketAddr = "192.168.1.18:49152".parse().unwrap();
+        save_last_address(config.path(), "UDID", address).unwrap();
+        assert_eq!(last_address(config.path(), "UDID"), Some(address));
+        let other: std::net::SocketAddr = "[fe80::1]:49152".parse().unwrap();
+        save_last_address(config.path(), "UDID", other).unwrap();
+        assert_eq!(last_address(config.path(), "UDID"), Some(other));
+        // An address alone doesn't make a device paired.
+        assert!(paired_devices(config.path()).is_empty());
+    }
+
+    #[test]
+    fn ignores_a_garbled_last_address() {
+        let config = tempfile::tempdir().unwrap();
+        let dir = device_dir(config.path(), "UDID");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(LAST_ADDRESS), "not an address").unwrap();
+        assert_eq!(last_address(config.path(), "UDID"), None);
     }
 
     #[test]

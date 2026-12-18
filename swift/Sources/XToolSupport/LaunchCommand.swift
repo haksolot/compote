@@ -31,13 +31,13 @@ struct LaunchCommand: AsyncParsableCommand {
     ) var args: [String] = []
 
     func run() async throws {
-        let client = try await connectionOptions.client()
+        let device = try await connectionOptions.target()
         let helper = try DeviceHelper.locate()
-        let app = try await InstalledApps.app(matching: self.app, udid: client.udid, helper: helper)
+        let app = try await InstalledApps.app(matching: self.app, udid: device.udid, helper: helper, wifi: device.wifi)
 
         if console {
             try await AppRunner(
-                client: client,
+                device: device,
                 bundleID: app.bundleID,
                 crashDirectory: URL(fileURLWithPath: "."),
                 arguments: args
@@ -46,7 +46,7 @@ struct LaunchCommand: AsyncParsableCommand {
         }
 
         let ddi = try await DeveloperDiskImage.ensure()
-        let events = try await helper.launch(udid: client.udid, bundleID: app.bundleID, ddi: ddi, detach: true, arguments: args)
+        let events = try await helper.launch(udid: device.udid, bundleID: app.bundleID, ddi: ddi, wifi: device.wifi, detach: true, arguments: args)
         for case .launched(let pid) in events {
             d.out.print("Launched \(app.executable ?? app.bundleID) (pid \(pid)).")
         }

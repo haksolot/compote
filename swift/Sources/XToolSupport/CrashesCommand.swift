@@ -33,13 +33,13 @@ struct CrashesCommand: AsyncParsableCommand {
 
     func run() async throws {
         let target = try await ProjectApp.resolve(app, environment: environment, command: "crashes")
-        let client = try await connectionOptions.client()
+        let device = try await connectionOptions.target()
         let helper = try DeviceHelper.locate()
-        let processName = try await InstalledApps.executableName(matching: target, udid: client.udid, helper: helper)
+        let processName = try await InstalledApps.executableName(matching: target, udid: device.udid, helper: helper, wifi: device.wifi)
 
-        let reports = try await helper.crashReports(udid: client.udid, process: processName)
+        let reports = try await helper.crashReports(udid: device.udid, process: processName, wifi: device.wifi)
         guard let latest = reports.first else {
-            d.out.print("No crash reports for \(processName) on \(client.deviceName).")
+            d.out.print("No crash reports for \(processName) on \(device.name).")
             return
         }
         d.out.print("Crash reports for \(processName), newest first:")
@@ -51,9 +51,10 @@ struct CrashesCommand: AsyncParsableCommand {
         }
 
         let paths = try await helper.pullCrashReports(
-            udid: client.udid,
+            udid: device.udid,
             names: [latest],
-            to: URL(fileURLWithPath: out)
+            to: URL(fileURLWithPath: out),
+            wifi: device.wifi
         )
         guard let path = paths.first else { return }
         let contents = try String(contentsOf: path, encoding: .utf8)

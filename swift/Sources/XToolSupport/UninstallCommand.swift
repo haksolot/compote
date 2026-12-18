@@ -7,17 +7,18 @@ import ArgumentParser
 struct UninstallCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "uninstall",
-        abstract: "Uninstall an installed app"
+        abstract: "Uninstall an installed app",
+        discussion: "The device must be plugged in with its cable."
     )
 
-    @OptionGroup var connectionOptions: ConnectionOptions
+    @OptionGroup var device: ConnectionOptions.WithoutSearchMode
 
     @Argument(
         help: "The app to uninstall"
     ) var bundleID: String
 
     func run() async throws {
-        let client = try await connectionOptions.client()
+        let client = try await device.client(searchMode: .usb)
         let installProxy = try InstallationProxyClient(device: client.device, label: "compote-inst")
         do {
             try await installProxy.uninstall(

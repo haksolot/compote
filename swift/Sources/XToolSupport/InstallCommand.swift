@@ -19,22 +19,22 @@ struct InstallCommand: AsyncParsableCommand {
     func run() async throws {
         let token = try AuthToken.saved()
 
-        let client = try await connectionOptions.client()
+        let device = try await connectionOptions.target()
 
-        d.out.print("Installing to device: \(client.deviceName) (udid: \(client.udid))")
+        d.out.print("Installing to device: \(device.description)")
 
         let installDelegate = XToolInstallerDelegate()
         let installer = IntegratedInstaller(
             auth: token.authData(),
             delegate: installDelegate,
-            target: HelperInstallTarget(helper: try DeviceHelper.locate())
+            target: HelperInstallTarget(helper: try DeviceHelper.locate(), wifi: device.wifi)
         )
 
         do {
             try await installer.install(
                 app: URL(fileURLWithPath: path),
-                udid: client.udid,
-                lookupMode: .only(client.connectionType),
+                udid: device.udid,
+                lookupMode: .only(.usb), // unused: the helper reaches the device
                 configureDevice: false,
             )
             d.out.print("\nSuccessfully installed!")

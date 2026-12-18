@@ -70,6 +70,28 @@ struct DeviceHelper: Sendable {
         ["--udid", udid] + (wifi ? ["--wifi"] : []) + command
     }
 
+    /// A device compote can reach, as `compote-device devices` lists it.
+    struct ListedDevice: Decodable, Equatable, Sendable {
+        var udid: String
+        var name: String
+        /// `usb` or `wifi`.
+        var connection: String
+        /// Over Wi-Fi, the address and port the device answered at.
+        var host: String?
+
+        var wifi: Bool { connection == "wifi" }
+    }
+
+    /// The devices on USB and the paired devices reachable over Wi-Fi, USB first.
+    /// `transport` is `any`, `usb` or `wifi`. With `host`, only a paired device at that
+    /// address is looked for, and the helper remembers it there for the next commands.
+    func devices(transport: String, host: String? = nil) async throws -> [ListedDevice] {
+        let arguments = host.map { ["--wifi", "--host", $0, "devices", "--transport", "wifi"] }
+            ?? ["devices", "--transport", transport]
+        let output = try await run(arguments, captureStdout: true).stdout
+        return try JSONDecoder().decode([ListedDevice].self, from: output)
+    }
+
     struct WifiStatus: Decodable, Equatable, Sendable {
         var udid: String
         var paired: Bool
@@ -83,11 +105,12 @@ struct DeviceHelper: Sendable {
         udid: String,
         bundleID: String,
         ddi: URL?,
+        wifi: Bool = false,
         detach: Bool = false,
         arguments: [String] = [],
         onEvent: @escaping @Sendable (Event) -> Void = { _ in }
     ) async throws -> [Event] {
-        var args = ["--udid", udid, "launch", bundleID]
+        var args = Self.arguments(udid: udid, wifi: wifi, ["launch", bundleID])
         if let ddi { args += ["--ddi", ddi.path] }
         if detach { args.append("--detach") }
         if !arguments.isEmpty { args += ["--"] + arguments }
@@ -174,16 +197,17 @@ struct DeviceHelper: Sendable {
     }
 
     /// Crash report names on the device, newest first.
-    func crashReports(udid: String, process: String?) async throws -> [String] {
-        var args = ["--udid", udid, "crashes"]
+    func crashReports(udid: String, process: String?, wifi: Bool = false) async throws -> [String] {
+        var args = Self.arguments(udid: udid, wifi: wifi, ["crashes"])
         if let process { args += ["--process", process] }
         let output = try await run(args, captureStdout: true).stdout
         return try JSONDecoder().decode([String].self, from: output)
     }
 
     /// Copies crash reports to `directory` and returns their paths.
-    func pullCrashReports(udid: String, names: [String], to directory: URL) async throws -> [URL] {
-        let output = try await run(["--udid", udid, "pull-crash", "--out", directory.path] + names, captureStdout: true).stdout
+    func pullCrashReports(udid: String, names: [String], to directory: URL, wifi: Bool = false) async throws -> [URL] {
+        let arguments = Self.arguments(udid: udid, wifi: wifi, ["pull-crash", "--out", directory.path] + names)
+        let output = try await run(arguments, captureStdout: true).stdout
         return String(decoding: output, as: UTF8.self)
             .split(separator: "\n")
             .map { URL(fileURLWithPath: String($0)) }

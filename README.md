@@ -36,7 +36,7 @@ compote is a fork of [xtool](https://github.com/xtool-org/xtool) built around on
   authentication.
 - **Your credentials only go to Apple.**
 - **Made for day-to-day work.** `compote dev` launches the app and shows its output, logs
-  and crash backtraces, like Xcode's Run. Project templates (app, tabs, widget),
+  and crash backtraces, like Xcode's Run, over USB or Wi-Fi. Project templates (app, tabs, widget),
   dev/staging/prod environments, and `compote doctor` to diagnose your setup.
 
 Read [How it works](docs/how-it-works.md) for the details, including exactly what is
@@ -81,11 +81,11 @@ IDs per 7 days. A paid Apple Developer account removes these limits.
 
 compote is alpha software. The current implementation, in [`swift/`](swift/), is a
 working proof of concept based on xtool: we build, sign, install and launch SwiftUI
-apps, with their console, on an iPhone running iOS 27.3. A Rust implementation, in
+apps, with their console, over USB or Wi-Fi, on an iPhone running iOS 27.3. A Rust implementation, in
 [`rust/`](rust/), replaces it step by step; the device layer (`compote-device`) is
 already in Rust.
 
-Next: Wi-Fi install and launch, prebuilt releases, Windows support (WSL2 first, then
+Next: prebuilt releases, Windows support (WSL2 first, then
 native through the Rust implementation), and reinstall on save.
 
 The plan lives in the repository as [ank](https://github.com/haksolot/ank) tasks and

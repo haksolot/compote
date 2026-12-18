@@ -1,5 +1,8 @@
+import ConcurrencyExtras
+import Dependencies
 import Foundation
 import Testing
+import XUtils
 @testable import XToolSupport
 
 /// Runs DeviceHelper against a fake compote-device: a shell script that prints fixtures.
@@ -91,6 +94,85 @@ struct HelperLogsTests {
         launch.cancel()
         _ = await launch.result
         #expect(ContinuousClock.now - start < .seconds(3))
+    }
+
+    @Test func targetPicksTheReachableDeviceAndItsTransport() async throws {
+        let helper = try fakeHelper(#"""
+        [ "$1" = devices ] && [ "$2" = --transport ] && [ "$3" = wifi ] || { echo "error: unexpected $*" >&2; exit 1; }
+        echo '[{"udid":"AAAA","name":"iPhone","connection":"wifi","host":"192.168.1.18:49152"}]'
+        """#)
+        let device = try await ConnectionOptions.target(udid: nil, transport: .network, helper: helper)
+        #expect(device == TargetDevice(udid: "AAAA", name: "iPhone", wifi: true))
+        #expect(device.description == "iPhone (Wi-Fi, udid: AAAA)")
+    }
+
+    @Test func targetAtAHostAsksTheHelperThere() async throws {
+        let helper = try fakeHelper(#"""
+        [ "$*" = "--wifi --host 192.168.1.18 devices --transport wifi" ] || { echo "error: unexpected $*" >&2; exit 1; }
+        echo '[{"udid":"AAAA","name":"iPhone","connection":"wifi","host":"192.168.1.18:49152"}]'
+        """#)
+        let device = try await ConnectionOptions.target(udid: nil, transport: .network, host: "192.168.1.18", helper: helper)
+        #expect(device.wifi)
+    }
+
+    @Test func hostCantBeUsedWithUSB() {
+        #expect(throws: (any Error).self) { try ConnectionOptions.parse(["--usb", "--host", "192.168.1.18"]) }
+        #expect(throws: Never.self) { try ConnectionOptions.parse(["--host", "192.168.1.18"]) }
+    }
+
+    @Test func targetWaitsUntilTheWantedDeviceAppears() async throws {
+        let counter = FileManager.default.temporaryDirectory.appendingPathComponent("calls-\(UUID().uuidString)")
+        let helper = try fakeHelper("""
+        [ "$3" = any ] || { echo "error: unexpected $*" >&2; exit 1; }
+        echo x >> \(counter.path)
+        if [ $(wc -l < \(counter.path)) -lt 3 ]; then
+          echo '[{"udid":"OTHER","name":"iPad","connection":"usb"}]'
+        else
+          echo '[{"udid":"OTHER","name":"iPad","connection":"usb"},{"udid":"BBBB","name":"iPhone","connection":"usb"}]'
+        fi
+        """)
+        let printed = LockIsolated("")
+        let device = try await withDependencies {
+            $0.out = CommandOutput { data, _, _ in printed.withValue { $0 += String(decoding: data, as: UTF8.self) } }
+        } operation: {
+            try await ConnectionOptions.target(udid: "BBBB", transport: .all, helper: helper, retryDelay: .milliseconds(10))
+        }
+        #expect(device == TargetDevice(udid: "BBBB", name: "iPhone", wifi: false))
+        // Said once, not on every retry.
+        #expect(printed.value == Transport.all.waitingMessage + "\n")
+    }
+
+    @Test func launchOverWifiPassesTheFlag() async throws {
+        let helper = try fakeHelper(#"""
+        [ "$1 $2 $3 $4 $5" = "--udid AAAA --wifi launch a.b" ] && [ "$6" = --detach ] || { echo "error: unexpected $*" >&2; exit 1; }
+        echo '@compote {"event":"launched","pid":7}' >&2
+        """#)
+        let events = try await helper.launch(udid: "AAAA", bundleID: "a.b", ddi: nil, wifi: true, detach: true)
+        #expect(events.count == 1)
+    }
+
+    @Test func crashesOverWifiPassTheFlag() async throws {
+        let helper = try fakeHelper(#"""
+        case "$*" in
+          "--udid AAAA --wifi crashes --process Hello") echo '["Hello-2026-12-19-002744.ips"]' ;;
+          "--udid AAAA --wifi pull-crash --out /tmp Hello-2026-12-19-002744.ips") echo /tmp/Hello-2026-12-19-002744.ips ;;
+          *) echo "error: unexpected $*" >&2; exit 1 ;;
+        esac
+        """#)
+        let names = try await helper.crashReports(udid: "AAAA", process: "Hello", wifi: true)
+        #expect(names == ["Hello-2026-12-19-002744.ips"])
+        let paths = try await helper.pullCrashReports(udid: "AAAA", names: names, to: URL(fileURLWithPath: "/tmp"), wifi: true)
+        #expect(paths.map(\.path) == ["/tmp/Hello-2026-12-19-002744.ips"])
+    }
+
+    @Test func devicesListsTheTransport() {
+        let devices = [
+            DeviceHelper.ListedDevice(udid: "A", name: "iPhone", connection: "usb"),
+            DeviceHelper.ListedDevice(udid: "B", name: "iPad", connection: "wifi", host: "192.168.1.18:49152"),
+        ]
+        #expect(DevicesCommand.describe(devices) == "iPhone [USB]: A\niPad [Wi-Fi 192.168.1.18:49152]: B")
+        #expect(ConnectionOptions.matching(devices, udid: "B").map(\.name) == ["iPad"])
+        #expect(ConnectionOptions.matching(devices, udid: nil).count == 2)
     }
 
     @Test func selectListsInstalledAppsWhenNothingMatches() throws {

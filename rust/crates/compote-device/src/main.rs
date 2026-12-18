@@ -5,6 +5,7 @@
 
 mod apps;
 mod device_error;
+mod devices;
 mod discovery;
 mod store;
 
@@ -32,7 +33,7 @@ use idevice::{
     rsd::RsdHandshake,
     syslog_relay::SyslogRelayClient,
     tcp::{adapter::Adapter, handle::AdapterHandle},
-    usbmuxd::{UsbmuxdAddr, UsbmuxdConnection},
+    usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
     utils::installation::{install_package_with_callback, install_package_with_callback_rsd},
 };
 use tokio::io::AsyncWriteExt;
@@ -58,9 +59,9 @@ struct Cli {
     #[arg(long, global = true)]
     wifi: bool,
 
-    /// With --wifi, the device's address and port, as `wifi-devices` lists them,
-    /// instead of looking for it on the network.
-    #[arg(long, global = true, requires = "wifi")]
+    /// With --wifi, the device's address, with its port (49152 if omitted), instead of
+    /// looking for it on the network. Once the device answers there, it is remembered.
+    #[arg(long, global = true, requires = "wifi", value_parser = parse_host)]
     host: Option<SocketAddr>,
 
     #[command(subcommand)]
@@ -79,6 +80,15 @@ enum Command {
     /// List the paired devices found on the local network, as JSON.
     WifiDevices {
         /// How long to listen, in milliseconds.
+        #[arg(long, default_value_t = 3000)]
+        timeout_ms: u64,
+    },
+    /// List the devices that can be reached, as JSON: on USB, and paired devices on the
+    /// local network (at their last address, else found over mDNS).
+    Devices {
+        #[arg(long, value_enum, default_value_t = devices::Transport::Any)]
+        transport: devices::Transport,
+        /// How long to look for Wi-Fi devices over mDNS, in milliseconds.
         #[arg(long, default_value_t = 3000)]
         timeout_ms: u64,
     },
@@ -191,90 +201,30 @@ async fn run(cli: Cli) -> Result<()> {
             );
             return Ok(());
         }
+        Command::Devices {
+            transport,
+            timeout_ms,
+        } => {
+            let found = list_devices(
+                &config,
+                *transport,
+                Duration::from_millis(*timeout_ms),
+                cli.udid.as_deref(),
+                cli.host,
+            )
+            .await;
+            println!("{}", serde_json::to_string(&found)?);
+            return Ok(());
+        }
         _ => {}
     }
-    let mut remote = if cli.wifi {
-        Some(wifi_target(&config, cli.udid.as_deref(), cli.host).await?)
-    } else {
-        None
-    };
+    if cli.wifi {
+        let target = wifi_target(&config, cli.udid.as_deref(), cli.host).await?;
+        let (handle, handshake) = remote_tunnel(target).await?;
+        return run_wifi(cli.command, handle, handshake).await;
+    }
     if let Command::RsdServices = &cli.command {
-        let remote = remote.context("rsd-services needs --wifi")?;
-        let (_handle, handshake) = remote_tunnel(remote).await?;
-        let mut names: Vec<_> = handshake.services.keys().cloned().collect();
-        names.sort();
-        println!("{}", names.join("\n"));
-        return Ok(());
-    }
-    if let Command::Crashes { process } = &cli.command
-        && let Some(remote) = remote
-    {
-        // Experiment: crash reports through the tunnel (no flush: crashreportmover is lockdown-only here).
-        let (mut handle, mut handshake) = remote_tunnel(remote).await?;
-        let mut client =
-            CrashReportCopyMobileClient::connect_rsd(&mut handle, &mut handshake).await?;
-        let names: Vec<String> = client
-            .ls(None)
-            .await?
-            .into_iter()
-            .filter(|n| {
-                process
-                    .as_deref()
-                    .is_none_or(|p| n.starts_with(&format!("{p}-")))
-            })
-            .collect();
-        println!("{}", serde_json::to_string(&names)?);
-        return Ok(());
-    }
-    if let Some(target) = remote.take_if(|_| {
-        matches!(
-            cli.command,
-            Command::Name | Command::Install { .. } | Command::Apps | Command::Syslog
-        )
-    }) {
-        let (mut handle, mut handshake) = remote_tunnel(target).await?;
-        match &cli.command {
-            Command::Name => {
-                let mut lockdown = LockdownClient::connect_rsd(&mut handle, &mut handshake).await?;
-                println!("{}", device_name(&mut lockdown).await?);
-            }
-            Command::Install { path } => {
-                event(serde_json::json!({ "event": "uploading" }));
-                install_package_with_callback_rsd(
-                    &mut handle,
-                    &mut handshake,
-                    path,
-                    None,
-                    report_install,
-                    (),
-                )
-                .await
-                .context("installing the app")?;
-                event(serde_json::json!({ "event": "installed" }));
-            }
-            Command::Apps => {
-                let mut proxy =
-                    InstallationProxyClient::connect_rsd(&mut handle, &mut handshake).await?;
-                print_apps(&mut proxy).await?;
-            }
-            Command::Syslog => {
-                let mut relay = SyslogRelayClient::connect_rsd(&mut handle, &mut handshake).await?;
-                stream_syslog(&mut relay).await?;
-            }
-            _ => unreachable!(),
-        }
-        return Ok(());
-    }
-    if let Command::Launch {
-        bundle_id,
-        detach,
-        args,
-        ..
-    } = &cli.command
-        && let Some(remote) = remote
-    {
-        let (handle, handshake) = remote_tunnel(remote).await?;
-        return launch_through(handle, handshake, bundle_id, args, *detach).await;
+        bail!("rsd-services needs --wifi");
     }
     let provider = usbmuxd_provider(cli.udid.as_deref()).await?;
     let provider = &provider as &dyn IdeviceProvider;
@@ -310,6 +260,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::WifiEnable
         | Command::WifiStatus
         | Command::WifiDevices { .. }
+        | Command::Devices { .. }
         | Command::RsdServices => {
             unreachable!()
         }
@@ -336,20 +287,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::PullCrash { names, out } => {
             let mut client = CrashReportCopyMobileClient::connect(provider).await?;
-            std::fs::create_dir_all(&out)?;
-            for name in names {
-                let data = client
-                    .pull(name.clone())
-                    .await
-                    .with_context(|| format!("pulling {name}"))?;
-                let file = out.join(
-                    Path::new(&name)
-                        .file_name()
-                        .context("invalid report name")?,
-                );
-                std::fs::write(&file, data)?;
-                println!("{}", file.display());
-            }
+            pull_reports(&mut client, &names, &out).await?;
         }
     }
     Ok(())
@@ -357,6 +295,94 @@ async fn run(cli: Cli) -> Result<()> {
 
 const WIFI_DOMAIN: &str = "com.apple.mobile.wireless_lockdown";
 const WIFI_KEY: &str = "EnableWifiConnections";
+
+/// Runs `command` through the CoreDevice tunnel opened over Wi-Fi.
+async fn run_wifi(
+    command: Command,
+    mut handle: AdapterHandle,
+    mut handshake: RsdHandshake,
+) -> Result<()> {
+    match command {
+        Command::RsdServices => {
+            let mut names: Vec<_> = handshake.services.keys().cloned().collect();
+            names.sort();
+            println!("{}", names.join("\n"));
+        }
+        Command::Info => {
+            let mut lockdown = LockdownClient::connect_rsd(&mut handle, &mut handshake).await?;
+            for key in ["DeviceName", "ProductVersion", "WiFiAddress"] {
+                let value = lockdown.get_value(Some(key), None).await?;
+                println!("{key}: {}", value.as_string().unwrap_or("?"));
+            }
+        }
+        Command::Name => {
+            let mut lockdown = LockdownClient::connect_rsd(&mut handle, &mut handshake).await?;
+            println!("{}", device_name(&mut lockdown).await?);
+        }
+        Command::Install { path } => {
+            event(serde_json::json!({ "event": "uploading" }));
+            install_package_with_callback_rsd(
+                &mut handle,
+                &mut handshake,
+                &path,
+                None,
+                report_install,
+                (),
+            )
+            .await
+            .context("installing the app")?;
+            event(serde_json::json!({ "event": "installed" }));
+        }
+        Command::Apps => {
+            let mut proxy =
+                InstallationProxyClient::connect_rsd(&mut handle, &mut handshake).await?;
+            print_apps(&mut proxy).await?;
+        }
+        Command::Syslog => {
+            let mut relay = SyslogRelayClient::connect_rsd(&mut handle, &mut handshake).await?;
+            stream_syslog(&mut relay).await?;
+        }
+        Command::DdiStatus => {
+            let mounted = ddi_mounted_rsd(&mut handle, &mut handshake).await?;
+            println!("{}", if mounted { "mounted" } else { "not mounted" });
+        }
+        Command::DdiMount { ddi } => {
+            ensure_ddi_rsd(&mut handle, &mut handshake, Some(&ddi)).await?
+        }
+        Command::Launch {
+            bundle_id,
+            ddi,
+            detach,
+            no_ddi_check,
+            args,
+        } => {
+            if !no_ddi_check {
+                ensure_ddi_rsd(&mut handle, &mut handshake, ddi.as_deref()).await?;
+            }
+            launch_through(handle, handshake, &bundle_id, &args, detach).await?;
+        }
+        Command::Crashes { process } => {
+            flush_reports_rsd(&mut handle, &handshake).await?;
+            let mut client =
+                CrashReportCopyMobileClient::connect_rsd(&mut handle, &mut handshake).await?;
+            let names = client.ls(None).await?;
+            println!(
+                "{}",
+                serde_json::to_string(&select_reports(names, process.as_deref()))?
+            );
+        }
+        Command::PullCrash { names, out } => {
+            let mut client =
+                CrashReportCopyMobileClient::connect_rsd(&mut handle, &mut handshake).await?;
+            pull_reports(&mut client, &names, &out).await?;
+        }
+        Command::WifiEnable => bail!("wifi-enable pairs over USB; run it without --wifi"),
+        Command::WifiStatus | Command::WifiDevices { .. } | Command::Devices { .. } => {
+            unreachable!()
+        }
+    }
+    Ok(())
+}
 
 async fn lockdown_session(provider: &dyn IdeviceProvider) -> Result<LockdownClient> {
     let mut lockdown = LockdownClient::connect(provider).await?;
@@ -449,13 +475,7 @@ async fn ensure_ddi(provider: &dyn IdeviceProvider, ddi: Option<&Path>) -> Resul
     let Some(ddi) = ddi else {
         bail!("the developer disk image is not mounted on the device");
     };
-    let read = |name: &str| {
-        let path = ddi.join(name);
-        std::fs::read(&path).with_context(|| format!("reading {}", path.display()))
-    };
-    let manifest = read("BuildManifest.plist")?;
-    let image = read("Image.dmg")?;
-    let trust_cache = read("Image.dmg.trustcache")?;
+    let (manifest, image, trust_cache) = read_ddi(ddi)?;
     let chip_id = unique_chip_id(provider).await?;
 
     eprintln!("Mounting the developer disk image (Apple personalizes it for this device)...");
@@ -477,6 +497,60 @@ async fn unique_chip_id(provider: &dyn IdeviceProvider) -> Result<u64> {
     value
         .as_unsigned_integer()
         .ok_or_else(|| anyhow!("unexpected UniqueChipID: {value:?}"))
+}
+
+async fn ddi_mounted_rsd(handle: &mut AdapterHandle, handshake: &mut RsdHandshake) -> Result<bool> {
+    let mut mounter = ImageMounter::connect_rsd(handle, handshake).await?;
+    Ok(mounter.lookup_image(PERSONALIZED).await.is_ok())
+}
+
+async fn ensure_ddi_rsd(
+    handle: &mut AdapterHandle,
+    handshake: &mut RsdHandshake,
+    ddi: Option<&Path>,
+) -> Result<()> {
+    if ddi_mounted_rsd(handle, handshake).await? {
+        return Ok(());
+    }
+    let Some(ddi) = ddi else {
+        bail!("the developer disk image is not mounted on the device");
+    };
+    let (manifest, image, trust_cache) = read_ddi(ddi)?;
+    let mut lockdown = LockdownClient::connect_rsd(handle, handshake).await?;
+    let value = lockdown.get_value(Some("UniqueChipID"), None).await?;
+    let chip_id = value
+        .as_unsigned_integer()
+        .ok_or_else(|| anyhow!("unexpected UniqueChipID: {value:?}"))?;
+
+    eprintln!("Mounting the developer disk image (Apple personalizes it for this device)...");
+    let mut mounter = ImageMounter::connect_rsd(handle, handshake).await?;
+    mounter
+        .mount_personalized_rsd(
+            handle,
+            handshake,
+            image,
+            trust_cache,
+            &manifest,
+            None,
+            chip_id,
+        )
+        .await
+        .context("mounting the developer disk image")?;
+    event(serde_json::json!({ "event": "ddi-mounted" }));
+    Ok(())
+}
+
+/// The build manifest, image and trust cache of the developer disk image in `ddi`.
+fn read_ddi(ddi: &Path) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    let read = |name: &str| {
+        let path = ddi.join(name);
+        std::fs::read(&path).with_context(|| format!("reading {}", path.display()))
+    };
+    Ok((
+        read("BuildManifest.plist")?,
+        read("Image.dmg")?,
+        read("Image.dmg.trustcache")?,
+    ))
 }
 
 // MARK: - Launch
@@ -574,13 +648,34 @@ const HOST_NAME: &str = "compote";
 struct RemoteTarget {
     addr: SocketAddr,
     pairing: RpPairingFile,
+    /// Config directory and UDID under which to remember `addr` once the device answers.
+    remember: Option<(PathBuf, String)>,
+}
+
+/// The port iOS's Remote Pairing service has listened on in every test so far.
+const REMOTE_PAIRING_PORT: u16 = 49152;
+
+/// `ADDRESS:PORT`, `[IPv6]:PORT`, or an address alone on REMOTE_PAIRING_PORT.
+fn parse_host(value: &str) -> Result<SocketAddr, String> {
+    if let Ok(addr) = value.parse::<SocketAddr>() {
+        return Ok(addr);
+    }
+    value
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .map(|ip| SocketAddr::new(ip, REMOTE_PAIRING_PORT))
+        .map_err(|_| format!("'{value}' is not an IP address, with or without a port"))
 }
 
 /// How long to look for a device on the network before giving up.
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a device gets to answer at its last address before compote looks for it over mDNS.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+
 /// The paired device to reach over Wi-Fi: `udid`, or the only paired device; at `host`,
-/// or wherever it advertises itself on the local network.
+/// at its last address, or wherever it advertises itself on the local network.
 async fn wifi_target(
     config: &Path,
     udid: Option<&str>,
@@ -605,24 +700,128 @@ async fn wifi_target(
                 .into_iter()
                 .filter(|d| d.udid == udid)
                 .collect();
-            let wanted = device.clone();
-            let adverts = discovery::browse(DISCOVERY_TIMEOUT, move |seen| {
-                discovery::match_adverts(&wanted, seen)
-                    .iter()
-                    .any(|f| f.host.is_ipv4())
-            })
-            .await?;
-            let found = discovery::match_adverts(&device, &adverts);
-            let found = found.first().with_context(|| {
+            let found = locate(config, device, DISCOVERY_TIMEOUT).await?;
+            found.first().map(|(_, addr)| *addr).with_context(|| {
                 format!("{udid} wasn't found on the local network; check that it is unlocked and on the same Wi-Fi")
-            })?;
-            SocketAddr::new(found.host, found.port)
+            })?
         }
     };
     let pairing = RpPairingFile::read_from_file(&record)
         .await
         .with_context(|| format!("reading {}", record.display()))?;
-    Ok(RemoteTarget { addr, pairing })
+    Ok(RemoteTarget {
+        addr,
+        pairing,
+        remember: Some((config.to_path_buf(), udid)),
+    })
+}
+
+/// Where each of `devices` can be reached: its last address if it still answers there,
+/// else the address it advertises over mDNS, looked for up to `timeout`.
+async fn locate(
+    config: &Path,
+    devices: Vec<discovery::PairedDevice>,
+    timeout: Duration,
+) -> Result<Vec<(String, SocketAddr)>> {
+    let mut located = Vec::new();
+    let mut missing = Vec::new();
+    for device in devices {
+        match store::last_address(config, &device.udid) {
+            Some(addr) if answers(addr).await => located.push((device.udid, addr)),
+            _ => missing.push(device),
+        }
+    }
+    if !missing.is_empty() {
+        let wanted = missing.clone();
+        let adverts = discovery::browse(timeout, move |seen| {
+            let found = discovery::match_adverts(&wanted, seen);
+            wanted
+                .iter()
+                .all(|d| found.iter().any(|f| f.udid == d.udid && f.host.is_ipv4()))
+        })
+        .await?;
+        for found in discovery::match_adverts(&missing, &adverts) {
+            located.push((found.udid, SocketAddr::new(found.host, found.port)));
+        }
+    }
+    Ok(located)
+}
+
+/// Whether something accepts connections at `addr` within PROBE_TIMEOUT.
+async fn answers(addr: SocketAddr) -> bool {
+    matches!(
+        tokio::time::timeout(PROBE_TIMEOUT, tokio::net::TcpStream::connect(addr)).await,
+        Ok(Ok(_))
+    )
+}
+
+/// The devices on USB and, unless on USB too, the paired devices reachable over Wi-Fi.
+/// A device that can't be reached is left out rather than failing the whole list.
+/// With `host`, Wi-Fi devices are only looked for there.
+async fn list_devices(
+    config: &Path,
+    transport: devices::Transport,
+    timeout: Duration,
+    udid: Option<&str>,
+    host: Option<SocketAddr>,
+) -> Vec<devices::Device> {
+    let mut usb: Vec<(String, String)> = Vec::new();
+    if transport.usb()
+        && let Ok(mut usbmuxd) = UsbmuxdConnection::default().await
+        && let Ok(attached) = usbmuxd.get_devices().await
+    {
+        for device in attached {
+            if !matches!(device.connection_type, Connection::Usb)
+                || usb.iter().any(|(u, _)| *u == device.udid)
+            {
+                continue;
+            }
+            let provider = device.to_provider(UsbmuxdAddr::default(), "compote-device");
+            let name = async {
+                let mut lockdown = lockdown_session(&provider).await?;
+                device_name(&mut lockdown).await
+            };
+            // Not trusted yet: still list it, compote will say what to do when it connects.
+            let name = name.await.unwrap_or_else(|_| device.udid.clone());
+            usb.push((device.udid, name));
+        }
+    }
+    let mut wifi = Vec::new();
+    if transport.wifi() {
+        let paired: Vec<_> = discovery::load_paired(config)
+            .into_iter()
+            .filter(|d| !usb.iter().any(|(u, _)| *u == d.udid))
+            .filter(|d| udid.is_none_or(|u| u == d.udid))
+            .collect();
+        let located = match host {
+            // Whichever paired device verifies its record there is the one at `host`.
+            Some(host) => paired.into_iter().map(|d| (d.udid, host)).collect(),
+            None if paired.is_empty() => Vec::new(),
+            None => locate(config, paired, timeout).await.unwrap_or_default(),
+        };
+        for (udid, addr) in located {
+            let Some(record) = store::remote_pairing_path(config, &udid) else {
+                continue;
+            };
+            let Ok(pairing) = RpPairingFile::read_from_file(&record).await else {
+                continue;
+            };
+            let target = RemoteTarget {
+                addr,
+                pairing,
+                remember: Some((config.to_path_buf(), udid.clone())),
+            };
+            let name = async {
+                let (mut handle, mut handshake) = remote_tunnel(target).await?;
+                let mut lockdown = LockdownClient::connect_rsd(&mut handle, &mut handshake).await?;
+                device_name(&mut lockdown).await
+            };
+            if let Ok(name) = name.await {
+                wifi.push((udid, name, addr));
+            }
+        }
+    }
+    devices::merge(usb, wifi)
 }
 
 fn default_config_dir() -> Result<PathBuf> {
@@ -709,7 +908,14 @@ async fn remote_tunnel(mut remote: RemoteTarget) -> Result<(AdapterHandle, RsdHa
     client
         .connect(&mut remote.pairing, async || String::new())
         .await
-        .context("verifying the Remote Pairing record (pair again with rp-pair)")?;
+        .context(
+            "verifying the Remote Pairing record (pair again over USB with compote wifi enable)",
+        )?;
+    if let Some((config, udid)) = &remote.remember
+        && let Err(error) = store::save_last_address(config, udid, remote.addr)
+    {
+        eprintln!("warning: can't remember the device's address: {error:#}");
+    }
     let port = client
         .create_tcp_listener()
         .await
@@ -740,16 +946,55 @@ async fn list_crashes(
         .await
         .context("flushing crash reports")?;
     let mut client = CrashReportCopyMobileClient::connect(provider).await?;
-    let mut reports: Vec<String> = client
-        .ls(None)
-        .await?
+    Ok(select_reports(client.ls(None).await?, process))
+}
+
+/// The `.ips` reports of `process` (all if `None`), newest first.
+fn select_reports(names: Vec<String>, process: Option<&str>) -> Vec<String> {
+    let mut reports: Vec<String> = names
         .into_iter()
         .filter(|name| name.ends_with(".ips"))
         .filter(|name| process.is_none_or(|p| name.starts_with(&format!("{p}-"))))
         .collect();
     // Names end with the date, e.g. Hello-2026-12-18-204306.ips: sort newest first.
     reports.sort_by(|a, b| report_date(b).cmp(report_date(a)));
-    Ok(reports)
+    reports
+}
+
+/// Moves new crash reports to the folder the copy service reads, through the tunnel.
+/// The shim answers "ping" once it is done, as crashreportmover does over lockdown.
+async fn flush_reports_rsd(handle: &mut AdapterHandle, handshake: &RsdHandshake) -> Result<()> {
+    let service = handshake
+        .services
+        .get("com.apple.crashreportmover.shim.remote")
+        .context("the device offers no crash report mover over the network")?;
+    let stream = handle.connect_to_service_port(service.port).await?;
+    let mut mover = idevice::Idevice::new(Box::new(stream), "compote-device");
+    mover.rsd_checkin().await?;
+    let answer = mover.read_raw(4).await.context("flushing crash reports")?;
+    if answer != b"ping" {
+        bail!("unexpected answer from the crash report mover: {answer:02X?}");
+    }
+    Ok(())
+}
+
+/// Copies the reports `names` into `out` and prints their paths.
+async fn pull_reports(
+    client: &mut CrashReportCopyMobileClient,
+    names: &[String],
+    out: &Path,
+) -> Result<()> {
+    std::fs::create_dir_all(out)?;
+    for name in names {
+        let data = client
+            .pull(name.clone())
+            .await
+            .with_context(|| format!("pulling {name}"))?;
+        let file = out.join(Path::new(name).file_name().context("invalid report name")?);
+        std::fs::write(&file, data)?;
+        println!("{}", file.display());
+    }
+    Ok(())
 }
 
 fn report_date(name: &str) -> &str {
@@ -761,7 +1006,23 @@ fn report_date(name: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::report_date;
+    use super::{report_date, select_reports};
+
+    #[test]
+    fn selects_the_process_reports_newest_first() {
+        let names = vec![
+            "Hello-2026-12-18-204306.ips".to_string(),
+            "Hello-2026-12-18-215702.ips".to_string(),
+            "HelloWorld-2026-12-19-000000.ips".to_string(),
+            "Hello-2026-12-19-001000.synced".to_string(),
+            "Other-2026-12-19-010000.ips".to_string(),
+        ];
+        assert_eq!(
+            select_reports(names.clone(), Some("Hello")),
+            ["Hello-2026-12-18-215702.ips", "Hello-2026-12-18-204306.ips"]
+        );
+        assert_eq!(select_reports(names, None).len(), 4);
+    }
 
     #[test]
     fn extracts_report_date() {
@@ -806,16 +1067,28 @@ mod cli_tests {
     }
 
     #[test]
-    fn host_needs_a_port() {
-        assert!(
-            Cli::try_parse_from([
-                "compote-device",
-                "--wifi",
-                "--host",
-                "192.168.1.18",
-                "rsd-services"
-            ])
-            .is_err()
+    fn host_port_defaults_to_remote_pairing() {
+        let cli = Cli::try_parse_from([
+            "compote-device",
+            "--wifi",
+            "--host",
+            "192.168.1.18",
+            "devices",
+        ])
+        .unwrap();
+        assert_eq!(cli.host, Some("192.168.1.18:49152".parse().unwrap()));
+        assert_eq!(
+            parse_host("fe80::1"),
+            Ok("[fe80::1]:49152".parse().unwrap())
         );
+        assert_eq!(
+            parse_host("[fe80::1]"),
+            Ok("[fe80::1]:49152".parse().unwrap())
+        );
+        assert_eq!(
+            parse_host("[fe80::1]:6000"),
+            Ok("[fe80::1]:6000".parse().unwrap())
+        );
+        assert!(parse_host("iphone.local").is_err());
     }
 }

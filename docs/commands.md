@@ -38,7 +38,8 @@ Useful `compote dev run` options:
 |---|---|
 | `-c, --configuration debug\|release` | Build configuration (default: `debug`). |
 | `-u, --udid <udid>` | Target a specific device when several are connected. |
-| `--usb` / `--network` / `--all` | Which devices to use among those usbmuxd lists: USB, network, or both (default). |
+| `--usb` / `--network` / `--all` | Reach the device with its cable, over [Wi-Fi](#wi-fi), or with the cable if plugged in and else over Wi-Fi (default). |
+| `--host <address>` | Reach the device over Wi-Fi at this address instead of looking for it on the network. See [Wi-Fi](#wi-fi). |
 | `--env <name>` | Build an [environment](configuration.md#environments) from `compote.yml`. |
 | `--no-launch` | Install without launching. |
 | `--disable-console` | Launch without following the app. |
@@ -128,13 +129,13 @@ logger.info("Loaded \(items.count, privacy: .public) items")
 | `--all-processes` | Show the whole device log. |
 | `--match <text>` | Only show lines containing the text (case-insensitive). |
 
-It also accepts `--udid`, `--usb` and `--network`.
+It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 
 ## Devices
 
 | Command | Description |
 |---|---|
-| `compote devices` | List connected devices. Waits for one unless `--no-wait`. |
+| `compote devices` | List the devices plugged in, and those paired for Wi-Fi that answer on the network. Waits for one unless `--no-wait`. |
 | `compote install <path>` | Install an `.app` or `.ipa`. |
 | `compote launch <app> [-- args…]` | Launch an installed app. `--console` follows it like `compote dev`. |
 | `compote crashes [app]` | List the app's crash reports and show the latest one. |
@@ -142,7 +143,7 @@ It also accepts `--udid`, `--usb` and `--network`.
 | `compote wifi enable` | Pair the device on USB for Wi-Fi. See [Wi-Fi](#wi-fi). |
 | `compote wifi status` | Show which devices are paired for Wi-Fi. |
 
-The commands above, except `wifi`, accept `--udid`, `--usb`, `--network` and `--all`. `compote wifi enable` accepts `--udid`.
+`compote install`, `launch` and `crashes` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
 
 ### Wi-Fi
 
@@ -163,8 +164,20 @@ $ compote wifi status
 
 `(on USB)` means the device is plugged in right now. A device plugged in but not paired shows `not paired for Wi-Fi`.
 
-> [!NOTE]
-> Pairing is the first step: `compote dev`, `install`, `launch`, `logs` and `crashes` still need the cable. Using Wi-Fi when no cable is plugged in is on the [plan](../README.md#project-status).
+From then on, unplug the cable: `compote dev`, `install`, `launch`, `logs` and `crashes` use the cable when the device is plugged in, and Wi-Fi otherwise. No flag is needed.
+
+```console
+$ compote devices
+iPhone [Wi-Fi 192.168.1.18:49152]: 00008130-0010393A366A001C
+$ compote dev
+...
+Installing to device: iPhone (Wi-Fi, udid: 00008130-0010393A366A001C)
+```
+
+- The computer and the iPhone must be on the same network, and the iPhone unlocked when compote first looks for it.
+- compote finds the iPhone with mDNS (Bonjour), then remembers its address in `~/.config/compote/devices/<udid>/last-address`. An iPhone that sleeps stops answering mDNS but still answers at that address.
+- `--usb` and `--network` force one transport.
+- If the network blocks mDNS, give the address yourself once: `compote dev --host 192.168.1.18`. compote remembers it. The port defaults to 49152, the port iOS used in our tests; give another one as `192.168.1.18:PORT`.
 
 ## Apple Developer Services
 

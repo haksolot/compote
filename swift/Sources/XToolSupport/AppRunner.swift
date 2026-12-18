@@ -8,7 +8,7 @@ import XUtils
 /// Launches an installed app with its console attached, like Xcode's Run: the app's
 /// standard output and error, its log messages, and its crash report if it crashes.
 struct AppRunner {
-    var client: ClientDevice
+    var device: TargetDevice
     var bundleID: String
     /// Where to save crash reports.
     var crashDirectory: URL
@@ -18,10 +18,10 @@ struct AppRunner {
     func run() async throws {
         let helper = try DeviceHelper.locate()
         let ddi = try await DeveloperDiskImage.ensure()
-        let processName = try await InstalledApps.executableName(matching: bundleID, udid: client.udid, helper: helper)
+        let processName = try await InstalledApps.executableName(matching: bundleID, udid: device.udid, helper: helper, wifi: device.wifi)
 
         // Reports already on the device, so that only a new one is shown afterwards.
-        let previousReports = Set((try? await helper.crashReports(udid: client.udid, process: processName)) ?? [])
+        let previousReports = Set((try? await helper.crashReports(udid: device.udid, process: processName, wifi: device.wifi)) ?? [])
 
         d.out.print("Launching \(processName). Press Ctrl-C to stop following it; the app keeps running.", stream: .stderr)
         let logs = Task {
@@ -30,9 +30,10 @@ struct AppRunner {
         defer { logs.cancel() }
 
         let events = try await helper.launch(
-            udid: client.udid,
+            udid: device.udid,
             bundleID: bundleID,
             ddi: ddi,
+            wifi: device.wifi,
             arguments: arguments
         )
         logs.cancel()
@@ -51,7 +52,7 @@ struct AppRunner {
     private func streamLogs(helper: DeviceHelper, processName: String) async throws {
         var filter = SyslogFilter(processName: processName, match: nil, includeFrameworks: showFrameworkLogs)
         let formatter = SyslogFormatter(style: .current)
-        for try await line in helper.syslog(udid: client.udid) {
+        for try await line in helper.syslog(udid: device.udid, wifi: device.wifi) {
             try Task.checkCancellation()
             guard let entry = filter.accept(line) else { continue }
             d.out.print(formatter.format(entry))
@@ -66,9 +67,9 @@ struct AppRunner {
     ) async throws -> (summary: String, path: URL)? {
         for attempt in 0..<6 {
             if attempt > 0 { try await Task.sleep(for: .seconds(1)) }
-            let reports = try await helper.crashReports(udid: client.udid, process: processName)
+            let reports = try await helper.crashReports(udid: device.udid, process: processName, wifi: device.wifi)
             guard let name = reports.first(where: { !previous.contains($0) }) else { continue }
-            let paths = try await helper.pullCrashReports(udid: client.udid, names: [name], to: crashDirectory)
+            let paths = try await helper.pullCrashReports(udid: device.udid, names: [name], to: crashDirectory, wifi: device.wifi)
             guard let path = paths.first else { return nil }
             let contents = try String(contentsOf: path, encoding: .utf8)
             let summary = (try? CrashReport(contents: contents).summary(appImage: processName))

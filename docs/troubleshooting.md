@@ -35,13 +35,27 @@ The login was made with another Anisette provider. Run `compote auth` again.
 
 ## Device
 
-### `Waiting for devices to be connected...` never ends
+### `Waiting for a device...` never ends
+
+Over USB:
 
 - Unlock the iPhone and check the cable (some cables only charge).
 - Check that `usbmuxd` runs: `systemctl status usbmuxd`. It usually starts when a device
   is plugged in.
 - Check detection outside compote: `idevice_id -l`.
 - If the iPhone asked whether to trust this computer, tap **Trust** and try again.
+
+Over Wi-Fi:
+
+- Check that the iPhone was paired once over USB: `compote wifi status`. If not, plug it
+  in and run `compote wifi enable`.
+- Check that the computer and the iPhone are on the same network. Guest networks and some
+  office networks isolate devices from each other.
+- Unlock the iPhone: iOS stops answering mDNS while it sleeps. compote then tries the
+  last address the iPhone answered at, which works as long as it hasn't changed.
+- If the network blocks mDNS (multicast), give the address: `compote dev --host
+  192.168.1.18`. The iPhone shows it in Settings › Wi-Fi › ⓘ next to the network.
+- A firewall on the computer must allow incoming mDNS (UDP port 5353).
 
 ### `Device is password protected`
 
