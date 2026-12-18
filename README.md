@@ -5,6 +5,7 @@
 **Build, sign and run native iOS apps from Linux.**<br>
 No Mac. No third-party servers.
 
+[![CI](https://github.com/haksolot/compote/actions/workflows/ci.yml/badge.svg)](https://github.com/haksolot/compote/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform: Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)](docs/installation.md)
 [![Swift 6.4+](https://img.shields.io/badge/Swift-6.4%2B-F05138?logo=swift&logoColor=white)](https://swift.org/install/linux)
