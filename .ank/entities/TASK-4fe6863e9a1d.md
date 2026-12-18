@@ -5,7 +5,7 @@ slug: wi-fi-feasibility-launch-an-app-over-tcp-with-th
 title: "Wi-Fi feasibility: launch an app over TCP with the cable unplugged"
 created: 2026-12-18T20:45:16Z
 author: haksolot@omarchy
-status: in_progress
+status: done
 scope:
   - rust/crates/compote-device/**
 blocked_by: []
@@ -13,8 +13,15 @@ done_criteria: |
   With the USB cable unplugged, compote-device connected to the iPhone by IP address over TCP (pairing record previously read from usbmuxd) launches an installed app through the CoreDevice tunnel, and the task log records the exact commands run, the iOS version and the result; if it can't work, the log records why and what would be needed instead.
 criteria_by: creator
 verify: [rust-test]
+proof:
+  - type: test
+    ref: local/12e98655aa96@0739681
+    tree: scope/b08180b210d5
+    criteria: 1cbaf6f6da5f
+    verifier: rust-test@69cbd69fd05b
+    via: verifier
 schema: 4
-version: 2
+version: 3
 ---
 
 Experiment before building the Wi-Fi feature (see ADR compote-device and ADR targets).
