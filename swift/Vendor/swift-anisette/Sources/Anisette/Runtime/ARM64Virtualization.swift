@@ -484,8 +484,6 @@ final class GuestWorkerThread: @unchecked Sendable {
     private func runLoop() {
         #if canImport(Darwin)
         pthread_setname_np(name)
-        #else
-        pthread_setname_np(pthread_self(), String(name.prefix(15)))
         #endif
         thread = pthread_self()
         readySemaphore.signal()
