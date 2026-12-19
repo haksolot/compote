@@ -8,9 +8,9 @@ errors.
 
 ### `Fatal error: unable to find bundle named swift-anisette_Anisette`
 
-The `compote` binary was copied without its resource bundles. Install with
-`./scripts/install.sh`, or copy the whole `lib/compote` folder, `*.bundle` folders
-included.
+The `compote` binary was copied without its resource bundles. Reinstall with the
+[one-line installer](installation.md#2-install-compote) or `./scripts/install.sh`, or
+copy the whole `lib/compote` folder, `*.bundle` folders included.
 
 ### `cannot find 'pthread_setname_np' in scope` while building
 
@@ -77,7 +77,8 @@ Unlock the iPhone and run the command again.
 - **Developer Mode** and **Untrusted Developer**: see above.
 - **`can't open a CoreDevice tunnel`**: the device runs iOS older than 17.4. Update it, or
   use `compote dev --no-launch` and open the app from the Home Screen.
-- **`compote-device not found`**: reinstall with `./scripts/install.sh` (needs Rust).
+- **`compote-device not found`**: reinstall with the
+  [one-line installer](installation.md#2-install-compote), or `./scripts/install.sh` (needs Rust).
 
 ## Apple account limits
 
