@@ -5,7 +5,7 @@ slug: port-local-anisette-to-rust
 title: Port local Anisette to Rust
 created: 2026-12-18T20:46:18Z
 author: haksolot@omarchy
-status: open
+status: in_progress
 scope:
   - rust/crates/compote-anisette/**
   - rust/Cargo.lock
@@ -15,5 +15,5 @@ done_criteria: |
 criteria_by: creator
 verify: [rust-test]
 schema: 4
-version: 2
+version: 3
 ---
