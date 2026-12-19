@@ -28,6 +28,85 @@ impl VpsFinder {
     }
 }
 
+/// Counts the pictures that begin in an Annex B stream arriving in chunks: a picture
+/// begins with its first slice segment (a VCL NAL unit, types 0-31, whose
+/// first_slice_segment_in_pic_flag is set).
+#[derive(Debug, Default)]
+pub struct PictureCounter {
+    /// The last bytes of the previous chunk: a start code and slice header may straddle.
+    tail: Vec<u8>,
+}
+
+impl PictureCounter {
+    /// How many pictures begin in `chunk`. Feed every chunk, in order.
+    pub fn count(&mut self, chunk: &[u8]) -> usize {
+        let mut joined = std::mem::take(&mut self.tail);
+        joined.extend_from_slice(chunk);
+        // 00 00 01, a two-byte NAL header of a VCL type, then the slice header's first
+        // byte, whose top bit is first_slice_segment_in_pic_flag. Six bytes, and the tail
+        // keeps five, so a match is never counted twice.
+        let count = joined
+            .windows(6)
+            .filter(|w| w[..3] == [0, 0, 1] && (w[3] >> 1) & 0x3f <= 31 && w[5] & 0x80 != 0)
+            .count();
+        let keep = joined.len().min(5);
+        self.tail = joined[joined.len() - keep..].to_vec();
+        count
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+
+    const SC: [u8; 4] = [0, 0, 0, 1];
+    const AUD: [u8; 3] = [0x46, 0x01, 0x50];
+
+    #[test]
+    fn one_picture_per_first_slice() {
+        let mut c = PictureCounter::default();
+        // AUD, TRAIL_R first slice (0x02 0x01, flag byte 0xd0), then the closing AUD.
+        let p = [&SC[..], &AUD, &SC, &[0x02, 0x01, 0xd0, 0x55], &SC, &AUD].concat();
+        assert_eq!(c.count(&p), 1);
+        assert_eq!(c.count(&[p.clone(), p].concat()), 2);
+    }
+
+    #[test]
+    fn a_keyframe_counts_once_and_parameter_sets_dont() {
+        let mut c = PictureCounter::default();
+        // VPS, SPS, PPS, IDR_N_LP first slice (0x28 0x01, flag set).
+        let k = [
+            &SC[..],
+            &[0x40, 0x01, 0x0c],
+            &SC,
+            &[0x42, 0x01, 0x01],
+            &SC,
+            &[0x44, 0x01, 0xc0],
+            &SC,
+            &[0x28, 0x01, 0xaf],
+        ]
+        .concat();
+        assert_eq!(c.count(&k), 1);
+    }
+
+    #[test]
+    fn a_second_slice_of_the_same_picture_doesnt_count() {
+        let mut c = PictureCounter::default();
+        // Flag byte with its top bit clear: not the first slice segment.
+        assert_eq!(c.count(&[&SC[..], &[0x02, 0x01, 0x4d]].concat()), 0);
+    }
+
+    #[test]
+    fn a_slice_header_split_across_chunks() {
+        let mut c = PictureCounter::default();
+        assert_eq!(c.count(&[0x11, 0x00, 0x00, 0x00, 0x01, 0x02]), 0);
+        assert_eq!(c.count(&[0x01, 0xd0, 0x99]), 1);
+        let mut c = PictureCounter::default();
+        assert_eq!(c.count(&[0x11, 0x00, 0x00]), 0);
+        assert_eq!(c.count(&[0x01, 0x02, 0x01, 0xd0]), 1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
