@@ -248,7 +248,10 @@ struct DoctorCommand: AsyncParsableCommand {
         guard !devices.isEmpty else {
             return [.warn(
                 "No device connected",
-                fix: "Connect your iPhone with a USB cable and unlock it"
+                fix: "Connect your iPhone with a USB cable and unlock it. "
+                    + "If `lsusb` lists it but `idevice_id -l` doesn't, usbmuxd may have dropped it "
+                    + "after a stalled USB transfer ('RX transfer stalled' in `journalctl -u usbmuxd`): "
+                    + "replug it or run `sudo systemctl restart usbmuxd`"
             )]
         }
         return devices.flatMap { device in

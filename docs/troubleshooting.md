@@ -44,6 +44,8 @@ Over USB:
   is plugged in.
 - Check detection outside compote: `idevice_id -l`.
 - If the iPhone asked whether to trust this computer, tap **Trust** and try again.
+- If `lsusb` lists the iPhone (`Apple, Inc. iPhone`) but `idevice_id -l` and compote
+  don't, usbmuxd may have dropped it: see [the next section](#lsusb-shows-the-iphone-but-compote-doesnt).
 
 Over Wi-Fi:
 
@@ -56,6 +58,32 @@ Over Wi-Fi:
 - If the network blocks mDNS (multicast), give the address: `compote dev --host
   192.168.1.18`. The iPhone shows it in Settings › Wi-Fi › ⓘ next to the network.
 - A firewall on the computer must allow incoming mDNS (UDP port 5353).
+
+### `lsusb` shows the iPhone but compote doesn't
+
+The cable and the iPhone are fine: the kernel sees the device (`lsusb` lists
+`Apple, Inc. iPhone`), but `idevice_id -l` prints nothing and compote keeps waiting or
+`compote doctor` reports no device. usbmuxd, the service every iPhone tool on Linux goes
+through, has stopped talking to it. This happens when a USB transfer stalls: usbmuxd gives
+up on the device and doesn't pick it up again while it stays plugged in. Its log then
+has a line containing `RX transfer stalled`:
+
+```bash
+journalctl -u usbmuxd -b | grep -i 'transfer stalled'
+```
+
+Either of these brings the device back:
+
+- Unplug the iPhone and plug it in again.
+- Restart usbmuxd, without touching the cable:
+
+  ```bash
+  sudo systemctl restart usbmuxd
+  ```
+
+Then check with `idevice_id -l` that the device is listed again. If it comes back often,
+try another cable or USB port, preferably one directly on the computer rather than on a
+hub.
 
 ### `Device is password protected`
 
