@@ -20,6 +20,7 @@ extension EmulatedTools: DependencyKey {
             ChmodTool(),
             CodesignTool(),
             DerqTool(),
+            ActoolTool(),
         ]
         #endif
         return tools

@@ -1,5 +1,5 @@
 {
-  "originHash" : "964f987d18bf8c3a2ace31645e3927140baf6d546dd0f06731800016b3aeef08",
+  "originHash" : "c726089326455136abc1cdb43c1eae38730122b9e4d2db793791c4855c7aff5f",
   "pins" : [
     {
       "identity" : "aexml",
@@ -8,6 +8,14 @@
       "state" : {
         "revision" : "dd9206de0717d658daec6a064992894fdab8ae17",
         "version" : "4.7.3"
+      }
+    },
+    {
+      "identity" : "assetkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/xtool-org/AssetKit",
+      "state" : {
+        "revision" : "9947a90b8e99b6459e85503230408dfbcd7b8d46"
       }
     },
     {
@@ -35,6 +43,15 @@
       "state" : {
         "revision" : "114354e8c1667a2edc4993700fb9fa4f90157b56",
         "version" : "1.2.2"
+      }
+    },
+    {
+      "identity" : "h",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/rarestype/h",
+      "state" : {
+        "revision" : "aa3626829160917d4378330617971977cbd78f5b",
+        "version" : "1.0.1"
       }
     },
     {
@@ -434,6 +451,15 @@
       }
     },
     {
+      "identity" : "swift-png",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/tayloraswift/swift-png",
+      "state" : {
+        "revision" : "f4a0a2149fe46789dfea35794911dee7b086aff2",
+        "version" : "4.5.3"
+      }
+    },
+    {
       "identity" : "swift-rcodesign",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/xtool-org/swift-rcodesign",
@@ -465,8 +491,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swiftlang/swift-subprocess",
       "state" : {
-        "revision" : "dbe21bd7dfd4ffef8c32588918542a8abfa1b54c",
-        "version" : "1.0.2"
+        "revision" : "dda3085728cb1601941269d1a0c152718ea98715",
+        "version" : "1.0.3"
       }
     },
     {
