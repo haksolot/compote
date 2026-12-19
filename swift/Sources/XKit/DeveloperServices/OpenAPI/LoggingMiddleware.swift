@@ -5,7 +5,7 @@ import HTTPTypes
 
 struct LoggingMiddleware: ClientMiddleware {
     static let regex: NSRegularExpression? = {
-        guard let pat = ProcessInfo.processInfo.environment["XTL_DEV_LOG"] else { return nil }
+        guard let pat = CompoteEnvironment.value("DEV_LOG") else { return nil }
         return try? NSRegularExpression(pattern: pat)
     }()
 

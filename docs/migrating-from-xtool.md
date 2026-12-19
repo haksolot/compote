@@ -12,7 +12,7 @@ as they are; only names and paths change.
 | Config and SDK | `~/.config/xtool/` | `~/.config/compote/` |
 | Cache | `~/.cache/xtool/` | `~/.cache/compote/` |
 | Anisette | remote server by default | generated locally |
-| Environment variables | `XTL_*` | `XTL_*` (unchanged for now) |
+| Environment variables | `XTL_*` | `COMPOTE_*` (`XTL_*` is still read; `COMPOTE_*` wins if both are set) |
 
 ## Move your setup
 

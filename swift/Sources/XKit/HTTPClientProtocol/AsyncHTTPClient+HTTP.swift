@@ -16,6 +16,7 @@ import WebSocketKit
 import OpenAPIRuntime
 import OpenAPIAsyncHTTPClient
 import Dependencies
+import XUtils
 
 extension HTTPClientDependencyKey: DependencyKey {
     public static let liveValue: HTTPClientProtocol = Client()
@@ -23,8 +24,8 @@ extension HTTPClientDependencyKey: DependencyKey {
 
 private struct Client: HTTPClientProtocol {
     private static var proxyConfiguration: HTTPClient.Configuration.Proxy? {
-        // e.g. `XTL_HTTP_PROXY=localhost:8080`
-        guard let value = ProcessInfo.processInfo.environment["XTL_HTTP_PROXY"],
+        // e.g. `COMPOTE_HTTP_PROXY=localhost:8080`
+        guard let value = CompoteEnvironment.value("HTTP_PROXY"),
               let separator = value.lastIndex(of: ":"),
               let port = Int(value[value.index(after: separator)...]) else {
             return nil
@@ -42,7 +43,7 @@ private struct Client: HTTPClientProtocol {
         }
         var tlsConfiguration: TLSConfiguration = .makeClientConfiguration()
         tlsConfiguration.additionalTrustRoots = [.certificates(appleRoots)]
-        if ProcessInfo.processInfo.environment["XTL_DISABLE_TLS_VALIDATION"] == "1" {
+        if CompoteEnvironment.value("DISABLE_TLS_VALIDATION") == "1" {
             tlsConfiguration.certificateVerification = .none
         }
         return tlsConfiguration

@@ -64,9 +64,9 @@ private struct UnimplementedRawADIProvider: RawADIProvider {
 
 enum RawADIProviderDependencyKey: DependencyKey {
     static let testValue: RawADIProvider = UnimplementedRawADIProvider()
-    static let liveValue: RawADIProvider = provider(named: ProcessInfo.processInfo.environment["XTL_ANISETTE_PROVIDER"])
+    static let liveValue: RawADIProvider = provider(named: CompoteEnvironment.value("ANISETTE_PROVIDER"))
 
-    /// `XTL_ANISETTE_PROVIDER` selects `local` (Anisette, macOS/Linux only) or `omnisette`.
+    /// `COMPOTE_ANISETTE_PROVIDER` selects `local` (Anisette, macOS/Linux only) or `omnisette`.
     /// The remote provider is a fallback for when local ADI's pinned Apple or Unicorn
     /// downloads become unavailable.
     static func provider(named name: String?) -> RawADIProvider {
@@ -77,7 +77,7 @@ enum RawADIProviderDependencyKey: DependencyKey {
         case "local": return AnisetteProvider()
         #endif
         case let name?:
-            stderrPrint("warning: Ignoring unsupported XTL_ANISETTE_PROVIDER value '\(name)'.")
+            stderrPrint("warning: Ignoring unsupported COMPOTE_ANISETTE_PROVIDER value '\(name)'.")
         }
         #if os(macOS) || os(Linux)
         return AnisetteProvider()
@@ -189,7 +189,7 @@ public struct ADIDataProvider: AnisetteDataProvider {
     public init() {}
 
     private var stateLockURL: URL {
-        // Next to the stored state, so cache settings like XTL_TMPDIR can't split the lock.
+        // Next to the stored state, so cache settings like COMPOTE_TMPDIR can't split the lock.
         persistentDirectory.appendingPathComponent("anisette-state.lock")
     }
 
@@ -208,7 +208,7 @@ public struct ADIDataProvider: AnisetteDataProvider {
     static let providerIDKey = "XTLADIProviderID"
     static let legacyProviderID = OmnisetteADIProvider.id
 
-    /// State is kept per provider so that switching `XTL_ANISETTE_PROVIDER` and back
+    /// State is kept per provider so that switching `COMPOTE_ANISETTE_PROVIDER` and back
     /// doesn't throw away a provisioned device. The omnisette provider keeps the
     /// unsuffixed keys it has always used, so existing logins carry over.
     static func provisioningKey(for providerID: String) -> String {

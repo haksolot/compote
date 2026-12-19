@@ -2,8 +2,11 @@ import Foundation
 
 package enum XToolCache {
     package static var directory: URL {
-        let env = ProcessInfo.processInfo.environment
-        if let tmpdir = env["XTL_TMPDIR"], !tmpdir.isEmpty {
+        directory(environment: ProcessInfo.processInfo.environment)
+    }
+
+    package static func directory(environment env: [String: String]) -> URL {
+        if let tmpdir = CompoteEnvironment.value("TMPDIR", in: env), !tmpdir.isEmpty {
             return URL(fileURLWithPath: tmpdir).appendingPathComponent("sh.compote")
         }
         #if os(Linux)
