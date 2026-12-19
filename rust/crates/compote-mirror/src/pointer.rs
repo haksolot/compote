@@ -1,0 +1,232 @@
+//! The mouse as a finger: SPEC-2677 `touch` lines from presses, moves, releases and the
+//! wheel. Points are in video pixels (see `geometry`).
+
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+/// How long the wheel may rest before the scrolling finger is lifted.
+pub const SCROLL_IDLE: Duration = Duration::from_millis(150);
+
+fn touch(phase: &str, at: (f64, f64)) -> Value {
+    serde_json::json!({"touch": phase, "at": [at.0 as i64, at.1 as i64]})
+}
+
+/// Whole video pixels: the device takes no finer position from a mouse.
+fn pixel(at: (f64, f64)) -> (f64, f64) {
+    (at.0.round(), at.1.round())
+}
+
+/// The left button as a finger on the screen.
+#[derive(Debug, Default)]
+pub struct Pointer {
+    /// Where the finger is, while it is down.
+    down: Option<(f64, f64)>,
+}
+
+impl Pointer {
+    /// The button went down; `at` is `None` off the picture, where it does nothing.
+    pub fn press(&mut self, at: Option<(f64, f64)>) -> Option<Value> {
+        let at = pixel(at?);
+        self.down = Some(at);
+        Some(touch("down", at))
+    }
+
+    /// The cursor moved to `at` (clamped onto the picture).
+    pub fn moved(&mut self, at: (f64, f64)) -> Option<Value> {
+        let at = pixel(at);
+        let down = self.down.as_mut()?;
+        if *down == at {
+            return None;
+        }
+        *down = at;
+        Some(touch("move", at))
+    }
+
+    /// The button went up at `at` (clamped onto the picture).
+    pub fn release(&mut self, at: (f64, f64)) -> Option<Value> {
+        self.down.take()?;
+        Some(touch("up", pixel(at)))
+    }
+
+    /// The window lost the mouse (focus, cursor left with the button up elsewhere).
+    pub fn cancel(&mut self) -> Option<Value> {
+        self.down.take().map(|at| touch("up", at))
+    }
+
+    pub fn is_down(&self) -> bool {
+        self.down.is_some()
+    }
+}
+
+/// The wheel as a finger dragging the screen.
+#[derive(Debug, Default)]
+pub struct Scroll {
+    finger: Option<((f64, f64), Instant)>,
+}
+
+impl Scroll {
+    /// The wheel turned by `dy` video pixels (positive: the content moves down) with the
+    /// cursor at `cursor` (`None` off the picture); `height` is the video's.
+    pub fn wheel(
+        &mut self,
+        cursor: Option<(f64, f64)>,
+        dy: f64,
+        height: f64,
+        now: Instant,
+    ) -> Vec<Value> {
+        let mut lines = Vec::new();
+        let at = match self.finger {
+            Some((at, _)) => at,
+            None => {
+                let Some(cursor) = cursor else { return lines };
+                let at = pixel(cursor);
+                lines.push(touch("down", at));
+                at
+            }
+        };
+        let y = (at.1 + dy).round();
+        let to = (at.0, y.clamp(0.0, height));
+        lines.push(touch("move", to));
+        if y == to.1 {
+            self.finger = Some((to, now));
+        } else {
+            lines.push(touch("up", to));
+            self.finger = None;
+        }
+        lines
+    }
+
+    /// Lifts the finger once the wheel has rested for `SCROLL_IDLE`.
+    pub fn idle(&mut self, now: Instant) -> Option<Value> {
+        let (at, last) = self.finger?;
+        if now < last + SCROLL_IDLE {
+            return None;
+        }
+        self.finger = None;
+        Some(touch("up", at))
+    }
+
+    /// When `idle` should next be called.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.finger.map(|(_, last)| last + SCROLL_IDLE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_click_on_the_picture_is_a_touch_down_and_up() {
+        let mut p = Pointer::default();
+        assert_eq!(
+            p.press(Some((592.4, 1280.6))),
+            Some(json!({"touch": "down", "at": [592, 1281]}))
+        );
+        assert!(p.is_down());
+        assert_eq!(
+            p.release((592.4, 1280.6)),
+            Some(json!({"touch": "up", "at": [592, 1281]}))
+        );
+        assert!(!p.is_down());
+    }
+
+    #[test]
+    fn a_drag_sends_moves_but_not_twice_the_same_pixel() {
+        let mut p = Pointer::default();
+        p.press(Some((100.0, 100.0)));
+        assert_eq!(
+            p.moved((100.0, 150.0)),
+            Some(json!({"touch": "move", "at": [100, 150]}))
+        );
+        assert_eq!(p.moved((100.2, 150.3)), None);
+        assert_eq!(
+            p.moved((100.0, 220.0)),
+            Some(json!({"touch": "move", "at": [100, 220]}))
+        );
+    }
+
+    #[test]
+    fn nothing_happens_off_the_picture_or_without_a_press() {
+        let mut p = Pointer::default();
+        assert_eq!(p.press(None), None);
+        assert_eq!(p.moved((10.0, 10.0)), None);
+        assert_eq!(p.release((10.0, 10.0)), None);
+        assert_eq!(p.cancel(), None);
+    }
+
+    #[test]
+    fn losing_the_mouse_lifts_the_finger_where_it_was() {
+        let mut p = Pointer::default();
+        p.press(Some((10.0, 20.0)));
+        p.moved((30.0, 40.0));
+        assert_eq!(p.cancel(), Some(json!({"touch": "up", "at": [30, 40]})));
+        assert!(!p.is_down());
+    }
+
+    #[test]
+    fn the_wheel_puts_a_finger_down_and_drags_it() {
+        let t = Instant::now();
+        let mut s = Scroll::default();
+        assert_eq!(
+            s.wheel(Some((500.0, 1000.0)), -120.0, 2560.0, t),
+            vec![
+                json!({"touch": "down", "at": [500, 1000]}),
+                json!({"touch": "move", "at": [500, 880]})
+            ]
+        );
+        assert_eq!(
+            s.wheel(
+                Some((900.0, 10.0)),
+                -120.0,
+                2560.0,
+                t + Duration::from_millis(30)
+            ),
+            vec![json!({"touch": "move", "at": [500, 760]})]
+        );
+        assert_eq!(
+            s.deadline(),
+            Some(t + Duration::from_millis(30) + SCROLL_IDLE)
+        );
+    }
+
+    #[test]
+    fn the_finger_is_lifted_once_the_wheel_rests() {
+        let t = Instant::now();
+        let mut s = Scroll::default();
+        s.wheel(Some((500.0, 1000.0)), 100.0, 2560.0, t);
+        assert_eq!(s.idle(t + Duration::from_millis(100)), None);
+        assert_eq!(
+            s.idle(t + SCROLL_IDLE),
+            Some(json!({"touch": "up", "at": [500, 1100]}))
+        );
+        assert_eq!(s.deadline(), None);
+        assert_eq!(s.idle(t + Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn reaching_the_edge_lifts_the_finger() {
+        let t = Instant::now();
+        let mut s = Scroll::default();
+        assert_eq!(
+            s.wheel(Some((500.0, 2500.0)), 120.0, 2560.0, t),
+            vec![
+                json!({"touch": "down", "at": [500, 2500]}),
+                json!({"touch": "move", "at": [500, 2560]}),
+                json!({"touch": "up", "at": [500, 2560]}),
+            ]
+        );
+        assert_eq!(s.deadline(), None);
+    }
+
+    #[test]
+    fn the_wheel_off_the_picture_does_nothing() {
+        let mut s = Scroll::default();
+        assert_eq!(
+            s.wheel(None, 120.0, 2560.0, Instant::now()),
+            Vec::<Value>::new()
+        );
+    }
+}

@@ -1,0 +1,113 @@
+//! compote-device mirror-stream as a child process: its stdin takes input lines, its
+//! stdout is the video, its stderr the events (SPEC-2677).
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
+
+/// How compote-device is to be reached and what it is to mirror.
+#[derive(Debug, Default, Clone, clap::Args)]
+pub struct Target {
+    /// The device to mirror (default: the only one connected).
+    #[arg(long)]
+    pub udid: Option<String>,
+    /// Reach the device over Wi-Fi.
+    #[arg(long)]
+    pub wifi: bool,
+    /// With --wifi, the device's address.
+    #[arg(long, requires = "wifi")]
+    pub host: Option<String>,
+    /// Mount the developer disk image from this folder if needed.
+    #[arg(long)]
+    pub ddi: Option<PathBuf>,
+    /// The device's hardware-keyboard layout: us or fr (default: from its locale).
+    #[arg(long)]
+    pub keyboard_layout: Option<String>,
+    /// Type even when the device can't be seen unlocking.
+    #[arg(long)]
+    pub allow_keyboard: bool,
+}
+
+/// compote-device's arguments for a mirror-stream session.
+pub fn args(target: &Target) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    let mut push = |flag: &str, value: Option<String>| {
+        args.push(flag.into());
+        args.extend(value);
+    };
+    if let Some(udid) = &target.udid {
+        push("--udid", Some(udid.clone()));
+    }
+    if target.wifi {
+        push("--wifi", None);
+    }
+    if let Some(host) = &target.host {
+        push("--host", Some(host.clone()));
+    }
+    push("mirror-stream", None);
+    if let Some(ddi) = &target.ddi {
+        push("--ddi", Some(ddi.display().to_string()));
+    }
+    if let Some(layout) = &target.keyboard_layout {
+        push("--keyboard-layout", Some(layout.clone()));
+    }
+    if target.allow_keyboard {
+        push("--allow-keyboard", None);
+    }
+    args
+}
+
+/// mirror-stream's stdin, shared by whoever sends input.
+#[derive(Clone, Default)]
+pub struct Input(Arc<Mutex<Option<std::process::ChildStdin>>>);
+
+impl Input {
+    pub fn new(stdin: std::process::ChildStdin) -> Self {
+        Input(Arc::new(Mutex::new(Some(stdin))))
+    }
+
+    /// Sends one line; a closed stdin (the session ended) is ignored.
+    pub fn send(&self, line: &Value) {
+        let mut stdin = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pipe) = stdin.as_mut()
+            && writeln!(pipe, "{line}")
+                .and_then(|()| pipe.flush())
+                .is_err()
+        {
+            *stdin = None;
+        }
+    }
+
+    /// Closes stdin, which ends the session cleanly.
+    pub fn close(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_usb_session_with_defaults() {
+        assert_eq!(args(&Target::default()), ["mirror-stream"]);
+    }
+
+    #[test]
+    fn every_option_is_passed_on() {
+        let target = Target {
+            udid: Some("00008130-X".into()),
+            wifi: true,
+            host: Some("192.168.1.18".into()),
+            ddi: Some("/ddi".into()),
+            keyboard_layout: Some("fr".into()),
+            allow_keyboard: true,
+        };
+        assert_eq!(
+            args(&target).join(" "),
+            "--udid 00008130-X --wifi --host 192.168.1.18 mirror-stream --ddi /ddi --keyboard-layout fr --allow-keyboard"
+        );
+    }
+}
