@@ -715,6 +715,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "compote-sign"
+version = "0.0.1"
+dependencies = [
+ "apple-codesign",
+ "cryptographic-message-syntax",
+ "pem",
+ "plist",
+ "tempfile",
+ "thiserror 2.0.21",
+ "x509-certificate",
+ "zeroize",
+]
+
+[[package]]
 name = "compression-codecs"
 version = "0.4.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"

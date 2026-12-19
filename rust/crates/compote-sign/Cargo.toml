@@ -1,0 +1,21 @@
+[package]
+name = "compote-sign"
+description = "Code signing for compote: signs an .app and its extensions with apple-codesign"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# No default features: notarization would pull in AWS and App Store Connect
+# clients, and compote talks to no server while signing (ADR-3c99).
+apple-codesign = { version = "=0.29.0", default-features = false }
+cryptographic-message-syntax = "0.27"
+pem = "3"
+plist = "1.7"
+thiserror = "2"
+x509-certificate = "0.24"
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"
