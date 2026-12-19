@@ -25,6 +25,7 @@ idevice = { version = "0.1.68", default-features = false, features = [
     "afc",
     "installation_proxy",
     "syslog_relay",
+    "companion_proxy",
 ] }
 mdns-sd = "0.23.1"
 plist = "1"
