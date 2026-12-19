@@ -1190,6 +1190,8 @@ mod tests {
     /// TASK-2d6b: usbmuxd lists nothing while the iPhone sits on USB (config 4: PTP,
     /// usbmux, NCM), as after 'RX transfer stalled'. The error must say so, not just
     /// "no device connected".
+    // A fake sysfs tree needs ':' in directory names, which Windows forbids.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_device_usbmuxd_dropped_is_named_with_the_stall() {
         use std::fs;

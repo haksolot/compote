@@ -79,8 +79,10 @@ pub fn explain_missing(udid: Option<&str>, on_usb: &[UsbIphone]) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     use std::path::PathBuf;
 
+    #[cfg(target_os = "linux")]
     /// A sysfs `devices` folder holding one device with the given interfaces.
     fn sysfs(vendor: &str, interfaces: &[(&str, &str, &str)]) -> (tempfile::TempDir, PathBuf) {
         let root = tempfile::tempdir().unwrap();
@@ -103,9 +105,12 @@ mod tests {
 
     // The interfaces of the iPhone in config 4 when usbmuxd lost it on 2026-12-19:
     // PTP, usbmux, NCM (ipheth).
+    #[cfg(target_os = "linux")]
     const IPHONE: [(&str, &str, &str); 3] =
         [("06", "01", "01"), ("ff", "fe", "02"), ("ff", "fd", "01")];
 
+    // A fake sysfs tree needs ':' in directory names, which Windows forbids.
+    #[cfg(target_os = "linux")]
     #[test]
     fn finds_the_iphone_usbmuxd_dropped() {
         let (_root, devices) = sysfs("05ac", &IPHONE);
@@ -118,6 +123,8 @@ mod tests {
         );
     }
 
+    // A fake sysfs tree needs ':' in directory names, which Windows forbids.
+    #[cfg(target_os = "linux")]
     #[test]
     fn ignores_other_vendors_and_apple_devices_without_usbmux() {
         let (_root, devices) = sysfs("046d", &IPHONE);
@@ -126,6 +133,8 @@ mod tests {
         assert!(usb_iphones(&devices).is_empty());
     }
 
+    // A fake sysfs tree needs ':' in directory names, which Windows forbids.
+    #[cfg(target_os = "linux")]
     #[test]
     fn names_the_stall_and_the_replug() {
         let (_root, devices) = sysfs("05ac", &IPHONE);
@@ -135,6 +144,8 @@ mod tests {
         assert!(message.contains("1-3"), "{message}");
     }
 
+    // A fake sysfs tree needs ':' in directory names, which Windows forbids.
+    #[cfg(target_os = "linux")]
     #[test]
     fn matches_the_udid_with_its_dash() {
         let (_root, devices) = sysfs("05ac", &IPHONE);
