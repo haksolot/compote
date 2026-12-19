@@ -48,7 +48,7 @@ extension AuthToken {
     static let otherAnisetteProviderMessage = """
     Your saved login was created with a different Anisette provider than the one compote is using now. \
     Please log in again with `compote auth`. To keep using the previous login instead, set \
-    XTL_ANISETTE_PROVIDER to the provider it was created with (`omnisette` if you logged in \
+    COMPOTE_ANISETTE_PROVIDER to the provider it was created with (`omnisette` if you logged in \
     if the login used a remote Anisette server).
     """
 
@@ -73,7 +73,7 @@ extension AuthToken {
     enum Loaded {
         case none
         case token(AuthToken)
-        /// Kept rather than deleted, so switching `XTL_ANISETTE_PROVIDER` back restores it.
+        /// Kept rather than deleted, so switching `COMPOTE_ANISETTE_PROVIDER` back restores it.
         case otherAnisetteProvider
     }
 

@@ -28,12 +28,29 @@ that the device is detected.
 
 ## 2. Install compote
 
-### Prebuilt archive
+```bash
+curl -fsSL https://raw.githubusercontent.com/haksolot/compote/main/scripts/get.sh | sh
+```
+
+The script ([`scripts/get.sh`](../scripts/get.sh)) downloads the latest release for your
+architecture, checks it against the release's `SHA256SUMS` and refuses it on any mismatch,
+installs it to `~/.local/lib/compote` with a `compote` link in `~/.local/bin`, and prints
+the next steps. Neither Rust nor root is needed. Two variables change what it does:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haksolot/compote/main/scripts/get.sh | COMPOTE_VERSION=0.1.0 sh
+curl -fsSL https://raw.githubusercontent.com/haksolot/compote/main/scripts/get.sh | PREFIX=/opt/compote sh
+```
+
+Running it again upgrades compote in place.
+
+### Prebuilt archive, by hand
 
 Each [release](https://github.com/haksolot/compote/releases) has an archive for Linux
 x86_64 and one for aarch64 (arm64), built on Ubuntu 22.04: they run on any distribution
 with glibc 2.35 or later. An archive holds compote, `compote-device`, their resource
-bundles and the libraries they need; Rust is not needed.
+bundles and the libraries they need; Rust is not needed. These commands do what the script
+does:
 
 ```bash
 version=0.1.0

@@ -8,6 +8,7 @@ mod device_error;
 mod devices;
 mod discovery;
 mod store;
+mod watches;
 
 use std::{
     net::SocketAddr,
@@ -19,6 +20,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use idevice::{
     IdeviceService, RsdService,
+    companion_proxy::CompanionProxy,
     core_device::{AppServiceClient, OpenStdioSocketClient},
     core_device_proxy::CoreDeviceProxy,
     crashreportcopymobile::{CrashReportCopyMobileClient, flush_reports},
@@ -132,6 +134,9 @@ enum Command {
         #[arg(long)]
         process: Option<String>,
     },
+    /// List the Apple Watches paired with the iPhone: name, model, watchOS version and
+    /// UDID, one per line, and as a `watches` event.
+    Watches,
     /// Copy crash reports from the device.
     PullCrash {
         /// Report names, as listed by `crashes`.
@@ -285,6 +290,10 @@ async fn run(cli: Cli) -> Result<()> {
             let reports = list_crashes(provider, process.as_deref()).await?;
             println!("{}", serde_json::to_string(&reports)?);
         }
+        Command::Watches => {
+            let list = read_watches!(CompanionProxy::connect(provider));
+            print_watches(&list)?;
+        }
         Command::PullCrash { names, out } => {
             let mut client = CrashReportCopyMobileClient::connect(provider).await?;
             pull_reports(&mut client, &names, &out).await?;
@@ -376,11 +385,66 @@ async fn run_wifi(
                 CrashReportCopyMobileClient::connect_rsd(&mut handle, &mut handshake).await?;
             pull_reports(&mut client, &names, &out).await?;
         }
+        Command::Watches => {
+            let list = read_watches!(CompanionProxy::connect_rsd(&mut handle, &mut handshake));
+            print_watches(&list)?;
+        }
         Command::WifiEnable => bail!("wifi-enable pairs over USB; run it without --wifi"),
         Command::WifiStatus | Command::WifiDevices { .. } | Command::Devices { .. } => {
             unreachable!()
         }
     }
+    Ok(())
+}
+
+// MARK: - Paired watches
+
+/// How long one registry read may take: some keys never get an answer.
+const WATCH_VALUE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The watches paired with the iPhone. `$connect` opens a companion proxy connection; it
+/// is evaluated once per request, since the service drops the connection after each value.
+/// A macro rather than a function: the connection borrows the tunnel mutably.
+macro_rules! read_watches {
+    ($connect:expr) => {{
+        let udids = $connect
+            .await
+            .context("connecting to the companion proxy")?
+            .get_device_registry()
+            .await
+            .context("reading the paired watches")?;
+        let mut list = Vec::new();
+        for udid in udids {
+            let mut values = std::collections::HashMap::new();
+            for key in watches::KEYS {
+                let mut proxy = $connect
+                    .await
+                    .context("connecting to the companion proxy")?;
+                match tokio::time::timeout(WATCH_VALUE_TIMEOUT, proxy.get_value(udid.clone(), key))
+                    .await
+                {
+                    Ok(Ok(value)) => {
+                        values.insert(key.to_string(), value);
+                    }
+                    Ok(Err(error)) => eprintln!("warning: {udid}: can't read {key}: {error}"),
+                    Err(_) => eprintln!("warning: {udid}: no answer for {key}"),
+                }
+            }
+            list.push(watches::from_values(&udid, &values));
+        }
+        list
+    }};
+}
+use read_watches;
+
+fn print_watches(list: &[watches::Watch]) -> Result<()> {
+    if list.is_empty() {
+        eprintln!("No Apple Watch is paired with this iPhone.");
+    }
+    for watch in list {
+        println!("{}", watches::line(watch));
+    }
+    event(serde_json::json!({ "event": "watches", "watches": list }));
     Ok(())
 }
 

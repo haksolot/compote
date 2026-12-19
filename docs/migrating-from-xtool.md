@@ -12,11 +12,27 @@ as they are; only names and paths change.
 | Config and SDK | `~/.config/xtool/` | `~/.config/compote/` |
 | Cache | `~/.cache/xtool/` | `~/.cache/compote/` |
 | Anisette | remote server by default | generated locally |
-| Environment variables | `XTL_*` | `XTL_*` (unchanged for now) |
+| Environment variables | `XTL_*` | `COMPOTE_*` (`XTL_*` is still read; `COMPOTE_*` wins if both are set) |
 
 ## Move your setup
 
-To reuse your xtool login and SDK instead of setting them up again:
+The first time you run compote, if `~/.config/compote` doesn't exist yet and
+`~/.config/xtool` does, compote offers to reuse your xtool login and SDK:
+
+```
+Found an xtool configuration in /home/you/.config/xtool.
+Reuse its login and SDK for compote? xtool's copy is kept. [Y/n]
+```
+
+Answering yes links `data/` (your login) and `darwin.xtoolsdk/` (the SDK) into a new
+`~/.config/compote`. The files are hard links, so the SDK takes no extra disk space,
+and nothing in `~/.config/xtool` is moved, changed or deleted: xtool keeps working.
+When compote isn't run from a terminal (a script, CI), it does this without asking
+and prints a line saying so. compote asks only once: answering no creates an empty
+`~/.config/compote`, and the question doesn't come back. `$XDG_CONFIG_HOME` is
+honoured in place of `~/.config`.
+
+To do it by hand instead, before running compote for the first time:
 
 ```bash
 cp -a --reflink=auto ~/.config/xtool ~/.config/compote

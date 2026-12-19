@@ -10,7 +10,35 @@ public enum XTool {
     public static func run(arguments: [String]? = nil) async throws {
         configureLogging()
         TemporaryDirectory.prepare()
+        migrateXtoolConfig(arguments: arguments ?? Array(CommandLine.arguments.dropFirst()))
         await XToolCommand.cancellableMain(arguments)
+    }
+
+    /// Reuses `~/.config/xtool` on first run. Skipped for internal and informational
+    /// invocations, and never fatal: compote then simply starts from scratch.
+    private static func migrateXtoolConfig(arguments: [String]) {
+        let informational: Set<String> = ["-h", "--help", "help", "--version", "--generate-completion-script"]
+        if arguments.first?.hasPrefix("_") == true || arguments.contains(where: informational.contains) {
+            return
+        }
+        let migration = XtoolConfigMigration(
+            home: URL(fileURLWithPath: NSHomeDirectory()),
+            environment: ProcessInfo.processInfo.environment
+        )
+        guard migration.isNeeded else { return }
+        do {
+            _ = try migration.run(
+                interactive: isatty(STDIN_FILENO) != 0 && isatty(STDERR_FILENO) != 0,
+                ask: { question in
+                    stderrPrint(question, terminator: "")
+                    let answer = readLine()?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+                    return answer.isEmpty || answer == "y" || answer == "yes"
+                },
+                log: { stderrPrint($0) }
+            )
+        } catch {
+            stderrPrint("warning: Could not reuse \(migration.source.path): \(error)")
+        }
     }
 }
 
@@ -80,7 +108,7 @@ extension ParsableCommand where Self: SendableMetatype {
                 d.out.print("Cancelled.", stream: .stderr)
                 self.exit()
             } catch {
-                if ProcessInfo.processInfo.environment["XTL_DEBUG_ERRORS"] != nil {
+                if CompoteEnvironment.value("DEBUG_ERRORS") != nil {
                     d.out.print("ERROR DETAILS:")
                     d.out.print(String(reflecting: error))
                 }

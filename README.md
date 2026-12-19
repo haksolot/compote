@@ -44,18 +44,20 @@ downloaded and stored.
 
 ## Quick start
 
-You need Linux (x86_64 or arm64), Swift 6.4+, Rust, `usbmuxd`, an Apple ID, and `Xcode.xip`
-downloaded from <https://developer.apple.com/download/all/?q=Xcode>. To skip building
-compote (and Rust), install a [prebuilt archive](docs/installation.md#prebuilt-archive)
-instead of running `install.sh`.
+You need Linux (x86_64 or arm64), Swift 6.4+, `usbmuxd`, an Apple ID, and `Xcode.xip`
+downloaded from <https://developer.apple.com/download/all/?q=Xcode>.
 
 ```bash
-git clone https://github.com/haksolot/compote && cd compote
-./scripts/install.sh                               # build and install to ~/.local
+curl -fsSL https://raw.githubusercontent.com/haksolot/compote/main/scripts/get.sh | sh
 compote auth                                       # log in with your Apple ID
 compote sdk install ~/Downloads/Xcode_27.3.xip     # extract the iOS SDK
 compote doctor                                     # check that everything is ready
 ```
+
+The first line installs the latest [prebuilt release](docs/installation.md#2-install-compote)
+to `~/.local`, after checking it against the release's `SHA256SUMS`; set
+`COMPOTE_VERSION=0.1.0` to pin a version. To build compote from source instead (this also
+needs Rust), clone the repository and run `./scripts/install.sh`.
 
 Then create an app, plug in your iPhone, and run `compote dev`. The first time, enable
 Developer Mode and trust your certificate on the iPhone: the

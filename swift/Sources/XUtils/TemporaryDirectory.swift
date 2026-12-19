@@ -1,7 +1,7 @@
 import Foundation
 
 package struct TemporaryDirectory: ~Copyable {
-    private static let debugTmp = ProcessInfo.processInfo.environment["XTL_DEBUG_TMP"] != nil
+    private static let debugTmp = CompoteEnvironment.value("DEBUG_TMP") != nil
 
     private var shouldDelete: Bool
     private let base: URL

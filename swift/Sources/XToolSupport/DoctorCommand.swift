@@ -155,8 +155,8 @@ struct DoctorCommand: AsyncParsableCommand {
         } else {
             checks.append(.warn(
                 "Using a remote Anisette server",
-                detail: "XTL_ANISETTE_PROVIDER selects a third-party server, which is often unavailable.",
-                fix: "Unset XTL_ANISETTE_PROVIDER, then run `compote auth`"
+                detail: "COMPOTE_ANISETTE_PROVIDER (or XTL_ANISETTE_PROVIDER) selects a third-party server, which is often unavailable.",
+                fix: "Unset COMPOTE_ANISETTE_PROVIDER and XTL_ANISETTE_PROVIDER, then run `compote auth`"
             ))
         }
 
@@ -248,7 +248,10 @@ struct DoctorCommand: AsyncParsableCommand {
         guard !devices.isEmpty else {
             return [.warn(
                 "No device connected",
-                fix: "Connect your iPhone with a USB cable and unlock it"
+                fix: "Connect your iPhone with a USB cable and unlock it. "
+                    + "If `lsusb` lists it but `idevice_id -l` doesn't, usbmuxd may have dropped it "
+                    + "after a stalled USB transfer ('RX transfer stalled' in `journalctl -u usbmuxd`): "
+                    + "replug it or run `sudo systemctl restart usbmuxd`"
             )]
         }
         return devices.flatMap { device in
