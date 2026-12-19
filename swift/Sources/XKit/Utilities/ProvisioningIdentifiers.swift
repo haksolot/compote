@@ -22,8 +22,19 @@ extension ProvisioningIdentifiers {
     }
 
     static func identifier(fromSanitized sanitized: String, context: SigningContext) -> String {
-        let uuid = context.auth.identityID.split(separator: "-")[0].uppercased()
+        identifier(fromSanitized: sanitized, identityID: context.auth.identityID)
+    }
+
+    static func identifier(fromSanitized sanitized: String, identityID: String) -> String {
+        let uuid = identityID.split(separator: "-")[0].uppercased()
         return "\(Self.idPrefix)\(uuid).\(sanitized)"
+    }
+
+    /// The App ID registered for an app whose Info.plist carries `bundleID`. An app already
+    /// signed by compote (e.g. by `compote dev build --sign`) carries `XTL-<id>.<bundle>`:
+    /// that prefix is replaced rather than stacked, so the same App ID is reused.
+    static func registeredIdentifier(for bundleID: String, identityID: String) -> String {
+        identifier(fromSanitized: sanitize(identifier: bundleID), identityID: identityID)
     }
 
     static func safeify(identifier: String) -> String {
