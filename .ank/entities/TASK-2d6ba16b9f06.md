@@ -16,7 +16,7 @@ done_criteria: |
 criteria_by: creator
 method: diagnose
 schema: 4
-version: 1
+version: 3
 ---
 
 Observed on 2026-12-19 (Linux omarchy, usbmuxd 1.1.1, libusb 1.0.30, iPhone 00008130-0010393A366A001C on iOS 27.3):

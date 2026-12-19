@@ -9,6 +9,7 @@ mod devices;
 mod discovery;
 mod mirror;
 mod store;
+mod usb_stall;
 mod watches;
 
 use std::{
@@ -535,12 +536,12 @@ async fn usbmuxd_provider(udid: Option<&str>) -> Result<impl IdeviceProvider> {
         Some(udid) => devices
             .into_iter()
             .find(|d| d.udid == udid)
-            .ok_or_else(|| anyhow!("device {udid} is not connected"))?,
+            .ok_or_else(|| missing(&format!("device {udid} is not connected"), Some(udid)))?,
         None => {
             let mut devices = devices.into_iter();
             let first = devices
                 .next()
-                .ok_or_else(|| anyhow!("no device connected"))?;
+                .ok_or_else(|| missing("no device connected", None))?;
             if devices.any(|d| d.udid != first.udid) {
                 bail!("several devices are connected; pass --udid");
             }
@@ -548,6 +549,19 @@ async fn usbmuxd_provider(udid: Option<&str>) -> Result<impl IdeviceProvider> {
         }
     };
     Ok(device.to_provider(UsbmuxdAddr::default(), "compote-device"))
+}
+
+/// usbmuxd lists no such device: say so, and why when the iPhone is on USB all the same.
+fn missing(message: &str, udid: Option<&str>) -> anyhow::Error {
+    missing_in(Path::new("/sys/bus/usb/devices"), message, udid)
+}
+
+fn missing_in(sysfs_devices: &Path, message: &str, udid: Option<&str>) -> anyhow::Error {
+    let on_usb = usb_stall::usb_iphones(sysfs_devices);
+    match usb_stall::explain_missing(udid, &on_usb) {
+        Some(why) => anyhow!("{message}: {why}"),
+        None => anyhow!("{message}"),
+    }
 }
 
 async fn print_apps(proxy: &mut InstallationProxyClient) -> Result<()> {
@@ -1170,6 +1184,41 @@ mod tests {
         );
         assert!(
             report_date("Hello-2026-12-18-204306.ips") > report_date("Hello-2026-12-17-235959.ips")
+        );
+    }
+
+    /// TASK-2d6b: usbmuxd lists nothing while the iPhone sits on USB (config 4: PTP,
+    /// usbmux, NCM), as after 'RX transfer stalled'. The error must say so, not just
+    /// "no device connected".
+    // A fake sysfs tree needs ':' in directory names, which Windows forbids.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_device_usbmuxd_dropped_is_named_with_the_stall() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let device = root.path().join("1-3");
+        for (i, (class, sub, proto)) in [("06", "01", "01"), ("ff", "fe", "02"), ("ff", "fd", "01")]
+            .into_iter()
+            .enumerate()
+        {
+            let interface = device.join(format!("1-3:4.{i}"));
+            fs::create_dir_all(&interface).unwrap();
+            fs::write(interface.join("bInterfaceClass"), format!("{class}\n")).unwrap();
+            fs::write(interface.join("bInterfaceSubClass"), format!("{sub}\n")).unwrap();
+            fs::write(interface.join("bInterfaceProtocol"), format!("{proto}\n")).unwrap();
+        }
+        fs::write(device.join("idVendor"), "05ac\n").unwrap();
+        fs::write(device.join("serial"), "000081300010393A366A001C\n").unwrap();
+
+        let message = super::missing_in(root.path(), "no device connected", None).to_string();
+        assert!(message.starts_with("no device connected: "), "{message}");
+        assert!(message.contains("usbmuxd doesn't list it"), "{message}");
+        assert!(message.contains("RX transfer stalled"), "{message}");
+
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            super::missing_in(empty.path(), "no device connected", None).to_string(),
+            "no device connected"
         );
     }
 }

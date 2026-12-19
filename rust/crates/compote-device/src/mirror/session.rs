@@ -53,6 +53,20 @@ fn event(json: serde_json::Value) {
 }
 
 /// The size the device negotiated for the video, from `startmediastream`'s answer.
+/// An access unit delimiter (NAL type 35). Written after a picture's last packet, it
+/// lets a decoder close the picture at once instead of waiting for the next one's first
+/// unit: a whole frame sooner (17 ms measured at 60 fps, TASK-4ad9).
+const AUD: [u8; 7] = [0, 0, 0, 1, 0x46, 0x01, 0x50];
+
+/// The depacketizer's output for one RTP packet, closed with an AUD when the packet
+/// ends a picture (`marker`).
+pub fn close_picture(mut out: Vec<u8>, marker: bool) -> Vec<u8> {
+    if marker {
+        out.extend_from_slice(&AUD);
+    }
+    out
+}
+
 pub fn negotiated_size(answer: &plist::Value) -> Option<(u32, u32)> {
     let config = stream_config(answer)?;
     let dimension = |key: &str| {
@@ -292,7 +306,7 @@ async fn stream(
                     frames = frames.wrapping_add(1);
                 }
                 depacketizer.push(packet.sequence_number, packet.timestamp, packet.payload);
-                let out = depacketizer.take_output();
+                let out = close_picture(depacketizer.take_output(), packet.marker);
                 if !out.is_empty() {
                     let scan = sps::scan(&out);
                     if let Some(size) = scan.sps_size {
@@ -461,6 +475,25 @@ async fn device_locale(handle: &mut AdapterHandle, handshake: &mut RsdHandshake)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_packet_of_a_picture_is_closed_with_an_aud() {
+        let slice = vec![0, 0, 0, 1, 0x02, 0x01, 0xd0];
+        assert_eq!(
+            close_picture(slice.clone(), true),
+            [0, 0, 0, 1, 0x02, 0x01, 0xd0, 0, 0, 0, 1, 0x46, 0x01, 0x50]
+        );
+        assert_eq!(close_picture(slice.clone(), false), slice);
+    }
+
+    #[test]
+    fn a_marker_with_no_output_still_closes_the_picture() {
+        assert_eq!(
+            close_picture(Vec::new(), true),
+            [0, 0, 0, 1, 0x46, 0x01, 0x50]
+        );
+        assert_eq!(close_picture(Vec::new(), false), Vec::<u8>::new());
+    }
 
     fn answer(width: i64, height: i64) -> plist::Value {
         let mut config = plist::Dictionary::new();
