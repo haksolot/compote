@@ -5,7 +5,7 @@ slug: compile-asset-catalogs-on-linux
 title: Compile asset catalogs on Linux
 created: 2026-12-18T20:46:48Z
 author: haksolot@omarchy
-status: in_progress
+status: done
 scope:
   - swift/Sources/**
   - docs/**
@@ -17,8 +17,15 @@ done_criteria: |
   An app with an Assets.xcassets (app icon set, colour sets, image sets) builds on Linux and the compiled Assets.car is used at runtime on the user's iPhone (icon shown, Color("Accent") and Image("logo") load); the approach (see xtool #502) is recorded in the task body.
 criteria_by: creator
 verify: [swift-test]
+proof:
+  - type: test
+    ref: local/23e886f9553f@126c207
+    tree: scope/79e151fef01c
+    criteria: 9600aefa171e
+    verifier: swift-test@3f06033c8341
+    via: verifier
 schema: 4
-version: 4
+version: 5
 ---
 
 ## Approach (xtool #502, option 1)
