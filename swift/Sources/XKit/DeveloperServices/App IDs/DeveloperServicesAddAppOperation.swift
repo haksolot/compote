@@ -50,11 +50,17 @@ public struct DeveloperServicesAddAppOperation: DeveloperServicesOperation {
         entitlements: Entitlements,
         isFreeTeam: Bool
     ) async throws -> Components.Schemas.BundleId {
-        let newBundleID = ProvisioningIdentifiers.identifier(fromSanitized: bundleID, context: self.context)
+        // Info.plist may already carry compote's XTL-<id>. prefix (an app signed by
+        // `compote dev build --sign`): strip it so the prefix isn't added twice.
+        let sanitizedBundleID = ProvisioningIdentifiers.sanitize(identifier: bundleID)
+        let newBundleID = ProvisioningIdentifiers.registeredIdentifier(
+            for: bundleID,
+            identityID: self.context.auth.identityID
+        )
 
         let existing = try await context.developerAPIClient
             .bundleIdsGetCollection(query: .init(
-                filter_lbrack_identifier_rbrack_: [bundleID]
+                filter_lbrack_identifier_rbrack_: [sanitizedBundleID]
             ))
             .ok.body.json.data
             // filter[identifier] is a prefix filter so we need to manually upgrade to equality
@@ -64,7 +70,7 @@ public struct DeveloperServicesAddAppOperation: DeveloperServicesOperation {
         if let existing {
             appID = existing
         } else {
-            let name = ProvisioningIdentifiers.appName(fromSanitized: bundleID)
+            let name = ProvisioningIdentifiers.appName(fromSanitized: sanitizedBundleID)
             let createResponse = try await context.developerAPIClient.bundleIdsCreateInstance(
                 body: .json(
                     .init(
