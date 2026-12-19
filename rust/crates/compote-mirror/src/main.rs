@@ -3,18 +3,21 @@
 
 mod annexb;
 mod decoder;
+mod detect;
 mod device;
 mod events;
 mod geometry;
 mod keys;
 mod paint;
 mod pointer;
+mod probe;
 
 use std::io::{BufRead, BufReader, Read};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,7 +31,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
 
-use annexb::VpsFinder;
+use annexb::{PictureCounter, VpsFinder};
 use decoder::{Decoder, Frame};
 use device::{Input, Target};
 use events::Event;
@@ -41,6 +44,11 @@ const RESIZE_SETTLE: Duration = Duration::from_millis(200);
 const NOTICE: Duration = Duration::from_secs(4);
 /// One wheel notch, in video pixels.
 const WHEEL_LINE: f64 = 100.0;
+/// Pictures fed to ffmpeg and not yet decoded beyond which the stream is late: the rest is
+/// dropped up to the next keyframe, which is asked for.
+const MAX_BACKLOG: usize = 3;
+/// How long ffmpeg is given to decode what it was fed before the stream resumes.
+const CATCH_UP: Duration = Duration::from_millis(200);
 
 #[derive(Parser)]
 #[command(
@@ -60,6 +68,29 @@ struct Cli {
     /// Print each input line sent to the device on stderr, with the time (to measure latency).
     #[arg(long)]
     trace: bool,
+    /// The hardware decoding ffmpeg uses: auto (hardware when there is any, else
+    /// software), none (software), or an ffmpeg hwaccel name (cuda, vaapi, vulkan, ...).
+    #[arg(long, default_value = "auto")]
+    hwaccel: String,
+    /// Measure the latency: touch the picture at X,Y (fractions of its width and height,
+    /// say 0.5,0.9) again and again, time each touch until the picture changes there, then
+    /// print the figures and quit. Pick a spot where a touch only lights something up,
+    /// such as a Calculator key.
+    #[arg(long, value_name = "X,Y", value_parser = parse_point)]
+    latency_probe: Option<(f64, f64)>,
+    /// How many touches the latency probe times.
+    #[arg(long, default_value_t = 50)]
+    samples: usize,
+}
+
+fn parse_point(text: &str) -> Result<(f64, f64), String> {
+    let parsed = text
+        .split_once(',')
+        .and_then(|(x, y)| Some((x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?)));
+    match parsed {
+        Some((x, y)) if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) => Ok((x, y)),
+        _ => Err("expected X,Y as fractions of the picture, such as 0.5,0.9".into()),
+    }
 }
 
 enum Wake {
@@ -77,6 +108,10 @@ struct Shared {
     wanted: Mutex<Option<(Option<Size>, Size)>>,
     /// The newest decoded frame not yet painted: a slow paint skips frames, never queues them.
     latest: Mutex<Option<Frame>>,
+    /// Frames decoded since the start.
+    decoded: AtomicUsize,
+    /// The hardware accelerator ffmpeg decodes on, once it has said.
+    hardware: Mutex<Option<String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -131,12 +166,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
         std::thread::spawn(move || read_events(stderr, proxy))
     };
     let feeder = {
-        let (shared, input, ffmpeg) = (shared.clone(), input.clone(), cli.ffmpeg.clone());
-        std::thread::spawn(move || feed_decoder(video, &ffmpeg, &shared, &input, &proxy))
+        let (shared, input) = (shared.clone(), input.clone());
+        let (ffmpeg, hwaccel) = (cli.ffmpeg.clone(), cli.hwaccel.clone());
+        std::thread::spawn(move || feed_decoder(video, &ffmpeg, &hwaccel, &shared, &input, &proxy))
     };
 
     let mut app = App::new(shared, input.clone());
     app.trace = cli.trace;
+    app.hwaccel = cli.hwaccel.clone();
+    app.probe = cli
+        .latency_probe
+        .map(|at| probe::Probe::new(at, cli.samples.max(1), Instant::now()));
     event_loop.run_app(&mut app)?;
 
     input.close();
@@ -222,54 +262,105 @@ fn read_events(stderr: impl Read, proxy: EventLoopProxy<Wake>) -> Option<String>
 
 /// mirror-stream's stdout into ffmpeg. A decoder is (re)started for the size the window
 /// wants, on a keyframe: one is asked for, and the new decoder is fed from its VPS on.
+/// When ffmpeg falls behind (a hardware decoder starting up, a slow machine) the stream
+/// is dropped up to the next keyframe rather than queued: late frames are never shown.
 fn feed_decoder(
     mut video: impl Read,
     ffmpeg: &str,
+    hwaccel: &str,
     shared: &Arc<Shared>,
     input: &Input,
     proxy: &EventLoopProxy<Wake>,
 ) {
     let mut finder = VpsFinder::default();
+    let mut counter = PictureCounter::default();
     let mut decoder: Option<Decoder> = None;
     let mut pending: Option<(Option<Size>, Size)> = None;
+    // Dropping up to the next VPS: since when, and whether a keyframe was asked for since.
+    let mut skipping: Option<(Instant, bool)> = None;
     let mut buffer = vec![0u8; 1 << 16];
     loop {
         let n = match video.read(&mut buffer) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
+        let now = Instant::now();
         let chunk = &buffer[..n];
+        let vps = finder.find(chunk);
+        let pictures = counter.count(chunk);
         let wanted = *lock(&shared.wanted);
         let current = decoder.as_ref().map(|d| (d.crop, d.out));
         if wanted.is_some() && wanted != current && wanted != pending {
             pending = wanted;
             input.send(&json!({"keyframe": true}));
         }
-        let vps = finder.find(chunk);
         if let (Some((crop, out)), Some(at)) = (pending, vps) {
             decoder = None;
             let (shared, proxy) = (shared.clone(), proxy.clone());
+            let hardware = shared.clone();
             let on_frame = move |frame| {
+                shared.decoded.fetch_add(1, Ordering::Relaxed);
                 if lock(&shared.latest).replace(frame).is_none() {
                     let _ = proxy.send_event(Wake::Frame);
                 }
             };
-            match Decoder::spawn(ffmpeg, crop, out, on_frame) {
+            let on_hardware = move |kind| *lock(&hardware.hardware) = Some(kind);
+            match Decoder::spawn(ffmpeg, crop, out, hwaccel, on_frame, on_hardware) {
                 Ok(mut started) => {
-                    started.write(&[0, 0, 0, 1]);
-                    started.write(&chunk[at..]);
+                    let from = &chunk[at..];
+                    started.write(&[0, 0, 0, 1], 0, now);
+                    started.write(
+                        from,
+                        PictureCounter::default().count(&[&[0, 0, 1][..], from].concat()),
+                        now,
+                    );
                     decoder = Some(started);
+                    skipping = None;
                 }
                 Err(e) => eprintln!("Error: {e:#}"),
             }
             pending = None;
             continue;
         }
-        if let Some(d) = decoder.as_mut()
-            && !d.write(chunk)
-        {
-            eprintln!("warning: ffmpeg stopped; restarting it");
-            decoder = None;
+        let Some(d) = decoder.as_mut() else { continue };
+        match skipping {
+            Some((since, asked)) => {
+                // Fed nothing more, ffmpeg catches up in a frame or two; a picture it
+                // dropped would leave the backlog above zero, hence the time limit.
+                if d.backlog() > 0 && now < since + CATCH_UP {
+                    continue;
+                }
+                if !asked {
+                    input.send(&json!({"keyframe": true}));
+                    skipping = Some((since, true));
+                }
+                let Some(at) = vps else { continue };
+                d.clear_backlog();
+                let from = &chunk[at..];
+                d.write(&[0, 0, 0, 1], 0, now);
+                if !d.write(
+                    from,
+                    PictureCounter::default().count(&[&[0, 0, 1][..], from].concat()),
+                    now,
+                ) {
+                    eprintln!("warning: ffmpeg stopped; restarting it");
+                    decoder = None;
+                }
+                skipping = None;
+            }
+            None => {
+                // ffmpeg needs what follows a picture to put it out, so it is fed until
+                // its first frame; what piled up meanwhile (a hardware decoder takes a
+                // second to start) is dropped then.
+                if d.started() && d.backlog() > MAX_BACKLOG && vps.is_none() {
+                    skipping = Some((now, false));
+                    continue;
+                }
+                if !d.write(chunk, pictures, now) {
+                    eprintln!("warning: ffmpeg stopped; restarting it");
+                    decoder = None;
+                }
+            }
         }
     }
 }
@@ -293,6 +384,12 @@ struct App {
     title: String,
     trace: bool,
     typed: keys::Typed,
+    probe: Option<probe::Probe>,
+    /// The --hwaccel asked.
+    hwaccel: String,
+    /// When the probe started, and frames presented since.
+    probe_start: Instant,
+    presented: usize,
 }
 
 impl App {
@@ -315,6 +412,10 @@ impl App {
             title: String::new(),
             trace: false,
             typed: keys::Typed::default(),
+            probe: None,
+            hwaccel: String::new(),
+            probe_start: Instant::now(),
+            presented: 0,
         }
     }
 
@@ -359,22 +460,27 @@ impl App {
         }
     }
 
-    fn paint(&mut self) {
+    /// Paints the newest frame; for the probe, says what it must do.
+    fn paint(&mut self) -> Vec<probe::Act> {
         let (Some(surface), Some(window)) = (self.surface.as_mut(), self.window.as_ref()) else {
-            return;
+            return Vec::new();
         };
-        if let Some(frame) = lock(&self.shared.latest).take() {
-            self.frame = Some(frame);
-        }
+        let fresh = match lock(&self.shared.latest).take() {
+            Some(frame) => {
+                self.frame = Some(frame);
+                true
+            }
+            None => false,
+        };
         let size = self.window_size;
         let (Some(w), Some(h)) = (NonZeroU32::new(size.w), NonZeroU32::new(size.h)) else {
-            return;
+            return Vec::new();
         };
         if surface.resize(w, h).is_err() {
-            return;
+            return Vec::new();
         }
         let Ok(mut buffer) = surface.buffer_mut() else {
-            return;
+            return Vec::new();
         };
         match (&self.frame, self.rect) {
             (Some(frame), Some(rect)) => {
@@ -384,6 +490,65 @@ impl App {
         }
         window.pre_present_notify();
         let _ = buffer.present();
+        let presented = Instant::now();
+        if !fresh {
+            return Vec::new();
+        }
+        self.presented += 1;
+        match (self.probe.as_mut(), &self.frame) {
+            (Some(probe), Some(frame)) => probe.on_frame(
+                &frame.pixels,
+                frame.size,
+                frame.received,
+                frame.decoded,
+                presented,
+            ),
+            _ => Vec::new(),
+        }
+    }
+
+    fn act(&mut self, event_loop: &ActiveEventLoop, acts: Vec<probe::Act>) {
+        for act in acts {
+            match act {
+                probe::Act::Touch(phase) => {
+                    let (Some(probe_at), Some(video)) = (self.probe_at(), self.video_size()) else {
+                        continue;
+                    };
+                    let at = [
+                        (probe_at.0 * video.w as f64) as i64,
+                        (probe_at.1 * video.h as f64) as i64,
+                    ];
+                    self.input.send(&json!({"touch": phase, "at": at}));
+                }
+                probe::Act::Done => {
+                    self.print_report();
+                    self.probe = None;
+                    event_loop.exit();
+                }
+            }
+        }
+    }
+
+    fn probe_at(&self) -> Option<(f64, f64)> {
+        self.probe.as_ref().map(|p| p.at())
+    }
+
+    fn print_report(&self) {
+        let Some(probe) = &self.probe else { return };
+        let elapsed = self.probe_start.elapsed().as_secs_f64();
+        let decoded = self.shared.decoded.load(Ordering::Relaxed);
+        let decoder = match (&*lock(&self.shared.hardware), self.hwaccel.as_str()) {
+            (Some(kind), _) => format!("hardware ({kind})"),
+            (None, "auto" | "none") => "software".into(),
+            (None, asked) => format!("hardware ({asked}, as asked)"),
+        };
+        eprint!("{}", probe::report(&probe.samples, probe.misses));
+        eprintln!(
+            "Decoding: {decoder}. Frames: {decoded} decoded ({:.1}/s), {} presented ({:.1}/s) over {elapsed:.1} s.",
+            decoded as f64 / elapsed,
+            self.presented,
+            self.presented as f64 / elapsed
+        );
     }
 
     fn update_title(&mut self) {
@@ -480,7 +645,10 @@ impl ApplicationHandler<Wake> for App {
                     window.request_redraw();
                 }
             }
-            WindowEvent::RedrawRequested => self.paint(),
+            WindowEvent::RedrawRequested => {
+                let acts = self.paint();
+                self.act(event_loop, acts);
+            }
             WindowEvent::ModifiersChanged(mods) => self.mods = mods.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
@@ -564,10 +732,10 @@ impl ApplicationHandler<Wake> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, wake: Wake) {
         match wake {
+            // Presented at once: a redraw request would wait for the compositor's next frame.
             Wake::Frame => {
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                let acts = self.paint();
+                self.act(event_loop, acts);
             }
             Wake::Device(Event::Geometry {
                 width,
@@ -604,7 +772,12 @@ impl ApplicationHandler<Wake> for App {
                 self.notice = Some((notice, Instant::now() + NOTICE));
             }
             Wake::Device(Event::Stopped { .. } | Event::Message(_)) => {}
-            Wake::Ended => event_loop.exit(),
+            Wake::Ended => {
+                if self.probe.is_some() {
+                    self.print_report();
+                }
+                event_loop.exit()
+            }
         }
     }
 
@@ -619,7 +792,12 @@ impl ApplicationHandler<Wake> for App {
             self.want_decoder();
         }
         self.update_title();
+        if let Some(probe) = self.probe.as_mut() {
+            let acts = probe.tick(now);
+            self.act(event_loop, acts);
+        }
         let next = [
+            self.probe.as_ref().map(|p| p.deadline()),
             self.scroll.deadline(),
             self.resize_at,
             self.notice.as_ref().map(|(_, until)| *until),
