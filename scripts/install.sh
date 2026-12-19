@@ -48,10 +48,37 @@ else
     fi
 fi
 
+# The version compote prints, as Package.swift would compute it from git: the tag of HEAD,
+# else its commit, with -dirty for uncommitted changes to tracked files. SwiftPM caches the
+# evaluated Package.swift by its contents and the environment, not by the git state, so
+# letting it read git itself can print whatever commit was checked out when that cache
+# entry was made. Passing the version in the environment changes the cache key with it.
+git_version() {
+    git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1 || return 1
+    local version
+    version="$(git -C "$REPO_ROOT" describe --tags --exact-match HEAD 2>/dev/null)" \
+        || version="commit $(git -C "$REPO_ROOT" rev-parse HEAD)"
+    [ -z "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no)" ] || version="$version-dirty"
+    printf '%s\n' "$version"
+}
+
+# Fails unless `$1 --version` prints the version in $2.
+check_version() {
+    local printed
+    printed="$("$1" --version)"
+    [ "$printed" = "compote $2" ] \
+        || fail "$1 --version printed '$printed' instead of 'compote $2'. Run 'swift package --package-path $SWIFT_DIR purge-cache' and try again."
+}
+
+if version="$(git_version)"; then
+    export XTOOL_VERSION="$version"
+fi
+
 bold "Building compote (release). The first build takes 10-20 minutes."
 swift build --package-path "$SWIFT_DIR" --product compote -c release
 bin_path="$(swift build --package-path "$SWIFT_DIR" --product compote -c release --show-bin-path)"
 [ -x "$bin_path/compote" ] || fail "Build finished but $bin_path/compote is missing."
+[ -z "${XTOOL_VERSION:-}" ] || check_version "$bin_path/compote" "$XTOOL_VERSION"
 ok "Built $bin_path/compote"
 
 bold "Building compote-device (release)"
