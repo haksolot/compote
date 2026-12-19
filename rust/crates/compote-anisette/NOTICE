@@ -1,0 +1,9 @@
+compote-anisette is a Rust port of swift-anisette
+(https://github.com/KishanBagaria/swift-anisette, MIT, see LICENSE.swift-anisette),
+as vendored in swift/Vendor/swift-anisette. src/profile.json is copied from it unchanged.
+
+The guest service aliases in src/services/aliases.rs are adapted from ipatool
+b352566155a667d8aaeabaa7ecec4966080f92ab (MIT, see LICENSE.ipatool).
+
+Unicorn (GPL-2.0) is linked through the unicorn-engine crate. A binary that links
+this crate is therefore distributed under the GPL-2.0.
