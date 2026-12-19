@@ -45,7 +45,9 @@ downloaded and stored.
 ## Quick start
 
 You need Linux (x86_64 or arm64), Swift 6.4+, Rust, `usbmuxd`, an Apple ID, and `Xcode.xip`
-downloaded from <https://developer.apple.com/download/all/?q=Xcode>.
+downloaded from <https://developer.apple.com/download/all/?q=Xcode>. To skip building
+compote (and Rust), install a [prebuilt archive](docs/installation.md#prebuilt-archive)
+instead of running `install.sh`.
 
 ```bash
 git clone https://github.com/haksolot/compote && cd compote
@@ -85,7 +87,7 @@ apps, with their console, over USB or Wi-Fi, on an iPhone running iOS 27.3. A Ru
 [`rust/`](rust/), replaces it step by step; the device layer (`compote-device`) is
 already in Rust.
 
-Next: prebuilt releases, Windows support (WSL2 first, then
+Next: a one-line installer for the prebuilt releases, Windows support (WSL2 first, then
 native through the Rust implementation), and reinstall on save.
 
 The plan lives in the repository as [ank](https://github.com/haksolot/ank) tasks and

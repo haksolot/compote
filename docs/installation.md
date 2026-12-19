@@ -7,15 +7,15 @@ compote itself, your Apple ID, and the iOS SDK.
 
 | Requirement | Why | Check |
 |---|---|---|
-| Swift 6.4 or later | compiles compote and your apps | `swift --version` |
-| Rust (stable) | compiles `compote-device`, which launches apps and reads crash reports | `cargo --version` |
+| Swift 6.4 or later | compiles your apps (and compote, if you build it from source) | `swift --version` |
+| Rust (stable), only to build from source | compiles `compote-device`, which talks to the device | `cargo --version` |
 | `usbmuxd` | talks to the iPhone over USB | `usbmuxd --version` |
 | An Apple ID | signs your apps (a free account works) | |
 | An iPhone or iPad | runs your apps | |
 | About 10 GB of free disk space | iOS SDK (~7 GB) and build files | `df -h ~` |
 
-Install Swift from <https://swift.org/install/linux> and Rust from <https://rustup.rs>
-(or your distribution's `rust` package). Install `usbmuxd` from your distribution:
+Install Swift from <https://swift.org/install/linux>, and Rust from <https://rustup.rs>
+(or your distribution's `rust` package) if you build compote from source. Install `usbmuxd` from your distribution:
 
 ```bash
 sudo pacman -S usbmuxd          # Arch, Manjaro, Omarchy
@@ -27,6 +27,29 @@ sudo dnf install usbmuxd        # Fedora
 that the device is detected.
 
 ## 2. Install compote
+
+### Prebuilt archive
+
+Each [release](https://github.com/haksolot/compote/releases) has an archive for Linux
+x86_64 and one for aarch64 (arm64), built on Ubuntu 22.04: they run on any distribution
+with glibc 2.35 or later. An archive holds compote, `compote-device`, their resource
+bundles and the libraries they need; Rust is not needed.
+
+```bash
+version=0.1.0
+arch=$(uname -m)    # x86_64 or aarch64
+base=https://github.com/haksolot/compote/releases/download/v$version
+curl -fLO "$base/compote-$version-linux-$arch.tar.gz"
+curl -fLO "$base/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+
+rm -rf ~/.local/lib/compote
+mkdir -p ~/.local/lib/compote ~/.local/bin
+tar -xzf "compote-$version-linux-$arch.tar.gz" -C ~/.local/lib/compote --strip-components=1
+ln -sfn ~/.local/lib/compote/compote ~/.local/bin/compote
+```
+
+### From source
 
 ```bash
 git clone https://github.com/haksolot/compote
@@ -43,9 +66,9 @@ PREFIX=/opt/compote ./scripts/install.sh
 ```
 
 > [!IMPORTANT]
-> The `compote` binary needs the `*.bundle` folders and `compote-device` installed next
-> to it. Don't copy the binary alone; use the script, or copy the whole `lib/compote`
-> folder.
+> The `compote` binary needs what is installed next to it: `compote-device`, the
+> `*.bundle` folders and, for a prebuilt archive, `lib/`. Don't copy the binary alone;
+> move the whole `lib/compote` folder.
 
 Check the installation:
 
