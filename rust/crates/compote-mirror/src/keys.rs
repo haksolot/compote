@@ -48,6 +48,81 @@ pub fn line(key: &Key, text: Option<&str>, mods: ModifiersState) -> Option<Value
     Some(json!({"text": text}))
 }
 
+/// Text can reach the window twice for one key: as the key's text and as an input-method
+/// commit. An input method (fcitx5, IBus) sends typed text only as commits; elsewhere a
+/// commit may repeat what the key already typed. A commit is dropped when it repeats the
+/// text of a key pressed just before.
+#[derive(Debug, Default)]
+pub struct Typed {
+    last_key: Option<(String, std::time::Instant)>,
+}
+
+/// How close a commit must follow a key's text to be taken as the same typing.
+pub const SAME_TYPING: std::time::Duration = std::time::Duration::from_millis(50);
+
+impl Typed {
+    /// A key typed `text` (it was sent).
+    pub fn key(&mut self, text: &str, now: std::time::Instant) {
+        self.last_key = Some((text.to_string(), now));
+    }
+
+    /// The input method committed `text`: the line to send, if any.
+    pub fn commit(&mut self, text: &str, now: std::time::Instant) -> Option<Value> {
+        if let Some((key, at)) = self.last_key.take()
+            && key == text
+            && now < at + SAME_TYPING
+        {
+            return None;
+        }
+        (!text.is_empty()).then(|| serde_json::json!({"text": text}))
+    }
+}
+
+#[cfg(test)]
+mod typed_tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_commit_alone_is_text() {
+        let mut t = Typed::default();
+        assert_eq!(
+            t.commit("bonjour", Instant::now()),
+            Some(json!({"text": "bonjour"}))
+        );
+    }
+
+    #[test]
+    fn a_commit_repeating_the_key_just_typed_is_dropped() {
+        let (mut t, now) = (Typed::default(), Instant::now());
+        t.key("a", now);
+        assert_eq!(t.commit("a", now + Duration::from_millis(5)), None);
+        // Only once.
+        assert_eq!(
+            t.commit("a", now + Duration::from_millis(10)),
+            Some(json!({"text": "a"}))
+        );
+    }
+
+    #[test]
+    fn a_different_or_later_commit_is_text() {
+        let (mut t, now) = (Typed::default(), Instant::now());
+        t.key("a", now);
+        assert_eq!(
+            t.commit("é", now + Duration::from_millis(5)),
+            Some(json!({"text": "é"}))
+        );
+        t.key("b", now);
+        assert_eq!(t.commit("b", now + SAME_TYPING), Some(json!({"text": "b"})));
+    }
+
+    #[test]
+    fn an_empty_commit_is_nothing() {
+        assert_eq!(Typed::default().commit("", Instant::now()), None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

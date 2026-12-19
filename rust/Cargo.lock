@@ -825,6 +825,7 @@ dependencies = [
  "clap",
  "serde_json",
  "softbuffer",
+ "tracing-subscriber",
  "winit",
 ]
 

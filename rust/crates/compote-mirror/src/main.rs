@@ -23,7 +23,7 @@ use clap::Parser;
 use serde_json::json;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
@@ -57,6 +57,9 @@ struct Cli {
     /// The ffmpeg program that decodes the video.
     #[arg(long, default_value = "ffmpeg")]
     ffmpeg: String,
+    /// Print each input line sent to the device on stderr, with the time (to measure latency).
+    #[arg(long)]
+    trace: bool,
 }
 
 enum Wake {
@@ -91,6 +94,13 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    if cli.trace {
+        // winit says why it drops input (a keymap it can't load, for one) only in its log.
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
+            .init();
+    }
     check_ffmpeg(&cli.ffmpeg)?;
     let program = cli
         .compote_device
@@ -108,7 +118,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 program.display()
             )
         })?;
-    let input = Input::new(child.stdin.take().context("no stdin")?);
+    let input = Input::new(child.stdin.take().context("no stdin")?, cli.trace);
     let video = child.stdout.take().context("no stdout")?;
     let stderr = child.stderr.take().context("no stderr")?;
 
@@ -126,6 +136,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
 
     let mut app = App::new(shared, input.clone());
+    app.trace = cli.trace;
     event_loop.run_app(&mut app)?;
 
     input.close();
@@ -280,6 +291,8 @@ struct App {
     resize_at: Option<Instant>,
     notice: Option<(String, Instant)>,
     title: String,
+    trace: bool,
+    typed: keys::Typed,
 }
 
 impl App {
@@ -300,6 +313,8 @@ impl App {
             resize_at: None,
             notice: None,
             title: String::new(),
+            trace: false,
+            typed: keys::Typed::default(),
         }
     }
 
@@ -438,10 +453,20 @@ impl ApplicationHandler<Wake> for App {
             w: size.width,
             h: size.height,
         };
+        // Input methods hand typed text only to windows that accept it.
+        window.set_ime_allowed(true);
         self.window = Some(window);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if self.trace
+            && let WindowEvent::KeyboardInput { .. }
+            | WindowEvent::ModifiersChanged(_)
+            | WindowEvent::Focused(_)
+            | WindowEvent::Ime(_) = &event
+        {
+            eprintln!("trace event {event:?}");
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
@@ -487,6 +512,11 @@ impl ApplicationHandler<Wake> for App {
                     }
                 }
             },
+            // With an input method (fcitx5, IBus), typed text comes only this way.
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                let line = self.typed.commit(&text, Instant::now());
+                self.send(line);
+            }
             WindowEvent::Focused(false) => {
                 let line = self.pointer.cancel();
                 self.send(line)
@@ -513,6 +543,13 @@ impl ApplicationHandler<Wake> for App {
                 ..
             } if event.state == ElementState::Pressed => {
                 let line = keys::line(&event.logical_key, event.text.as_deref(), self.mods);
+                if let Some(text) = line
+                    .as_ref()
+                    .and_then(|l| l.get("text"))
+                    .and_then(|t| t.as_str())
+                {
+                    self.typed.key(text, Instant::now());
+                }
                 // A held key repeats keys and text, never a button.
                 let button = line
                     .as_ref()

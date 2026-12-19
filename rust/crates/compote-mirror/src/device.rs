@@ -61,16 +61,29 @@ pub fn args(target: &Target) -> Vec<String> {
 
 /// mirror-stream's stdin, shared by whoever sends input.
 #[derive(Clone, Default)]
-pub struct Input(Arc<Mutex<Option<std::process::ChildStdin>>>);
+pub struct Input {
+    stdin: Arc<Mutex<Option<std::process::ChildStdin>>>,
+    trace: bool,
+}
 
 impl Input {
-    pub fn new(stdin: std::process::ChildStdin) -> Self {
-        Input(Arc::new(Mutex::new(Some(stdin))))
+    /// With `trace`, each line sent is also printed on stderr with the time it was sent.
+    pub fn new(stdin: std::process::ChildStdin, trace: bool) -> Self {
+        Input {
+            stdin: Arc::new(Mutex::new(Some(stdin))),
+            trace,
+        }
     }
 
     /// Sends one line; a closed stdin (the session ended) is ignored.
     pub fn send(&self, line: &Value) {
-        let mut stdin = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if self.trace {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            eprintln!("trace {:.3} sent {line}", now.as_secs_f64());
+        }
+        let mut stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pipe) = stdin.as_mut()
             && writeln!(pipe, "{line}")
                 .and_then(|()| pipe.flush())
@@ -82,7 +95,7 @@ impl Input {
 
     /// Closes stdin, which ends the session cleanly.
     pub fn close(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }
 
