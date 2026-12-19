@@ -315,6 +315,13 @@ pub fn read_entitlements(path: &Path) -> Result<Option<plist::Dictionary>> {
 }
 
 fn bundle_scope(path: &str) -> Result<SettingsScope> {
+    bundle_scope_with(path, std::path::MAIN_SEPARATOR_STR)
+}
+
+/// apple-codesign names a nested bundle by its path relative to the app as the
+/// OS prints it (`PlugIns\Widget.appex` on Windows) and looks its settings up
+/// under that string, so the scope must use the same separator.
+fn bundle_scope_with(path: &str, separator: &str) -> Result<SettingsScope> {
     if path.is_empty() {
         return Ok(SettingsScope::Main);
     }
@@ -327,7 +334,9 @@ fn bundle_scope(path: &str) -> Result<SettingsScope> {
     if !normalized {
         return Err(Error::BundlePath(path.to_owned()));
     }
-    Ok(SettingsScope::Path(path.to_owned()))
+    Ok(SettingsScope::Path(
+        path.split('/').collect::<Vec<_>>().join(separator),
+    ))
 }
 
 fn set_bundle_identifier(info_plist: &Path, id: &str) -> Result<()> {
@@ -443,6 +452,43 @@ mod tests {
             "PlugIns\\W.appex",
         ] {
             assert!(bundle_scope(bad).is_err(), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn nested_bundle_scope_uses_the_windows_separator() {
+        assert_eq!(
+            bundle_scope_with("PlugIns/Widget.appex", "\\").unwrap(),
+            SettingsScope::Path("PlugIns\\Widget.appex".into())
+        );
+        assert_eq!(
+            bundle_scope_with("Watch/Watch.app/PlugIns/Ext.appex", "\\").unwrap(),
+            SettingsScope::Path("Watch\\Watch.app\\PlugIns\\Ext.appex".into())
+        );
+        assert_eq!(
+            bundle_scope_with("PlugIns/Widget.appex", "/").unwrap(),
+            SettingsScope::Path("PlugIns/Widget.appex".into())
+        );
+    }
+
+    /// The name apple-bundles 0.21 gives a nested bundle, `DirectoryBundle::nested_bundles`:
+    /// its path stripped of the app root, printed by the OS.
+    #[test]
+    fn nested_bundle_scope_matches_the_name_apple_codesign_builds() {
+        let app = tempfile::tempdir().unwrap();
+        for rel in ["PlugIns/Widget.appex", "Watch/Watch.app/PlugIns/Ext.appex"] {
+            let dir = rel.split('/').fold(app.path().to_owned(), |p, c| p.join(c));
+            fs::create_dir_all(&dir).unwrap();
+            let name = dir
+                .strip_prefix(app.path())
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            assert_eq!(
+                bundle_scope(rel).unwrap(),
+                SettingsScope::Path(name),
+                "{rel}"
+            );
         }
     }
 }
