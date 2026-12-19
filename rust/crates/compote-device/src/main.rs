@@ -7,6 +7,7 @@ mod apps;
 mod device_error;
 mod devices;
 mod discovery;
+mod mirror;
 mod store;
 mod watches;
 
@@ -137,6 +138,25 @@ enum Command {
     /// List the Apple Watches paired with the iPhone: name, model, watchOS version and
     /// UDID, one per line, and as a `watches` event.
     Watches,
+    /// Mirror the screen: H.265 (Annex B) on stdout, input as JSON lines on stdin, events
+    /// on stderr (SPEC-2677). Try `compote-device mirror-stream | ffplay -fflags nobuffer
+    /// -flags low_delay -framedrop -probesize 32 -analyzeduration 0 -vf setpts=0 -f hevc -`
+    /// (`setpts=0` keeps ffplay from playing the stream at an assumed 25 fps and lagging).
+    MirrorStream {
+        /// Mirror this Apple Watch through the iPhone instead (not supported yet).
+        #[arg(long)]
+        watch: Option<String>,
+        /// Mount the developer disk image from this folder if needed.
+        #[arg(long)]
+        ddi: Option<PathBuf>,
+        /// The device's hardware-keyboard layout for {"text"} lines: us or fr.
+        /// Defaults to fr for a device in the fr_FR locale, us otherwise.
+        #[arg(long, value_parser = parse_layout)]
+        keyboard_layout: Option<mirror::keyboard::Layout>,
+        /// Send keyboard input even when the device can't be seen unlocking.
+        #[arg(long)]
+        allow_keyboard: bool,
+    },
     /// Copy crash reports from the device.
     PullCrash {
         /// Report names, as listed by `crashes`.
@@ -294,6 +314,27 @@ async fn run(cli: Cli) -> Result<()> {
             let list = read_watches!(CompanionProxy::connect(provider));
             print_watches(&list)?;
         }
+        Command::MirrorStream {
+            watch,
+            ddi,
+            keyboard_layout,
+            allow_keyboard,
+        } => {
+            refuse_watch(watch.as_deref())?;
+            let proxy = CoreDeviceProxy::connect(provider)
+                .await
+                .context("can't open a CoreDevice tunnel (needs iOS 17.4 or later)")?;
+            let rsd_port = proxy.tunnel_info().server_rsd_port;
+            let mut handle = proxy.create_software_tunnel()?.to_async_handle();
+            let rsd = handle.connect_to_service_port(rsd_port).await?;
+            let mut handshake = RsdHandshake::new(rsd).await?;
+            ensure_ddi_rsd(&mut handle, &mut handshake, ddi.as_deref()).await?;
+            let options = mirror::session::Options {
+                layout: keyboard_layout,
+                allow_keyboard,
+            };
+            mirror::session::run(&mut handle, &mut handshake, options).await?;
+        }
         Command::PullCrash { names, out } => {
             let mut client = CrashReportCopyMobileClient::connect(provider).await?;
             pull_reports(&mut client, &names, &out).await?;
@@ -389,10 +430,39 @@ async fn run_wifi(
             let list = read_watches!(CompanionProxy::connect_rsd(&mut handle, &mut handshake));
             print_watches(&list)?;
         }
+        Command::MirrorStream {
+            watch,
+            ddi,
+            keyboard_layout,
+            allow_keyboard,
+        } => {
+            refuse_watch(watch.as_deref())?;
+            ensure_ddi_rsd(&mut handle, &mut handshake, ddi.as_deref()).await?;
+            let options = mirror::session::Options {
+                layout: keyboard_layout,
+                allow_keyboard,
+            };
+            mirror::session::run(&mut handle, &mut handshake, options).await?;
+        }
         Command::WifiEnable => bail!("wifi-enable pairs over USB; run it without --wifi"),
         Command::WifiStatus | Command::WifiDevices { .. } | Command::Devices { .. } => {
             unreachable!()
         }
+    }
+    Ok(())
+}
+
+// MARK: - Mirror
+
+fn parse_layout(value: &str) -> Result<mirror::keyboard::Layout, String> {
+    mirror::keyboard::Layout::from_name(value)
+        .ok_or_else(|| format!("unknown keyboard layout {value:?} (us, fr)"))
+}
+
+/// Watch mirroring goes through the iPhone and isn't written yet (TASK-25ae).
+fn refuse_watch(watch: Option<&str>) -> Result<()> {
+    if let Some(watch) = watch {
+        bail!("mirroring an Apple Watch ({watch}) is not supported yet");
     }
     Ok(())
 }

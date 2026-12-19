@@ -26,7 +26,11 @@ idevice = { version = "0.1.68", default-features = false, features = [
     "installation_proxy",
     "syslog_relay",
     "companion_proxy",
+    "display_stream",
+    "notification_proxy",
+    "springboardservices",
 ] }
+uuid = { version = "1", features = ["v4"] }
 mdns-sd = "0.23.1"
 plist = "1"
 serde = { version = "1.0.230", features = ["derive"] }
