@@ -57,6 +57,8 @@ let package = Package(
         .package(url: "https://github.com/xtool-org/SwiftyMobileDevice", .upToNextMinor(from: "1.7.0")),
         .package(url: "https://github.com/xtool-org/swift-rcodesign", .upToNextMinor(from: "0.2.0")),
         .package(url: "https://github.com/xtool-org/swift-build", branch: "release/6.4.x"),
+        // actool replacement on Linux. Pinned to an exact commit: no release is tagged yet.
+        .package(url: "https://github.com/xtool-org/AssetKit", revision: "9947a90b8e99b6459e85503230408dfbcd7b8d46"),
 
         .package(url: "https://github.com/apple/swift-system", from: "1.4.0"),
         .package(url: "https://github.com/apple/swift-http-types", from: "1.3.1"),
@@ -229,6 +231,7 @@ let package = Package(
         .target(
             name: "XToolSupport",
             dependencies: [
+                .product(name: "AssetKit", package: "AssetKit", condition: .when(platforms: [.linux])),
                 "XPIF",
                 "XcodePIFConversion",
                 "XcodeProjects",
@@ -252,6 +255,11 @@ let package = Package(
             ],
             cSettings: cSettings,
             swiftSettings: swiftSettings,
+            linkerSettings: [
+                // AssetKit (CLZFSE) and swift-anisette (lzfse-swift) each compile the same
+                // upstream lzfse sources, byte for byte: let the linker keep one copy.
+                .unsafeFlags(["-Xlinker", "--allow-multiple-definition"], .when(platforms: [.linux])),
+            ],
         ),
         .target(
             name: "XcodeProjects",
