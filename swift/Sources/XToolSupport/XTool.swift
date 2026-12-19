@@ -80,7 +80,7 @@ extension ParsableCommand where Self: SendableMetatype {
                 d.out.print("Cancelled.", stream: .stderr)
                 self.exit()
             } catch {
-                if ProcessInfo.processInfo.environment["XTL_DEBUG_ERRORS"] != nil {
+                if CompoteEnvironment.value("DEBUG_ERRORS") != nil {
                     d.out.print("ERROR DETAILS:")
                     d.out.print(String(reflecting: error))
                 }

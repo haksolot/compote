@@ -4,7 +4,7 @@ import Foundation
 enum Signposter {
     static let start = Date()
 
-    static let isEnabled = ProcessInfo.processInfo.environment["XTL_SIGNPOST"] == "1"
+    static let isEnabled = CompoteEnvironment.value("SIGNPOST") == "1"
 
     static func setup() {
         _ = start

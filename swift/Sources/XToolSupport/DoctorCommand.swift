@@ -155,8 +155,8 @@ struct DoctorCommand: AsyncParsableCommand {
         } else {
             checks.append(.warn(
                 "Using a remote Anisette server",
-                detail: "XTL_ANISETTE_PROVIDER selects a third-party server, which is often unavailable.",
-                fix: "Unset XTL_ANISETTE_PROVIDER, then run `compote auth`"
+                detail: "COMPOTE_ANISETTE_PROVIDER (or XTL_ANISETTE_PROVIDER) selects a third-party server, which is often unavailable.",
+                fix: "Unset COMPOTE_ANISETTE_PROVIDER and XTL_ANISETTE_PROVIDER, then run `compote auth`"
             ))
         }
 

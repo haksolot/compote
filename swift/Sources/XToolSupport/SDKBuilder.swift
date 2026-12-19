@@ -149,7 +149,7 @@ struct SDKBuilder {
             withIntermediateDirectories: false
         )
 
-        if let envOverride, let path = ProcessInfo.processInfo.environment[envOverride] {
+        if let envOverride, let path = CompoteEnvironment.value(envOverride) {
             let source = URL(fileURLWithPath: path)
             if source.dirExists {
                 d.out.print("[Copying \(displayName)] \(source.path)")
@@ -232,7 +232,7 @@ struct SDKBuilder {
             url: url,
             destination: toolsetDir,
             displayName: "toolset",
-            envOverride: "XTL_TOOLSET_TARBALL",
+            envOverride: "TOOLSET_TARBALL",
         )
 
         // swift-build assumes we have an Apple-flavored librarian for Apple platforms
@@ -275,7 +275,7 @@ struct SDKBuilder {
             url: url,
             destination: tmpMacrosDir,
             displayName: "OpenAppleMacros",
-            envOverride: "XTL_OAM_TARBALL",
+            envOverride: "OAM_TARBALL",
         )
 
         struct MacrosInfo: Decodable {

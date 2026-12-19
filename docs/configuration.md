@@ -134,8 +134,16 @@ the file is created. Set `skipLSP: true` to opt out.
 
 | Variable | Effect |
 |---|---|
-| `XTL_ANISETTE_PROVIDER` | `local` (default) generates Anisette on your machine. `omnisette` uses a remote Anisette server instead; this requires logging in again. |
-| `XTL_DEBUG_ERRORS` | Set to `1` to print detailed errors. |
-| `XTL_HTTP_PROXY` | HTTP proxy for compote's requests. |
+| `COMPOTE_ANISETTE_PROVIDER` | `local` (default) generates Anisette on your machine. `omnisette` uses a remote Anisette server instead; this requires logging in again. |
+| `COMPOTE_DEBUG_ERRORS` | Set to `1` to print detailed errors. |
+| `COMPOTE_HTTP_PROXY` | HTTP proxy for compote's requests, as `<host>:<port>` (Linux only; macOS uses the system proxy). |
+| `COMPOTE_TMPDIR` | Keeps compote's cache in `$COMPOTE_TMPDIR/sh.compote` instead of `~/.cache/compote`. |
+| `COMPOTE_DEVICE_HELPER` | Path to the `compote-device` helper, if it isn't next to `compote` or in `PATH`. |
 
-These variables keep their `XTL_` prefix for now; `COMPOTE_` aliases are planned.
+For debugging compote itself: `COMPOTE_DEBUG_TMP`, `COMPOTE_DEV_LOG`,
+`COMPOTE_DISABLE_TLS_VALIDATION`, `COMPOTE_SIGNPOST`, `COMPOTE_TOOLSET_TARBALL` and
+`COMPOTE_OAM_TARBALL`.
+
+The old `XTL_` names from xtool (`XTL_ANISETTE_PROVIDER`, `XTL_DEBUG_ERRORS`,
+`XTL_HTTP_PROXY`, `XTL_TMPDIR`, …) are still read. When both are set, the
+`COMPOTE_` name wins.
