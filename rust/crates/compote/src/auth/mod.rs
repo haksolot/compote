@@ -101,7 +101,28 @@ struct LocalAnisette {
 
 impl LocalAnisette {
     fn start() -> Result<Self> {
-        let anisette = Anisette::load().context("Could not load local Anisette")?;
+        let anisette = match Anisette::load() {
+            Ok(anisette) => anisette,
+            Err(_) => {
+                // First use: fetch the Apple assets, about 215 MB read from Apple's restore
+                // image, each checked against its pinned SHA-256 before it is written.
+                let directory = compote_anisette::default_anisette_directory()
+                    .context("Cannot locate compote's cache directory")?;
+                let directory = Anisette::assets_directory(&directory);
+                eprintln!(
+                    "Downloading the Apple files local Anisette runs (about 215 MB, once) into {}...",
+                    directory.display()
+                );
+                let report = compote_anisette::install_assets(&directory)
+                    .context("Could not download the Apple files local Anisette needs")?;
+                eprintln!(
+                    "Installed {} files ({:.0} MB downloaded).",
+                    report.installed.len(),
+                    report.downloaded as f64 / 1e6
+                );
+                Anisette::load().context("Could not load local Anisette")?
+            }
+        };
         let system = anisette.system();
         let client_info = AnisetteClientInfo {
             client_info: system.client_info(),
