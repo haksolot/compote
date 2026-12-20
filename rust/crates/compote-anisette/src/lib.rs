@@ -24,6 +24,7 @@ mod bytes;
 mod engine;
 mod error;
 mod headers;
+mod install;
 mod machine;
 mod macho;
 mod profile;
@@ -40,6 +41,7 @@ pub use assets::{
 };
 pub use error::{Error, Result};
 pub use headers::{Headers, device_headers, format_uuid};
+pub use install::{InstallReport, install_assets};
 pub use profile::{PinnedAsset, SystemInfo};
 
 use profile::Profile;
@@ -67,7 +69,9 @@ impl Anisette {
         let assets = read_assets(&directory).map_err(|error| {
             Error::new(format!(
                 "{error}. Local Anisette needs the Apple assets of build {} in {}; \
-                 the Swift compote downloads them on its first login (`compote auth`)",
+                 `compote_anisette::install_assets` downloads them from Apple's restore image \
+                 (`cargo run -p compote-anisette --example install_assets`), as the Swift \
+                 compote does on its first login",
                 cache_name(),
                 directory.display()
             ))

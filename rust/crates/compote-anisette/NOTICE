@@ -7,3 +7,9 @@ b352566155a667d8aaeabaa7ecec4966080f92ab (MIT, see LICENSE.ipatool).
 
 Unicorn (GPL-2.0) is linked through the unicorn-engine crate. A binary that links
 this crate is therefore distributed under the GPL-2.0.
+
+The restore-image reader in src/install/ follows swift-anisette's Assets sources.
+Its APFS reader (src/install/apfs.rs) is adapted, through swift-anisette, from go-apfs
+v1.0.29 (Copyright 2020-2026 blacktop, Apache-2.0, see LICENSE.go-apfs). Its LZBITMAP
+decoder (src/install/lzbitmap.rs) is translated from libzbitmap (Copyright (c) 2022
+Corellium LLC, MIT, see LICENSE.lzbitmap).

@@ -5,7 +5,7 @@ slug: rust-compote-anisette-downloads-the-apple-assets
 title: Rust compote-anisette downloads the Apple assets from the restore image
 created: 2026-12-20T18:11:31Z
 author: seanl@sean-laptop
-status: open
+status: in_progress
 scope:
   - rust/crates/compote-anisette/**
   - rust/Cargo.lock
@@ -15,7 +15,7 @@ done_criteria: |
 criteria_by: creator
 verify: [rust-test]
 schema: 4
-version: 1
+version: 2
 ---
 
 Discovered while porting the Apple login to Rust (TASK-85fc) on Windows: Anisette::load() needs the assets, and only the Swift compote downloads them today, which does not run on Windows. Port of swift/Vendor/swift-anisette/Sources/Anisette/Assets (about 2300 lines). Nothing is downloaded whole: the restore image is 25 GB, only the needed blocks are read.
