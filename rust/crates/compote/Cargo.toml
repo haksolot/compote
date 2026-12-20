@@ -16,6 +16,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 base64 = "0.22"
+# Reading Xcode.xip: the xar table of contents is zlib, its chunks xz.
+flate2 = "1"
+xz2 = "0.1.7"
 compote-anisette = { path = "../compote-anisette" }
 compote-sign = { path = "../compote-sign" }
 # GrandSlam login and the Xcode developer API. No keyring: compote keeps its files itself.

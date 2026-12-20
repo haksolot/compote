@@ -5,7 +5,7 @@ slug: rust-compote-sdk-install-extracts-xcode-xip-nati
 title: Rust compote sdk install extracts Xcode.xip natively on Linux, Windows and macOS
 created: 2026-12-20T19:12:52Z
 author: seanl@sean-laptop
-status: open
+status: in_progress
 scope:
   - rust/crates/compote/**
   - rust/Cargo.lock
@@ -15,7 +15,7 @@ done_criteria: |
 criteria_by: creator
 verify: [rust-test]
 schema: 4
-version: 1
+version: 2
 ---
 
 Needed to build iOS apps natively on Windows (TASK-805b route). Swift's SDKBuilder extracts the whole xip with unxip then filters; that needs the whole Xcode on disk. The Rust one filters while streaming. Xcode_27.3.xip (2 GB) is xar v1, Content = pbzx with 16 MiB chunks of xz.

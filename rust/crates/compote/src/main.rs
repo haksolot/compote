@@ -7,6 +7,7 @@ mod auth;
 mod build;
 mod devsign;
 mod paths;
+mod sdk;
 
 use std::process::ExitCode;
 
@@ -27,11 +28,43 @@ enum Command {
         #[command(subcommand)]
         command: DevCommand,
     },
+    /// Manage the Darwin SDK built from Xcode.xip
+    Sdk {
+        #[command(subcommand)]
+        command: SdkCommand,
+    },
     /// Log in with your Apple ID, show the login, or log out
     Auth {
         #[command(subcommand)]
         command: Option<AuthCommand>,
     },
+}
+
+#[derive(Subcommand)]
+enum SdkCommand {
+    /// Install the Darwin SDK from Xcode.xip
+    ///
+    /// Extracts the iOS, iOS Simulator and macOS SDKs and the Swift libraries of Xcode.xip
+    /// (download it from https://developer.apple.com/download/all/?q=Xcode) into compote's
+    /// config directory, without extracting the rest of Xcode.
+    Install {
+        /// Path to Xcode.xip
+        path: std::path::PathBuf,
+        /// Read the xip and report what would be installed, writing nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// Directory with bin/ld64.lld (and optionally OpenAppleMacrosServer and plugins/)
+        /// to use instead of the installed Swift toolchain's linker
+        #[arg(long)]
+        toolset: Option<std::path::PathBuf>,
+        /// List every path left out
+        #[arg(short, long)]
+        verbose: bool,
+    },
+    /// Show the installed Darwin SDK
+    Status,
+    /// Remove the installed Darwin SDK
+    Remove,
 }
 
 #[derive(Subcommand)]
@@ -118,6 +151,21 @@ fn main() -> ExitCode {
             command: DevCommand::Sign(args),
         } => devsign::sign(&args.app, &args.udid, &args.device_name)
             .map(|()| println!("Signed {}", args.app.display())),
+        Command::Sdk { command } => match command {
+            SdkCommand::Install {
+                path,
+                dry_run,
+                toolset,
+                verbose,
+            } => sdk::install(&sdk::InstallOptions {
+                xip: path,
+                dry_run,
+                toolset,
+                verbose,
+            }),
+            SdkCommand::Status => sdk::status(),
+            SdkCommand::Remove => sdk::remove(),
+        },
         Command::Auth { command } => auth_command(command.unwrap_or(AuthCommand::Login {
             apple_id: None,
             force: false,
