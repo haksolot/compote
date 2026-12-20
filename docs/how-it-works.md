@@ -28,6 +28,12 @@ once it has both, and keeps them in the cache for later installs.
 |---|---|---|
 | `ld64.lld.exe`, `llvm-lib.exe` (LLVM 23.1.7) | `github.com/llvm/llvm-project` releases | ~97 MB, read from a 275 MB archive |
 
+`scripts/build-lld.sh` builds the same linker from LLVM's source release, pinned by version
+and SHA-256 in the script, with only the AArch64 backend and a static C runtime, and the
+`Linker` workflow (`.github/workflows/lld.yml`, run by hand) builds it for Windows and
+Linux and can publish it as a GitHub release. `compote sdk install` does not use that build
+yet: it still downloads the official release above.
+
 ## Local Anisette
 
 Apple's login servers expect every request to carry "Anisette" headers, which prove that
