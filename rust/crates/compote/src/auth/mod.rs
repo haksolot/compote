@@ -1,0 +1,425 @@
+//! Apple ID login and the developer services a development build needs: register the
+//! device, get a development certificate, register App IDs and download their profiles.
+//!
+//! GrandSlam and the Xcode developer API (QH65B2) come from isideload; the Anisette headers
+//! from compote-anisette, on this machine (see [`anisette_server`]).
+
+pub mod anisette_server;
+pub mod token;
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Context, Result, anyhow, bail};
+use compote_anisette::Anisette;
+use isideload::anisette::remote_v3::RemoteV3AnisetteProvider;
+use isideload::anisette::{AnisetteClientInfo, AnisetteDataGenerator};
+use isideload::auth::apple_account::{
+    AppToken, AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse,
+};
+use isideload::auth::grandslam::GrandSlam;
+use isideload::dev::developer_session::{
+    AppId, AppIdsApi, DeveloperDeviceType, DeveloperSession, DeveloperTeam, DevelopmentCertificate,
+    DevicesApi, TeamsApi,
+};
+use isideload::sideload::builder::MaxCertsBehavior;
+use isideload::sideload::cert_identity::CertificateIdentity;
+use isideload::util::storage::SideloadingStorage;
+use rootcause::Report;
+
+pub use token::XcodeToken;
+
+/// The machine name development certificates are created under, and found again by.
+pub const MACHINE_NAME: &str = "compote";
+
+/// Turns an isideload report into an anyhow error, keeping its whole chain.
+fn report(error: Report) -> anyhow::Error {
+    anyhow!("{error}")
+}
+
+/// isideload's storage, as files under `<config>/isideload`: the Anisette provisioning
+/// state and the development certificate's private key (one per Apple ID).
+pub struct FileStorage {
+    root: PathBuf,
+}
+
+impl FileStorage {
+    pub fn new(config: &Path) -> Self {
+        Self {
+            root: config.join("isideload"),
+        }
+    }
+
+    fn path(&self, key: &str) -> PathBuf {
+        key.split('/')
+            .filter(|part| !part.is_empty() && *part != "." && *part != "..")
+            .fold(self.root.clone(), |path, part| path.join(part))
+    }
+}
+
+impl SideloadingStorage for FileStorage {
+    fn store(&self, key: &str, value: &str) -> Result<(), Report> {
+        self.store_data(key, value.as_bytes())
+    }
+
+    fn retrieve(&self, key: &str) -> Result<Option<String>, Report> {
+        Ok(self
+            .retrieve_data(key)?
+            .map(|data| String::from_utf8_lossy(&data).into_owned()))
+    }
+
+    fn delete(&self, key: &str) -> Result<bool, Report> {
+        match std::fs::remove_file(self.path(key)) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(Report::new_sendsync(e).into_dynamic()),
+        }
+    }
+
+    fn store_data(&self, key: &str, value: &[u8]) -> Result<(), Report> {
+        crate::paths::write_private(&self.path(key), value).map_err(|e| {
+            Report::new_sendsync(std::io::Error::other(format!("{e:#}"))).into_dynamic()
+        })
+    }
+
+    fn retrieve_data(&self, key: &str) -> Result<Option<Vec<u8>>, Report> {
+        match std::fs::read(self.path(key)) {
+            Ok(data) => Ok(Some(data)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Report::new_sendsync(e).into_dynamic()),
+        }
+    }
+}
+
+/// Local Anisette, served to isideload, with its provisioning state kept in `config`.
+struct LocalAnisette {
+    client_info: AnisetteClientInfo,
+    url: String,
+}
+
+impl LocalAnisette {
+    fn start() -> Result<Self> {
+        let anisette = match Anisette::load() {
+            Ok(anisette) => anisette,
+            Err(_) => {
+                // First use: fetch the Apple assets, about 215 MB read from Apple's restore
+                // image, each checked against its pinned SHA-256 before it is written.
+                let directory = compote_anisette::default_anisette_directory()
+                    .context("Cannot locate compote's cache directory")?;
+                let directory = Anisette::assets_directory(&directory);
+                eprintln!(
+                    "Downloading the Apple files local Anisette runs (about 215 MB, once) into {}...",
+                    directory.display()
+                );
+                let report = compote_anisette::install_assets(&directory)
+                    .context("Could not download the Apple files local Anisette needs")?;
+                eprintln!(
+                    "Installed {} files ({:.0} MB downloaded).",
+                    report.installed.len(),
+                    report.downloaded as f64 / 1e6
+                );
+                Anisette::load().context("Could not load local Anisette")?
+            }
+        };
+        let system = anisette.system();
+        let client_info = AnisetteClientInfo {
+            client_info: system.client_info(),
+            user_agent: system.akd_user_agent(),
+        };
+        let url = anisette_server::start(anisette)?;
+        Ok(Self { client_info, url })
+    }
+
+    fn provider(&self, config: &Path) -> Result<RemoteV3AnisetteProvider> {
+        Ok(RemoteV3AnisetteProvider::new(
+            &self.url,
+            Box::new(FileStorage::new(config)),
+            "0".to_string(),
+        )
+        .map_err(report)?
+        .set_client_info_override(Some(self.client_info.clone())))
+    }
+}
+
+pub fn runtime() -> Result<tokio::runtime::Runtime> {
+    // isideload's reqwest is built without a rustls provider of its own.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    Ok(tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?)
+}
+
+/// Whether a failed login is worth retrying: Apple's login service intermittently answers
+/// 502, 503 or 504, as the Swift implementation's retry handles.
+fn is_transient(error: &str) -> bool {
+    [
+        "502 Bad Gateway",
+        "503 Service Unavailable",
+        "504 Gateway Timeout",
+    ]
+    .iter()
+    .any(|status| error.contains(status))
+}
+
+/// Logs in with a password and, when asked, a two-factor code; returns the token to save.
+///
+/// `two_factor` answers Apple's two-factor challenge. A transient server error before the
+/// challenge is retried, up to 5 attempts; after it, retrying would send a new code, so it
+/// is reported instead.
+pub async fn login<F, Fut>(
+    config: &Path,
+    apple_id: &str,
+    password: &str,
+    two_factor: F,
+    choose_team: impl Fn(&[DeveloperTeam]) -> Result<usize>,
+) -> Result<(XcodeToken, DeveloperTeam)>
+where
+    F: Fn(TwoFactorCallbackParams) -> Fut + Send + Sync + Clone + 'static,
+    Fut: Future<Output = Result<TwoFactorCallbackResponse, Report>> + Send + 'static,
+{
+    let anisette = LocalAnisette::start()?;
+    let mut attempt = 0;
+    let mut account = loop {
+        attempt += 1;
+        let challenged = Arc::new(AtomicBool::new(false));
+        let callback = {
+            let challenged = challenged.clone();
+            let two_factor = two_factor.clone();
+            move |params| {
+                challenged.store(true, Ordering::SeqCst);
+                two_factor(params)
+            }
+        };
+        let mut account = AppleAccount::builder(apple_id)
+            .anisette_provider(anisette.provider(config)?)
+            .build()
+            .await
+            .map_err(report)?;
+        match account.login(password, callback).await {
+            Ok(()) => break account,
+            Err(error) => {
+                let text = format!("{error}");
+                if attempt < 5 && !challenged.load(Ordering::SeqCst) && is_transient(&text) {
+                    eprintln!("Apple's login service is unavailable, retrying ({attempt}/5)...");
+                    tokio::time::sleep(std::time::Duration::from_secs(attempt * 2)).await;
+                    continue;
+                }
+                return Err(anyhow!("{text}"));
+            }
+        }
+    };
+    let app_token: AppToken = account.get_app_token("xcode.auth").await.map_err(report)?;
+    let adsid = account
+        .spd
+        .as_ref()
+        .and_then(|spd| spd.get("adsid"))
+        .and_then(|v| v.as_string())
+        .context("Apple's login response has no adsid")?
+        .to_owned();
+    let mut session = DeveloperSession::from_account(&mut account)
+        .await
+        .map_err(report)?;
+    let teams = session.list_teams().await.map_err(report)?;
+    if teams.is_empty() {
+        bail!(
+            "This Apple ID has no developer team. Sign in once at https://developer.apple.com to accept the agreement."
+        );
+    }
+    let team = teams[choose_team(&teams)?].clone();
+    let token = XcodeToken::new(
+        apple_id,
+        &adsid,
+        &app_token.token,
+        app_token.expiry,
+        &team.team_id,
+    );
+    Ok((token, team))
+}
+
+/// A developer session restored from a saved token, without the password.
+pub struct Developer {
+    pub session: DeveloperSession,
+    pub team: DeveloperTeam,
+    pub apple_id: String,
+    config: PathBuf,
+}
+
+impl Developer {
+    pub async fn restore(config: &Path, token: &XcodeToken) -> Result<Self> {
+        if token.is_expired() {
+            bail!("Your login has expired. Log in again with `compote auth login`.");
+        }
+        let anisette = LocalAnisette::start()?;
+        let grandslam = Arc::new(
+            GrandSlam::new(anisette.client_info.clone(), false, None)
+                .await
+                .map_err(report)?,
+        );
+        let generator = AnisetteDataGenerator::new(Arc::new(tokio::sync::RwLock::new(
+            anisette.provider(config)?,
+        )));
+        let app_token = AppToken {
+            token: token.token.clone(),
+            duration: 0,
+            expiry: (token.expiry_unix() * 1000.0) as u64,
+        };
+        let mut session =
+            DeveloperSession::new(app_token, token.adsid.clone(), grandslam, generator);
+        let teams = session.list_teams().await.map_err(report)?;
+        let team = teams
+            .into_iter()
+            .find(|t| t.team_id == token.team_id)
+            .with_context(|| {
+                format!(
+                    "The team {} saved with your login is no longer available. Log in again with `compote auth login`.",
+                    token.team_id
+                )
+            })?;
+        Ok(Self {
+            session,
+            team,
+            apple_id: token.apple_id.clone(),
+            config: config.to_owned(),
+        })
+    }
+
+    /// Registers the device for development, if it is not already.
+    pub async fn register_device(&mut self, udid: &str, name: &str) -> Result<()> {
+        self.session
+            .ensure_device_registered(&self.team, name, udid, DeveloperDeviceType::Ios)
+            .await
+            .map_err(report)
+    }
+
+    /// The development certificate and its key: the one this machine made before if Apple
+    /// still has it, else a new one. At the team's certificate limit, `revoke` picks which
+    /// certificates to revoke (their serial numbers), or `None` to stop.
+    pub async fn certificate<R, Fut>(&mut self, revoke: R) -> Result<SigningIdentity>
+    where
+        R: Fn(Vec<DevelopmentCertificate>) -> Fut + Send + Sync,
+        Fut: Future<Output = Result<Option<Vec<String>>, Report>> + Send,
+    {
+        let storage = FileStorage::new(&self.config);
+        let identity = CertificateIdentity::retrieve(
+            MACHINE_NAME,
+            &self.apple_id,
+            &mut self.session,
+            &self.team,
+            &storage,
+            &MaxCertsBehavior::Prompt(revoke),
+        )
+        .await
+        .map_err(report)?;
+        SigningIdentity::from_isideload(&identity)
+    }
+
+    /// Registers the App ID `identifier` if needed and downloads its development profile.
+    pub async fn profile(&mut self, identifier: &str, name: &str) -> Result<Vec<u8>> {
+        let existing = self
+            .session
+            .list_app_ids(&self.team, DeveloperDeviceType::Ios)
+            .await
+            .map_err(report)?
+            .app_ids
+            .into_iter()
+            .find(|id| id.identifier == identifier);
+        let app_id: AppId = match existing {
+            Some(id) => id,
+            None => self
+                .session
+                .add_app_id(&self.team, name, identifier, DeveloperDeviceType::Ios)
+                .await
+                .map_err(|e| {
+                    anyhow!(
+                        "Could not register the App ID {identifier}: {e}\n\
+                         Free Apple IDs may register at most 10 App IDs a week."
+                    )
+                })?,
+        };
+        let profile = self
+            .session
+            .download_team_provisioning_profile(&self.team, &app_id, DeveloperDeviceType::Ios)
+            .await
+            .map_err(report)?;
+        Ok(profile.encoded_profile.as_ref().to_vec())
+    }
+}
+
+/// A development certificate and its private key, as compote-sign takes them.
+pub struct SigningIdentity {
+    pub certificate_der: Vec<u8>,
+    pub private_key_pem: Vec<u8>,
+}
+
+impl SigningIdentity {
+    fn from_isideload(identity: &CertificateIdentity) -> Result<Self> {
+        use rsa::pkcs8::EncodePrivateKey;
+        use x509_cert::der::Encode;
+        Ok(Self {
+            certificate_der: identity.certificate.to_der()?,
+            private_key_pem: identity
+                .private_key
+                .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)?
+                .as_bytes()
+                .to_vec(),
+        })
+    }
+}
+
+/// The App ID compote registers for `bundle_id`, as the Swift implementation's
+/// `ProvisioningIdentifiers.registeredIdentifier`: `XTL-<team>.<bundle>`, an existing
+/// `XTL-` prefix replaced rather than stacked.
+pub fn registered_identifier(bundle_id: &str, team_id: &str) -> String {
+    let sanitized = match bundle_id.strip_prefix("XTL-") {
+        Some(rest) => rest.split_once('.').map_or("", |(_, b)| b),
+        None => bundle_id,
+    };
+    let prefix = team_id.split('-').next().unwrap_or(team_id).to_uppercase();
+    format!("XTL-{prefix}.{sanitized}")
+}
+
+/// The App ID's display name, as Swift names it: `XTool <bundle with spaces>`.
+pub fn app_id_name(bundle_id: &str) -> String {
+    format!("XTool {}", bundle_id.replace('.', " "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registered_identifier_matches_swift() {
+        assert_eq!(
+            registered_identifier("dev.haksolot.Hello", "3F3S2CJARV"),
+            "XTL-3F3S2CJARV.dev.haksolot.Hello"
+        );
+        assert_eq!(
+            registered_identifier("XTL-3F3S2CJARV.dev.haksolot.Hello", "3F3S2CJARV"),
+            "XTL-3F3S2CJARV.dev.haksolot.Hello"
+        );
+    }
+
+    #[test]
+    fn transient_errors() {
+        assert!(is_transient(
+            "HTTP status server error (503 Service Unavailable) for url"
+        ));
+        assert!(!is_transient("-20101 Incorrect password"));
+    }
+
+    #[test]
+    fn file_storage_keeps_keys_inside_its_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = FileStorage::new(dir.path());
+        storage.store_data("abc/key", b"secret").unwrap();
+        assert_eq!(
+            storage.retrieve_data("abc/key").unwrap().unwrap(),
+            b"secret"
+        );
+        assert!(storage.path("../../x").starts_with(dir.path()));
+        assert!(storage.delete("abc/key").unwrap());
+        assert!(storage.retrieve_data("abc/key").unwrap().is_none());
+    }
+}
