@@ -4,6 +4,7 @@
 //! stderr; lines starting with `@compote ` on stderr are JSON events for the caller.
 
 mod apps;
+mod ddi;
 mod device_error;
 mod devices;
 mod discovery;
@@ -110,14 +111,16 @@ enum Command {
     DdiStatus,
     /// Mount the personalized developer disk image if it isn't mounted.
     DdiMount {
-        /// Folder with BuildManifest.plist, Image.dmg and Image.dmg.trustcache.
+        /// Folder with BuildManifest.plist, Image.dmg and Image.dmg.trustcache. Defaults to
+        /// the pinned image in compote's cache, downloaded and checked first if needed.
         #[arg(long)]
-        ddi: PathBuf,
+        ddi: Option<PathBuf>,
     },
     /// Launch an installed app and stream its standard output and error.
     Launch {
         bundle_id: String,
-        /// Mount the developer disk image from this folder if needed.
+        /// Mount the developer disk image from this folder if needed. Defaults to the pinned
+        /// image in compote's cache, downloaded and checked first if needed.
         #[arg(long)]
         ddi: Option<PathBuf>,
         /// Return once the app has started instead of streaming its output.
@@ -308,7 +311,7 @@ async fn run(cli: Cli) -> Result<()> {
             let mounted = ddi_mounted(provider).await?;
             println!("{}", if mounted { "mounted" } else { "not mounted" });
         }
-        Command::DdiMount { ddi } => ensure_ddi(provider, Some(&ddi)).await?,
+        Command::DdiMount { ddi } => ensure_ddi(provider, ddi.as_deref()).await?,
         Command::Launch {
             bundle_id,
             ddi,
@@ -412,7 +415,7 @@ async fn run_wifi(
             println!("{}", if mounted { "mounted" } else { "not mounted" });
         }
         Command::DdiMount { ddi } => {
-            ensure_ddi_rsd(&mut handle, &mut handshake, Some(&ddi)).await?
+            ensure_ddi_rsd(&mut handle, &mut handshake, ddi.as_deref()).await?
         }
         Command::Launch {
             bundle_id,
@@ -634,10 +637,7 @@ async fn ensure_ddi(provider: &dyn IdeviceProvider, ddi: Option<&Path>) -> Resul
     if ddi_mounted(provider).await? {
         return Ok(());
     }
-    let Some(ddi) = ddi else {
-        bail!("the developer disk image is not mounted on the device");
-    };
-    let (manifest, image, trust_cache) = read_ddi(ddi)?;
+    let (manifest, image, trust_cache) = read_ddi(ddi).await?;
     let chip_id = unique_chip_id(provider).await?;
 
     eprintln!("Mounting the developer disk image (Apple personalizes it for this device)...");
@@ -674,10 +674,7 @@ async fn ensure_ddi_rsd(
     if ddi_mounted_rsd(handle, handshake).await? {
         return Ok(());
     }
-    let Some(ddi) = ddi else {
-        bail!("the developer disk image is not mounted on the device");
-    };
-    let (manifest, image, trust_cache) = read_ddi(ddi)?;
+    let (manifest, image, trust_cache) = read_ddi(ddi).await?;
     let mut lockdown = LockdownClient::connect_rsd(handle, handshake).await?;
     let value = lockdown.get_value(Some("UniqueChipID"), None).await?;
     let chip_id = value
@@ -702,8 +699,13 @@ async fn ensure_ddi_rsd(
     Ok(())
 }
 
-/// The build manifest, image and trust cache of the developer disk image in `ddi`.
-fn read_ddi(ddi: &Path) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+/// The build manifest, image and trust cache of the developer disk image in `ddi`, or of the
+/// pinned one in compote's cache, downloaded first if needed.
+async fn read_ddi(ddi: Option<&Path>) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    let ddi = match ddi {
+        Some(ddi) => ddi.to_owned(),
+        None => tokio::task::spawn_blocking(ddi::ensure).await??,
+    };
     let read = |name: &str| {
         let path = ddi.join(name);
         std::fs::read(&path).with_context(|| format!("reading {}", path.display()))
