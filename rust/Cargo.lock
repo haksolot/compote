@@ -1024,6 +1024,7 @@ dependencies = [
  "clap",
  "compote-anisette",
  "compote-sign",
+ "flate2",
  "isideload",
  "plist",
  "rootcause",
@@ -1037,6 +1038,7 @@ dependencies = [
  "tokio",
  "tungstenite 0.30.0",
  "x509-cert 0.2.5",
+ "xz2",
 ]
 
 [[package]]

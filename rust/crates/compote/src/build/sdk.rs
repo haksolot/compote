@@ -175,24 +175,39 @@ impl DarwinSdk {
                 }
             }
         });
+        let exe = std::env::consts::EXE_SUFFIX;
+        let mut options: Vec<String> = vec![
+            // Cross-import overlays are on by default in Apple Swift, off in OSS Swift.
+            "-Xfrontend".into(),
+            "-enable-cross-import-overlays".into(),
+        ];
+        // OpenAppleMacrosServer reimplements Apple's proprietary macros. There is no build of
+        // it for Windows: without it, #Preview and the other Apple macros do not expand.
+        let macros = bin.join(format!("OpenAppleMacrosServer{exe}"));
+        if macros.is_file() {
+            options.push("-external-plugin-path".into());
+            options.push(format!(
+                "{}#{}",
+                path(&self.bundle.join("toolset/plugins")),
+                path(&macros)
+            ));
+        }
+        options.extend([
+            // Link with the SDK's ld64.lld, as Swift Build's ALTERNATE_LINKER_PATH does.
+            "-use-ld=lld".into(),
+            "-Xclang-linker".into(),
+            format!("--ld-path={}", path(&bin.join(format!("ld64.lld{exe}")))),
+            // With swiftc as the linker driver, clang only reads the SDK version
+            // (LC_BUILD_VERSION.sdk) from -isysroot, not --sysroot.
+            "-Xclang-linker".into(),
+            "-isysroot".into(),
+            "-Xclang-linker".into(),
+            path(&self.sdk_dir),
+        ]);
         let toolset = json!({
             "schemaVersion": "1.0",
             "rootPath": path(&bin),
-            "swiftCompiler": {
-                "extraCLIOptions": [
-                    // Cross-import overlays are on by default in Apple Swift, off in OSS Swift.
-                    "-Xfrontend", "-enable-cross-import-overlays",
-                    // OpenAppleMacrosServer reimplements Apple's proprietary macros.
-                    "-external-plugin-path",
-                    format!("{}#{}", path(&self.bundle.join("toolset/plugins")), path(&bin.join("OpenAppleMacrosServer"))),
-                    // Link with the SDK's ld64.lld, as Swift Build's ALTERNATE_LINKER_PATH does.
-                    "-use-ld=lld",
-                    "-Xclang-linker", format!("--ld-path={}", path(&bin.join("ld64.lld"))),
-                    // With swiftc as the linker driver, clang only reads the SDK version
-                    // (LC_BUILD_VERSION.sdk) from -isysroot, not --sysroot.
-                    "-Xclang-linker", "-isysroot", "-Xclang-linker", path(&self.sdk_dir),
-                ]
-            },
+            "swiftCompiler": { "extraCLIOptions": options },
             "librarian": { "path": "llvm-lib" }
         });
         for (name, value) in [
@@ -302,7 +317,19 @@ pub(crate) mod tests {
                 .ends_with("iPhoneOS.sdk")
         );
         let toolset = std::fs::read_to_string(bundle.join("toolset.json")).unwrap();
-        assert!(toolset.contains("ld64.lld"));
+        assert!(toolset.contains(&format!("ld64.lld{}", std::env::consts::EXE_SUFFIX)));
         assert!(toolset.contains("-isysroot"));
+        // No OpenAppleMacrosServer in the toolset: no plugin path.
+        assert!(!toolset.contains("-external-plugin-path"));
+
+        let bin = sdk.toolset_bin();
+        std::fs::create_dir_all(&bin).unwrap();
+        let server = format!("OpenAppleMacrosServer{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(bin.join(&server), b"").unwrap();
+        sdk.write_swift_sdk(&dir.path().join("sdks"), "arm64-apple-ios")
+            .unwrap();
+        let toolset = std::fs::read_to_string(bundle.join("toolset.json")).unwrap();
+        assert!(toolset.contains("-external-plugin-path"));
+        assert!(toolset.contains(&server));
     }
 }
