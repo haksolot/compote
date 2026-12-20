@@ -168,11 +168,25 @@ enum Command {
     },
 }
 
+/// The stack of the thread `async_main` runs on. Its futures (launch, mirror) are large:
+/// they overflowed the 1 MiB main-thread stack Windows gives, where Linux gives 8 MiB.
+const MAIN_STACK_SIZE: usize = 16 << 20;
+
 fn main() {
     unblock_signals();
-    tokio::runtime::Runtime::new()
-        .expect("can't start the async runtime")
-        .block_on(async_main());
+    // Spawned after unblock_signals, so it inherits the unblocked mask.
+    let main = std::thread::Builder::new()
+        .name("main".into())
+        .stack_size(MAIN_STACK_SIZE)
+        .spawn(|| {
+            tokio::runtime::Runtime::new()
+                .expect("can't start the async runtime")
+                .block_on(async_main());
+        })
+        .expect("can't start the main thread");
+    if let Err(panic) = main.join() {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 /// compote (Swift) starts this helper with SIGINT and SIGTERM blocked, inherited from its
