@@ -4,6 +4,7 @@
 pub mod cpio;
 pub mod extract;
 pub mod filter;
+pub mod llvm;
 pub mod pbzx;
 pub mod toolset;
 pub mod xar;

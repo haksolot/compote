@@ -1,9 +1,10 @@
 //! The SDK's `toolset/`: the `ld64.lld` the build links with, and the tools next to it.
 //!
-//! The Swift implementation downloads xtool's darwin-tools-linux-llvm and OpenAppleMacros.
-//! Neither is built for Windows, and their releases have no checksum compote could pin
-//! (ADR-3c99), so here the toolset comes from the installed Swift toolchain, which ships
-//! `ld64.lld` and `llvm-lib`, or from a directory given with `--toolset`.
+//! The Swift implementation downloads xtool's darwin-tools-linux-llvm and OpenAppleMacros,
+//! neither built for Windows. Here the toolset comes, on Windows, from a pinned LLVM release
+//! (`llvm.rs`), since the Swift toolchain's `ld64.lld` cannot link for Apple platforms there;
+//! elsewhere from the installed Swift toolchain, which ships `ld64.lld` and `llvm-lib`; or
+//! from a directory given with `--toolset`.
 
 use std::path::{Path, PathBuf};
 
@@ -22,8 +23,8 @@ pub enum Source {
 }
 
 impl Source {
-    /// The toolchain of `COMPOTE_LD64_LLD`, else of the `swift` on PATH, else on Windows the
-    /// newest one the Swift installer put in `%LOCALAPPDATA%\Programs\Swift\Toolchains`.
+    /// The toolchain of `COMPOTE_LD64_LLD`, else on Windows the pinned LLVM release
+    /// (downloaded once into the cache), else the toolchain of the `swift` on PATH.
     pub fn find() -> Result<Self> {
         let linker = format!("ld64.lld{EXE}");
         if let Some(path) = std::env::var_os("COMPOTE_LD64_LLD") {
@@ -40,22 +41,15 @@ impl Source {
                     .to_owned(),
             ));
         }
+        if cfg!(windows) {
+            return Ok(Self::Toolchain(super::llvm::ensure()?));
+        }
         let mut candidates = Vec::new();
         if let Some(swift) = find_on_path(&format!("swift{EXE}")) {
             candidates.push(swift.parent().map(Path::to_owned));
             if let Ok(real) = swift.canonicalize() {
                 candidates.push(real.parent().map(Path::to_owned));
             }
-        }
-        if cfg!(windows)
-            && let Some(local) = std::env::var_os("LOCALAPPDATA")
-        {
-            let root = PathBuf::from(local).join("Programs/Swift/Toolchains");
-            let mut versions: Vec<PathBuf> = std::fs::read_dir(&root)
-                .map(|dir| dir.flatten().map(|e| e.path()).collect())
-                .unwrap_or_default();
-            versions.sort_by_key(|v| std::cmp::Reverse(version_key(v)));
-            candidates.extend(versions.into_iter().map(|v| Some(v.join("usr/bin"))));
         }
         for bin in candidates.into_iter().flatten() {
             if bin.join(&linker).is_file() {
@@ -108,15 +102,6 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path)
         .map(|dir| dir.join(name))
         .find(|candidate| candidate.is_file())
-}
-
-/// `6.4.4+Asserts` sorts after `6.4.3` and `6.10.0` after `6.9.0`.
-fn version_key(path: &Path) -> Vec<u64> {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    name.split(|c: char| !c.is_ascii_digit())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.parse().unwrap_or(0))
-        .collect()
 }
 
 /// Hard-links `from` to `to` (free, and it survives a toolchain update), else copies it.
@@ -278,17 +263,5 @@ mod tests {
                 .install(&dir.path().join("t2"))
                 .is_err()
         );
-    }
-
-    #[test]
-    fn orders_toolchain_versions() {
-        let mut v = [
-            PathBuf::from("6.4.3+Asserts"),
-            PathBuf::from("6.10.0+Asserts"),
-            PathBuf::from("6.4.4+Asserts"),
-        ];
-        v.sort_by_key(|p| std::cmp::Reverse(version_key(p)));
-        assert_eq!(v[0], PathBuf::from("6.10.0+Asserts"));
-        assert_eq!(v[2], PathBuf::from("6.4.3+Asserts"));
     }
 }

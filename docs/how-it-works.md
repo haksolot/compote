@@ -16,6 +16,18 @@
 AssetKit doesn't yet read a colour set entry without a colour, like the empty
 `AccentColor` Xcode adds to new projects: give it a colour or delete it.
 
+### The linker on Windows
+
+The `ld64.lld` in the Swift toolchain for Windows cannot link for Apple platforms, and LLD
+before version 23 cannot read Xcode 27's library stubs. On Windows, `compote sdk install`
+therefore takes `ld64.lld.exe` and `llvm-lib.exe` from an official LLVM release, pinned
+by version and checked against SHA-256 hashes in the source. It stops reading the archive
+once it has both, and keeps them in the cache for later installs.
+
+| File | Source | Size |
+|---|---|---|
+| `ld64.lld.exe`, `llvm-lib.exe` (LLVM 23.1.7) | `github.com/llvm/llvm-project` releases | ~97 MB, read from a 275 MB archive |
+
 ## Local Anisette
 
 Apple's login servers expect every request to carry "Anisette" headers, which prove that
@@ -75,7 +87,7 @@ log, and crash reports from the device's crash report service, all read by `comp
 | `~/.config/compote/data/` | Login token, Anisette provisioning state, team data. Readable only by you. |
 | `~/.config/compote/darwin.xtoolsdk/` | The iOS SDK (~7 GB). |
 | `~/.config/compote/devices/<udid>/` | The device's Remote Pairing record, saved by `compote wifi enable`, and the address it last answered at over Wi-Fi. Readable only by you. |
-| `~/.cache/compote/` | Anisette runtime files (~100 MB) and the developer disk image (~17 MB). Safe to delete; downloaded again when needed. |
+| `~/.cache/compote/` | Anisette runtime files (~100 MB), the developer disk image (~17 MB) and, on Windows, the LLVM linker (~97 MB). Safe to delete; downloaded again when needed. |
 | `<project>/compote/crashes/` | Crash reports saved by `compote dev`. |
 | `<project>/compote/` | Build output. |
 
