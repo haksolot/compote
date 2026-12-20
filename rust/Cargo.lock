@@ -1020,12 +1020,23 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "apple-codesign",
+ "base64 0.22.1",
  "clap",
+ "compote-anisette",
+ "compote-sign",
+ "isideload",
  "plist",
+ "rootcause",
+ "rpassword",
+ "rsa",
+ "rustls",
  "serde",
  "serde_json",
  "serde_yaml",
  "tempfile",
+ "tokio",
+ "tungstenite 0.30.0",
+ "x509-cert 0.2.5",
 ]
 
 [[package]]

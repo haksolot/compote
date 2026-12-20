@@ -17,8 +17,14 @@ pub const XCODE_PRODUCT_BUILD_VERSION: &str = "99T999";
 pub const GCC_VERSION: &str = "com.apple.compilers.llvm.clang.1_0";
 
 /// `$XDG_CONFIG_HOME/compote` when `XDG_CONFIG_HOME` is absolute, else `~/.config/compote`,
-/// as in the Swift implementation's `PersistentDirectoryProvider`.
+/// as in the Swift implementation's `PersistentDirectoryProvider`; `%APPDATA%\compote` on
+/// Windows, as compote-device resolves it.
 pub fn persistent_directory() -> Result<PathBuf> {
+    if cfg!(windows)
+        && let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty())
+    {
+        return Ok(PathBuf::from(appdata).join("compote"));
+    }
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
         let xdg = PathBuf::from(xdg);
         if xdg.is_absolute() {

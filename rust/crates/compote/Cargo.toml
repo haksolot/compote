@@ -15,6 +15,21 @@ plist = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
+base64 = "0.22"
+compote-anisette = { path = "../compote-anisette" }
+compote-sign = { path = "../compote-sign" }
+# GrandSlam login and the Xcode developer API. No keyring: compote keeps its files itself.
+# `install` is on only because isideload 0.6.4 does not compile without it; compote installs
+# through compote-device.
+isideload = { version = "0.6.4", default-features = false, features = ["tokio-mt", "install"] }
+rootcause = "0.13"
+rpassword = "7"
+# Same versions as isideload, whose certificate types they convert.
+rsa = { version = "0.9", features = ["pem"] }
+x509-cert = "0.2"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+tungstenite = "0.30"
 
 [dev-dependencies]
 tempfile = "3"
