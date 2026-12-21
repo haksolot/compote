@@ -30,7 +30,7 @@ pinned in the source, and keeps the linker in the cache for later installs.
 | File | Source | Size |
 |---|---|---|
 | `ld64.lld` (and `llvm-lib.exe` on Windows), LLD 23.1.7 | compote's `lld-23.1.7` GitHub release | 24 to 33 MB |
-| `OpenAppleMacrosServer`, OpenAppleMacros 1.4.1 | compote's `oam-1.4.1` GitHub release (not published yet) | a few MB |
+| `OpenAppleMacrosServer`, OpenAppleMacros 1.4.1 | compote's `oam-1.4.1` GitHub release | 4.5 to 5 MB |
 
 ### Apple's macros
 
