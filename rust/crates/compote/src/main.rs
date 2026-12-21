@@ -35,8 +35,17 @@ enum Command {
     /// Installs compote's Swift toolchain on Linux and Windows, authenticates with Apple if
     /// needed, then adds the iOS SDK to SwiftPM.
     ///
+    /// On Windows it also offers to download Microsoft's C runtime and Windows SDK pieces that
+    /// Swift needs, which requires a Visual Studio licence (Community counts): it asks first,
+    /// or takes --accept-msvc-license or COMPOTE_ACCEPT_MSVC_LICENSE=1.
+    ///
     /// Equivalent to running `compote auth && compote sdk`
-    Setup,
+    Setup {
+        /// Confirm that you hold a Visual Studio licence and accept the licence terms of Visual
+        /// Studio Build Tools and of the Windows SDK, without being asked (Windows).
+        #[arg(long)]
+        accept_msvc_license: bool,
+    },
     /// Check that everything compote needs is ready
     ///
     /// Checks the Swift toolchain, usbmuxd, your Apple login, the iOS SDK and connected
@@ -242,7 +251,9 @@ struct BuildArgs {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Setup => setup::run(false),
+        Command::Setup {
+            accept_msvc_license,
+        } => setup::run(false, accept_msvc_license),
         Command::Doctor {
             devices,
             device_timeout,

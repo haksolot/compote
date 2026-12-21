@@ -139,6 +139,8 @@ the file is created. Set `skipLSP: true` to opt out.
 | `COMPOTE_HTTP_PROXY` | HTTP proxy for compote's requests, as `<host>:<port>` (Linux only; macOS uses the system proxy). |
 | `COMPOTE_TMPDIR` | Keeps compote's cache in `$COMPOTE_TMPDIR/sh.compote` instead of `~/.cache/compote`. |
 | `COMPOTE_DEVICE_HELPER` | Path to the `compote-device` helper, if it isn't next to `compote` or in `PATH`. |
+| `COMPOTE_SWIFT` | Path to a `swift` executable to use instead of the toolchain `compote setup` installs. |
+| `COMPOTE_ACCEPT_MSVC_LICENSE` | Windows: set to `1` to confirm, without being asked, that you hold a Visual Studio licence (Community counts) and accept the licence terms of [Visual Studio Build Tools](https://go.microsoft.com/fwlink/?LinkId=2179911) and of the [Windows SDK](https://learn.microsoft.com/legal/windows-sdk/license). `compote setup` then downloads the MSVC C runtime and Windows SDK pieces Swift needs from Microsoft's servers, checked by SHA-256. Same as `compote setup --accept-msvc-license`; without either, a run without a terminal downloads nothing and you need Visual Studio Build Tools. |
 
 For debugging compote itself: `COMPOTE_DEBUG_TMP`, `COMPOTE_DEV_LOG`,
 `COMPOTE_DISABLE_TLS_VALIDATION`, `COMPOTE_SIGNPOST`, `COMPOTE_TOOLSET_TARBALL` and
