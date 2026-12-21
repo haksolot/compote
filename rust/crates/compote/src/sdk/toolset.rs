@@ -1,10 +1,10 @@
 //! The SDK's `toolset/`: the `ld64.lld` the build links with, and the tools next to it.
 //!
 //! The Swift implementation downloads xtool's darwin-tools-linux-llvm and OpenAppleMacros,
-//! neither built for Windows. Here the toolset comes, on Windows, from a pinned LLVM release
-//! (`llvm.rs`), since the Swift toolchain's `ld64.lld` cannot link for Apple platforms there;
-//! elsewhere from the installed Swift toolchain, which ships `ld64.lld` and `llvm-lib`; or
-//! from a directory given with `--toolset`.
+//! neither built for Windows. Here the toolset comes, on Windows and Linux, from the
+//! `ld64.lld` compote's CI builds (`llvm.rs`), since the Swift toolchain's `ld64.lld` cannot
+//! link for Apple platforms on Windows; on other hosts from the installed Swift toolchain;
+//! or from a directory given with `--toolset`.
 
 use std::path::{Path, PathBuf};
 
@@ -23,8 +23,8 @@ pub enum Source {
 }
 
 impl Source {
-    /// The toolchain of `COMPOTE_LD64_LLD`, else on Windows the pinned LLVM release
-    /// (downloaded once into the cache), else the toolchain of the `swift` on PATH.
+    /// The toolchain of `COMPOTE_LD64_LLD`, else compote's own `ld64.lld` release for this
+    /// host (downloaded once into the cache), else the toolchain of the `swift` on PATH.
     pub fn find() -> Result<Self> {
         let linker = format!("ld64.lld{EXE}");
         if let Some(path) = std::env::var_os("COMPOTE_LD64_LLD") {
@@ -41,8 +41,8 @@ impl Source {
                     .to_owned(),
             ));
         }
-        if cfg!(windows) {
-            return Ok(Self::Toolchain(super::llvm::ensure()?));
+        if let Some(archive) = super::llvm::for_host() {
+            return Ok(Self::Toolchain(super::llvm::ensure(archive)?));
         }
         let mut candidates = Vec::new();
         if let Some(swift) = find_on_path(&format!("swift{EXE}")) {

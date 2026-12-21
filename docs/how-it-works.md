@@ -16,23 +16,20 @@
 AssetKit doesn't yet read a colour set entry without a colour, like the empty
 `AccentColor` Xcode adds to new projects: give it a colour or delete it.
 
-### The linker on Windows
+### The linker
 
 The `ld64.lld` in the Swift toolchain for Windows cannot link for Apple platforms, and LLD
-before version 23 cannot read Xcode 27's library stubs. On Windows, `compote sdk install`
-therefore takes `ld64.lld.exe` and `llvm-lib.exe` from an official LLVM release, pinned
-by version and checked against SHA-256 hashes in the source. It stops reading the archive
-once it has both, and keeps them in the cache for later installs.
+before version 23 cannot read Xcode 27's library stubs. compote therefore builds its own
+linker: `scripts/build-lld.sh` builds LLD 23.1.7 from LLVM's source release, pinned by
+version and SHA-256 in the script, with only the AArch64 backend and a static C runtime, and
+the `Linker` workflow (`.github/workflows/lld.yml`, run by hand) publishes it for Windows
+x86_64 and Linux x86_64 and aarch64 as the release `lld-23.1.7`. On those hosts,
+`compote sdk install` downloads the archive for the machine, checks it against the SHA-256
+pinned in the source, and keeps the linker in the cache for later installs.
 
 | File | Source | Size |
 |---|---|---|
-| `ld64.lld.exe`, `llvm-lib.exe` (LLVM 23.1.7) | `github.com/llvm/llvm-project` releases | ~97 MB, read from a 275 MB archive |
-
-`scripts/build-lld.sh` builds the same linker from LLVM's source release, pinned by version
-and SHA-256 in the script, with only the AArch64 backend and a static C runtime, and the
-`Linker` workflow (`.github/workflows/lld.yml`, run by hand) builds it for Windows and
-Linux and can publish it as a GitHub release. `compote sdk install` does not use that build
-yet: it still downloads the official release above.
+| `ld64.lld` (and `llvm-lib.exe` on Windows), LLD 23.1.7 | compote's `lld-23.1.7` GitHub release | 24 to 33 MB |
 
 ## Local Anisette
 
@@ -93,7 +90,7 @@ log, and crash reports from the device's crash report service, all read by `comp
 | `~/.config/compote/data/` | Login token, Anisette provisioning state, team data. Readable only by you. |
 | `~/.config/compote/darwin.xtoolsdk/` | The iOS SDK (~7 GB). |
 | `~/.config/compote/devices/<udid>/` | The device's Remote Pairing record, saved by `compote wifi enable`, and the address it last answered at over Wi-Fi. Readable only by you. |
-| `~/.cache/compote/` | Anisette runtime files (~100 MB), the developer disk image (~17 MB) and, on Windows, the LLVM linker (~97 MB). Safe to delete; downloaded again when needed. |
+| `~/.cache/compote/` | Anisette runtime files (~100 MB), the developer disk image (~17 MB) and the linker (~60 to 90 MB). Safe to delete; downloaded again when needed. |
 | `<project>/compote/crashes/` | Crash reports saved by `compote dev`. |
 | `<project>/compote/` | Build output. |
 
