@@ -44,8 +44,8 @@ pub const DEFAULT_IOS_DEPLOYMENT_TARGET: &str = "12.0";
 impl PackageDescription {
     pub fn load(swift: &Swift, package_dir: &Path) -> Result<Self> {
         let output = swift
-            .command()
-            .args(["package", "dump-package", "--package-path"])
+            .swiftpm("package")
+            .args(["dump-package", "--package-path"])
             .arg(package_dir)
             .stderr(Stdio::inherit())
             .output()
@@ -288,8 +288,8 @@ const LLD_PLATFORM_WARNING: &str = "does not support linking for platform iOS";
 
 impl SwiftBuild<'_> {
     fn command(&self) -> Command {
-        let mut cmd = self.swift.command();
-        cmd.arg("build")
+        let mut cmd = self.swift.swiftpm("build");
+        cmd
             // SwiftPM's Swift Build backend doesn't know the Darwin platforms on Linux.
             .args(["--build-system", "native"])
             .arg("--package-path")

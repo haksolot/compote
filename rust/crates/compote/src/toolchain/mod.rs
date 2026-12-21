@@ -8,6 +8,7 @@
 mod cab;
 mod linux;
 mod msi;
+pub mod msvc;
 mod windows;
 
 use std::ffi::OsString;
@@ -29,6 +30,9 @@ pub struct Swift {
     pub env: Vec<(String, OsString)>,
     /// Which of the three it is, for `compote doctor`.
     pub source: Source,
+    /// `swiftc` flags for what SwiftPM compiles for this computer (manifests, macros,
+    /// plugins), given through `-Xbuild-tools-swiftc`: never for the iOS targets.
+    pub host_flags: Vec<OsString>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +65,16 @@ impl Swift {
         }
         command
     }
+
+    /// `swift <tool>` (`build`, `package`) with the flags for host compilations.
+    pub fn swiftpm(&self, tool: &str) -> Command {
+        let mut command = self.command();
+        command.arg(tool);
+        for flag in &self.host_flags {
+            command.arg("-Xbuild-tools-swiftc").arg(flag);
+        }
+        command
+    }
 }
 
 /// The toolchain compote runs: `COMPOTE_SWIFT`, compote's own, or `swift` on the `PATH`.
@@ -71,6 +85,7 @@ pub fn resolve() -> Swift {
             path: Vec::new(),
             env: Vec::new(),
             source: Source::Variable,
+            host_flags: Vec::new(),
         };
     }
     if let Some(swift) = installed() {
@@ -81,6 +96,7 @@ pub fn resolve() -> Swift {
         path: Vec::new(),
         env: Vec::new(),
         source: Source::Path,
+        host_flags: Vec::new(),
     }
 }
 
@@ -127,6 +143,7 @@ impl Pin {
                 path: Vec::new(),
                 env: Vec::new(),
                 source: Source::Compote,
+                host_flags: Vec::new(),
             },
             Pin::Windows => windows::swift(dir),
         }
@@ -271,6 +288,7 @@ mod tests {
             path: vec![PathBuf::from("toolchain-bin"), PathBuf::from("runtime-bin")],
             env: vec![("SDKROOT".to_owned(), OsString::from("sdk"))],
             source: Source::Compote,
+            host_flags: Vec::new(),
         };
         let command = swift.command();
         let env: Vec<_> = command.get_envs().collect();
@@ -297,6 +315,7 @@ mod tests {
             path: Vec::new(),
             env: Vec::new(),
             source: Source::Path,
+            host_flags: Vec::new(),
         };
         assert_eq!(swift.command().get_envs().count(), 0);
     }

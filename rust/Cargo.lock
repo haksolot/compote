@@ -1084,6 +1084,7 @@ dependencies = [
  "ureq",
  "x509-cert 0.2.5",
  "xz2",
+ "zip 2.6.1",
 ]
 
 [[package]]
