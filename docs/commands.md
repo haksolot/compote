@@ -44,6 +44,7 @@ Useful `compote dev run` options:
 | `--no-launch` | Install without launching. |
 | `--disable-console` | Launch without following the app. |
 | `--frameworks` | Also show what system frameworks (UIKit, …) log inside the app. |
+| `-w, --watch` | Rebuild, reinstall and relaunch the app each time you save a file of the project. See [Watching for changes](#watching-for-changes). |
 | `--scheme <scheme>` | Xcode scheme, for Xcode projects. |
 | `-v, --verbose` | Verbose build output. |
 
@@ -84,6 +85,47 @@ Full report: compote/crashes/Hello-2026-12-18-212526.ips
 The device must be unlocked to launch an app. The first launch downloads Apple's developer
 disk image (17 MB) and mounts it on the device, which iOS requires to launch apps from a
 computer; see [How it works](how-it-works.md#launching-apps).
+
+### Watching for changes
+
+`compote dev --watch` builds, installs and launches the app like `compote dev`, then stays:
+each time you save a file of the project, it builds the app again, installs it on the
+device and relaunches it, over USB or [Wi-Fi](#wi-fi).
+
+```
+Launching WinTest. Watching for changes; press Ctrl-C to stop (the app keeps running).
+WATCH-MARK v3
+21:10:02 WinTest[28246] notice ContentView appeared
+
+Changed: Sources/WinTest/WinTestApp.swift
+Building for debugging...
+error: input file '.../Sources/WinTest/WinTestApp.swift' was modified during the build
+
+Changed: Sources/WinTest/WinTestApp.swift during the build: building again.
+Building for debugging...
+Build complete! (1.59s)
+Signing .../compote/WinTest.app...
+Installed.
+Launching WinTest. Watching for changes; press Ctrl-C to stop (the app keeps running).
+WATCH-MARK v5
+21:11:40 WinTest[28252] notice ContentView appeared
+```
+
+- The running app's output, logs and crash report stay on screen while the new build runs,
+  and through a failed one.
+- Saves made while a build runs don't install an app already out of date: once the build
+  ends, compote builds once more with all of them.
+- A failed build prints the compiler's errors and waits for your next save; the app already
+  on the device keeps running.
+- Every file of the project counts, except `compote/` (build output), hidden files and
+  folders (`.build`, `.git`, …) and editors' backup and swap files.
+- compote asks Apple for the certificate and profile once, at the first install, and signs
+  every rebuild with them. If an error reaches the device (locked, out of reach), compote
+  says so and tries again at the next save.
+- Ctrl-C stops watching; the app keeps running on the device.
+
+Changes are seen through the operating system's own file notifications (inotify on Linux,
+ReadDirectoryChangesW on Windows, FSEvents on macOS), with nothing to install.
 
 ### Creating a project
 
