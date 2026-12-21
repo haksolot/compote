@@ -21,6 +21,8 @@ pub const IPCC_REMOTE_FILE: &str = "idevice.ipcc";
 pub const IPA_REMOTE_FILE: &str = "idevice.ipa";
 
 /// Result of a prepared upload, containing the remote path to use in Install/Upgrade
+// compote patch (TASK-273d): Debug, now that it is public.
+#[derive(Debug)]
 pub struct InstallPackage {
     /// Path inside the AFC jail for InstallationProxy `PackagePath`
     pub remote_package_path: String,

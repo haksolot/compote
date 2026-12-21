@@ -14,7 +14,9 @@
 mod helpers;
 use std::path::Path;
 
-use helpers::{InstallPackage, prepare_dir_upload, prepare_file_upload};
+// compote patch (TASK-273d): public, so that a caller can tell the AFC upload from the
+// install that follows it.
+pub use helpers::{InstallPackage, prepare_dir_upload, prepare_file_upload};
 
 use crate::{
     IdeviceError, IdeviceService, provider::IdeviceProvider,
@@ -24,7 +26,7 @@ use crate::{
 #[cfg(feature = "rsd")]
 use crate::{RsdService, provider::RsdProvider, rsd};
 #[cfg(feature = "rsd")]
-use helpers::{prepare_dir_upload_rsd, prepare_file_upload_rsd};
+pub use helpers::{prepare_dir_upload_rsd, prepare_file_upload_rsd};
 
 /// Install an application by first uploading the local package and then invoking InstallationProxy.
 ///

@@ -544,3 +544,8 @@ version = "0.4"
 features = ["tokio"]
 optional = true
 default-features = false
+
+# compote patch (TASK-273d): a path dependency's warnings are not capped as a registry
+# crate's are; these are upstream's (rustls builder deprecations).
+[lints.rust]
+deprecated = "allow"

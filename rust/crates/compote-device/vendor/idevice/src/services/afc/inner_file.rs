@@ -317,11 +317,15 @@ impl<'a> InnerFileDescriptor<'a> {
     async fn close_inner(mut self: Pin<&mut Self>) -> Result<(), IdeviceError> {
         let header_payload = self.fd.to_le_bytes().to_vec();
 
+        // compote patch (TASK-273d): close was called, so a FileClose that fails (the
+        // connection died) must return its error, not leave Drop to panic over it.
+        // SAFETY: we don't modify pinned fields
+        unsafe { self.as_mut().get_unchecked_mut().dropped = true }
+
         self.as_mut()
             .send_packet(AfcOpcode::FileClose, header_payload, Vec::new())
             .await?;
 
-        unsafe { Pin::into_inner_unchecked(self).dropped = true }
         Ok(())
     }
 }
@@ -360,6 +364,10 @@ impl OwnedInnerFileDescriptor {
 
     async fn close_inner(mut self: Pin<&mut Self>) -> Result<AfcClient, IdeviceError> {
         let header_payload = self.fd.to_le_bytes().to_vec();
+
+        // compote patch (TASK-273d): as above, a failed FileClose returns its error.
+        // SAFETY: we don't modify pinned fields
+        unsafe { self.as_mut().get_unchecked_mut().dropped = true }
 
         self.as_mut()
             .send_packet(AfcOpcode::FileClose, header_payload, Vec::new())

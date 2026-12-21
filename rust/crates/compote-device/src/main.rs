@@ -31,7 +31,6 @@ use idevice::{
     syslog_relay::SyslogRelayClient,
     tcp::handle::AdapterHandle,
     usbmuxd::{UsbmuxdAddr, UsbmuxdConnection},
-    utils::installation::{install_package_with_callback, install_package_with_callback_rsd},
 };
 use tokio::io::AsyncWriteExt;
 
@@ -281,9 +280,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Install { path } => {
             event(serde_json::json!({ "event": "uploading" }));
-            install_package_with_callback(provider, &path, None, report_install, ())
-                .await
-                .context("installing the app")?;
+            compote_device::install::install(provider, &path, report_install).await?;
             event(serde_json::json!({ "event": "installed" }));
         }
         Command::WifiEnable
@@ -378,16 +375,13 @@ async fn run_wifi(
         }
         Command::Install { path } => {
             event(serde_json::json!({ "event": "uploading" }));
-            install_package_with_callback_rsd(
+            compote_device::install::install_rsd(
                 &mut handle,
                 &mut handshake,
                 &path,
-                None,
                 report_install,
-                (),
             )
-            .await
-            .context("installing the app")?;
+            .await?;
             event(serde_json::json!({ "event": "installed" }));
         }
         Command::Apps => {

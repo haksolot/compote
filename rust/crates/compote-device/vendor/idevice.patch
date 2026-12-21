@@ -1,0 +1,78 @@
+diff -ruN a/idevice/Cargo.toml b/idevice/Cargo.toml
+--- a/idevice/Cargo.toml
++++ b/idevice/Cargo.toml
+@@ -544,3 +544,8 @@
+ features = ["tokio"]
+ optional = true
+ default-features = false
++
++# compote patch (TASK-273d): a path dependency's warnings are not capped as a registry
++# crate's are; these are upstream's (rustls builder deprecations).
++[lints.rust]
++deprecated = "allow"
+diff -ruN a/idevice/src/services/afc/inner_file.rs b/idevice/src/services/afc/inner_file.rs
+--- a/idevice/src/services/afc/inner_file.rs
++++ b/idevice/src/services/afc/inner_file.rs
+@@ -317,11 +317,15 @@
+     async fn close_inner(mut self: Pin<&mut Self>) -> Result<(), IdeviceError> {
+         let header_payload = self.fd.to_le_bytes().to_vec();
+ 
++        // compote patch (TASK-273d): close was called, so a FileClose that fails (the
++        // connection died) must return its error, not leave Drop to panic over it.
++        // SAFETY: we don't modify pinned fields
++        unsafe { self.as_mut().get_unchecked_mut().dropped = true }
++
+         self.as_mut()
+             .send_packet(AfcOpcode::FileClose, header_payload, Vec::new())
+             .await?;
+ 
+-        unsafe { Pin::into_inner_unchecked(self).dropped = true }
+         Ok(())
+     }
+ }
+@@ -361,6 +365,10 @@
+     async fn close_inner(mut self: Pin<&mut Self>) -> Result<AfcClient, IdeviceError> {
+         let header_payload = self.fd.to_le_bytes().to_vec();
+ 
++        // compote patch (TASK-273d): as above, a failed FileClose returns its error.
++        // SAFETY: we don't modify pinned fields
++        unsafe { self.as_mut().get_unchecked_mut().dropped = true }
++
+         self.as_mut()
+             .send_packet(AfcOpcode::FileClose, header_payload, Vec::new())
+             .await?;
+diff -ruN a/idevice/src/utils/installation/helpers.rs b/idevice/src/utils/installation/helpers.rs
+--- a/idevice/src/utils/installation/helpers.rs
++++ b/idevice/src/utils/installation/helpers.rs
+@@ -21,6 +21,8 @@
+ pub const IPA_REMOTE_FILE: &str = "idevice.ipa";
+ 
+ /// Result of a prepared upload, containing the remote path to use in Install/Upgrade
++// compote patch (TASK-273d): Debug, now that it is public.
++#[derive(Debug)]
+ pub struct InstallPackage {
+     /// Path inside the AFC jail for InstallationProxy `PackagePath`
+     pub remote_package_path: String,
+diff -ruN a/idevice/src/utils/installation/mod.rs b/idevice/src/utils/installation/mod.rs
+--- a/idevice/src/utils/installation/mod.rs
++++ b/idevice/src/utils/installation/mod.rs
+@@ -14,7 +14,9 @@
+ mod helpers;
+ use std::path::Path;
+ 
+-use helpers::{InstallPackage, prepare_dir_upload, prepare_file_upload};
++// compote patch (TASK-273d): public, so that a caller can tell the AFC upload from the
++// install that follows it.
++pub use helpers::{InstallPackage, prepare_dir_upload, prepare_file_upload};
+ 
+ use crate::{
+     IdeviceError, IdeviceService, provider::IdeviceProvider,
+@@ -24,7 +26,7 @@
+ #[cfg(feature = "rsd")]
+ use crate::{RsdService, provider::RsdProvider, rsd};
+ #[cfg(feature = "rsd")]
+-use helpers::{prepare_dir_upload_rsd, prepare_file_upload_rsd};
++pub use helpers::{prepare_dir_upload_rsd, prepare_file_upload_rsd};
+ 
+ /// Install an application by first uploading the local package and then invoking InstallationProxy.
+ ///
