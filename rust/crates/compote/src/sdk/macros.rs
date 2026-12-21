@@ -30,21 +30,19 @@ pub struct Archive {
     pub sha256: Option<&'static str>,
 }
 
-// TODO(TASK-05ea): the SHA-256s from the SHA256SUMS of the release oam-1.4.1, once the Macros
-// workflow (.github/workflows/oam.yml) has published it. Until then compote installs no
-// server by itself; `compote sdk install --toolset <dir>` takes one.
+/// The SHA-256s of the release oam-1.4.1's SHA256SUMS (Macros workflow run 50824705488).
 pub const ARCHIVES: [Archive; 3] = [
     Archive {
         host: "windows-x86_64",
-        sha256: None,
+        sha256: Some("38a7a2b0240570ac2686eb2b675281ea61d36422a103f411b6370a52e8648c4e"),
     },
     Archive {
         host: "linux-x86_64",
-        sha256: None,
+        sha256: Some("dbc43c6e72b75e0876716362240f267cc0966aabdcaba802b325fbbacb856a6a"),
     },
     Archive {
         host: "linux-aarch64",
-        sha256: None,
+        sha256: Some("17c5688e85fe0b68620692ebe254f495f6be1267a72ab0a2d99ecc92ae6312a2"),
     },
 ];
 
@@ -246,9 +244,37 @@ mod tests {
                 );
             }
         }
-        // Unpinned archives are never offered.
-        if ARCHIVES.iter().all(|a| a.sha256.is_none()) {
-            assert!(for_host().is_none());
-        }
+    }
+
+    /// Downloads and installs this host's server: `cargo test -p compote macros -- --ignored`.
+    #[test]
+    #[ignore]
+    fn downloads_the_pinned_server() {
+        let Some(archive) = for_host() else { return };
+        let data = download(&archive.url(), MAX_ARCHIVE).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let extracted = dir.path().join("oam");
+        unpack_checked(
+            &data,
+            &archive.name(),
+            archive.sha256.unwrap(),
+            &archive.files(),
+            &extracted,
+        )
+        .unwrap();
+        let toolset = dir.path().join("toolset");
+        install(&extracted, &toolset).unwrap();
+        let server = toolset.join("bin").join(server_name(cfg!(windows)));
+        let status = std::process::Command::new(&server)
+            .stdin(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{} {status}", server.display());
+        assert!(
+            toolset
+                .join("plugins")
+                .join(stub_name("SwiftUIMacros"))
+                .is_file()
+        );
     }
 }
