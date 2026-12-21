@@ -5,6 +5,7 @@
 
 mod auth;
 mod build;
+mod device;
 mod devsign;
 mod doctor;
 mod new;
@@ -47,6 +48,38 @@ enum Command {
         #[arg(long, default_value_t = 3.0)]
         device_timeout: f64,
     },
+    /// List devices
+    ///
+    /// Lists the devices plugged in with a cable, and the devices paired for Wi-Fi (with
+    /// compote wifi enable) that answer on the local network.
+    Devices(device::DevicesArgs),
+    /// Launch an installed app
+    ///
+    /// Launches the app and returns. With --console, follows its output, log messages and
+    /// crash report until it exits, like `compote dev`.
+    ///
+    /// The first launch downloads Apple's developer disk image (17 MB) and mounts it on the
+    /// device. The device must be unlocked.
+    Launch(device::LaunchArgs),
+    /// Stream an app's logs from a device
+    ///
+    /// Streams the device's system log, keeping only the lines of the chosen app. Without an
+    /// argument, the app is taken from compote.yml in the current directory.
+    ///
+    /// Messages written with Logger, os_log or NSLog appear here. Swift's print() writes to
+    /// the app's standard output, which iOS doesn't log. Messages that system frameworks log
+    /// inside the app are hidden unless you pass --frameworks.
+    ///
+    /// Press Ctrl-C to stop.
+    Logs(device::LogsArgs),
+    /// Show an app's crash reports from a device
+    ///
+    /// Lists the app's crash reports, newest first, and shows the latest one: what happened
+    /// and the crashed thread's backtrace. Without an argument, the app is taken from
+    /// compote.yml in the current directory.
+    ///
+    /// Reports are copied to the current directory, or the folder given with --out.
+    Crashes(device::CrashesArgs),
     /// Create a new iOS app project
     ///
     /// Creates a Swift package ready to build with `compote dev`: app sources, compote.yml, a
@@ -202,6 +235,14 @@ fn main() -> ExitCode {
             Ok(false) => return ExitCode::FAILURE,
             Err(error) => Err(error),
         },
+        Command::Devices(args) => device::devices(args),
+        Command::Launch(args) => match device::launch(args) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::FAILURE,
+            Err(error) => Err(error),
+        },
+        Command::Logs(args) => device::logs(args),
+        Command::Crashes(args) => device::crashes(args),
         Command::New(args) => new::run(&new::Options {
             name: args.name,
             template: args.template,

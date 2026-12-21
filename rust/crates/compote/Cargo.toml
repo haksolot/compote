@@ -24,6 +24,8 @@ sha2 = "0.10"
 tar = "0.4"
 ureq = "3"
 compote-anisette = { path = "../compote-anisette" }
+# Devices: list, launch, logs, crash reports (ADR-b2de).
+compote-device = { path = "../compote-device" }
 compote-sign = { path = "../compote-sign" }
 # GrandSlam login and the Xcode developer API. No keyring: compote keeps its files itself.
 # `install` is on only because isideload 0.6.4 does not compile without it; compote installs
@@ -35,7 +37,7 @@ rpassword = "7"
 rsa = { version = "0.9", features = ["pem"] }
 x509-cert = "0.2"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "signal"] }
 tungstenite = "0.30"
 
 [dev-dependencies]
