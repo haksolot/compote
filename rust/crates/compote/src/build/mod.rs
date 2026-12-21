@@ -174,7 +174,7 @@ impl Project {
     }
 }
 
-fn swift_executable() -> PathBuf {
+pub fn swift_executable() -> PathBuf {
     std::env::var_os("COMPOTE_SWIFT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("swift"))

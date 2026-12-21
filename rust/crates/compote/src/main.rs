@@ -6,8 +6,11 @@
 mod auth;
 mod build;
 mod devsign;
+mod doctor;
+mod new;
 mod paths;
 mod sdk;
+mod setup;
 
 use std::process::ExitCode;
 
@@ -23,6 +26,35 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Set up compote for iOS development
+    ///
+    /// Authenticates with Apple if needed, then adds the iOS SDK to SwiftPM.
+    ///
+    /// Equivalent to running `compote auth && compote sdk`
+    Setup,
+    /// Check that everything compote needs is ready
+    ///
+    /// Checks the Swift toolchain, usbmuxd, your Apple login, the iOS SDK and connected
+    /// devices, and tells you how to fix what's missing.
+    ///
+    /// Checking a device whose computer isn't trusted yet asks the iPhone to trust this
+    /// computer.
+    Doctor {
+        /// Check connected devices.
+        #[arg(long = "no-devices", action = clap::ArgAction::SetFalse)]
+        devices: bool,
+        /// Seconds to wait for devices to appear.
+        #[arg(long, default_value_t = 3.0)]
+        device_timeout: f64,
+    },
+    /// Create a new iOS app project
+    ///
+    /// Creates a Swift package ready to build with `compote dev`: app sources, compote.yml, a
+    /// git repository, editor support and a README.
+    ///
+    /// The bundle ID is <organization ID>.<name>. compote asks for your organization ID once
+    /// (for example com.yourname) and remembers it.
+    New(NewArgs),
     /// Build and run the app in the current directory
     Dev {
         #[command(subcommand)]
@@ -38,6 +70,30 @@ enum Command {
         #[command(subcommand)]
         command: Option<AuthCommand>,
     },
+}
+
+#[derive(Args)]
+struct NewArgs {
+    /// Project name. Letters, digits, '_' and '-'.
+    name: Option<String>,
+    /// Starting point.
+    #[arg(short, long, value_enum, default_value = "app")]
+    template: new::Template,
+    /// Bundle ID of the app. Overrides --org-id.
+    #[arg(long = "bundle-id")]
+    bundle_id: Option<String>,
+    /// Organization ID in reverse-DNS form, e.g. com.yourname. Remembered for next time.
+    #[arg(long = "org-id")]
+    org_id: Option<String>,
+    /// Do not initialize a git repository.
+    #[arg(long = "no-git", action = clap::ArgAction::SetFalse)]
+    git: bool,
+    /// Skip setup steps.
+    ///
+    /// By default, this command first invokes `compote setup` to complete any missing setup
+    /// steps, like authenticating and installing the SDK. Use this flag to always skip setup.
+    #[arg(long)]
+    skip_setup: bool,
 }
 
 #[derive(Subcommand)]
@@ -134,6 +190,26 @@ struct BuildArgs {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
+        Command::Setup => setup::run(false),
+        Command::Doctor {
+            devices,
+            device_timeout,
+        } => match doctor::run(&doctor::Options {
+            devices,
+            device_timeout,
+        }) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::FAILURE,
+            Err(error) => Err(error),
+        },
+        Command::New(args) => new::run(&new::Options {
+            name: args.name,
+            template: args.template,
+            bundle_id: args.bundle_id,
+            org_id: args.org_id,
+            git: args.git,
+            skip_setup: args.skip_setup,
+        }),
         Command::Dev {
             command: DevCommand::Build(args),
         } => {
@@ -213,30 +289,35 @@ fn auth_command(command: AuthCommand) -> anyhow::Result<()> {
                 print_login(&t);
                 return Ok(());
             }
-            let apple_id = match apple_id {
-                Some(id) => id,
-                None => prompt("Apple ID: ")?,
-            };
-            let password = rpassword::prompt_password("Password: ")?;
-            println!("Your password goes only to Apple. Anisette is generated on this machine.");
-            let runtime = auth::runtime()?;
-            let (login, team) = runtime.block_on(auth::login(
-                &config,
-                &apple_id,
-                &password,
-                two_factor,
-                choose_team,
-            ))?;
-            token::save(&config, &login)?;
-            println!(
-                "Logged in. Team: {} ({})",
-                team.name.as_deref().unwrap_or("?"),
-                team.team_id
-            );
-            print_login(&login);
-            Ok(())
+            login(&config, apple_id)
         }
     }
+}
+
+/// Logs in with an Apple ID (asked for when `apple_id` is None) and saves the login.
+fn login(config: &std::path::Path, apple_id: Option<String>) -> anyhow::Result<()> {
+    let apple_id = match apple_id {
+        Some(id) => id,
+        None => prompt("Apple ID: ")?,
+    };
+    let password = rpassword::prompt_password("Password: ")?;
+    println!("Your password goes only to Apple. Anisette is generated on this machine.");
+    let runtime = auth::runtime()?;
+    let (login, team) = runtime.block_on(auth::login(
+        config,
+        &apple_id,
+        &password,
+        two_factor,
+        choose_team,
+    ))?;
+    auth::token::save(config, &login)?;
+    println!(
+        "Logged in. Team: {} ({})",
+        team.name.as_deref().unwrap_or("?"),
+        team.team_id
+    );
+    print_login(&login);
+    Ok(())
 }
 
 fn print_login(token: &auth::XcodeToken) {
