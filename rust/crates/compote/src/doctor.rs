@@ -217,6 +217,22 @@ fn swift_install_url() -> &'static str {
     }
 }
 
+/// How to get a working Swift: `compote setup` where compote downloads one for this host.
+fn swift_fix(swift: &crate::toolchain::Swift) -> String {
+    use crate::toolchain::Source;
+    match swift.source {
+        Source::Variable => format!(
+            "COMPOTE_SWIFT names {}: point it at Swift 6.4 or later, or unset it",
+            swift.exe.display()
+        ),
+        _ if crate::toolchain::pin_for_host().is_ok() => format!(
+            "Run `compote setup`: it installs Swift {}",
+            crate::toolchain::VERSION
+        ),
+        _ => format!("Install Swift 6.4 or later: {}", swift_install_url()),
+    }
+}
+
 /// System checks; `compote setup` reads them too, to name what is missing.
 pub fn system_checks() -> Vec<Check> {
     let mut checks = vec![Check::ok(format!(
@@ -258,9 +274,10 @@ pub fn parse_swift_version(output: &str) -> Option<(u32, u32, u32)> {
 
 /// The Swift toolchain `compote dev build` runs.
 pub fn swift_check() -> Check {
-    let fix = format!("Install Swift 6.4 or later: {}", swift_install_url());
-    let swift = crate::build::swift_executable();
-    let output = Command::new(&swift)
+    let swift = crate::toolchain::resolve();
+    let fix = swift_fix(&swift);
+    let output = swift
+        .command()
         .arg("--version")
         .stdin(Stdio::null())
         .output();
@@ -272,7 +289,7 @@ pub fn swift_check() -> Check {
         }
         Err(error) => {
             return Check::fail("Swift not found")
-                .detail(format!("{}: {error}", swift.display()))
+                .detail(format!("{}: {error}", swift.exe.display()))
                 .fix(fix);
         }
     };
@@ -288,7 +305,7 @@ pub fn swift_check() -> Check {
         None => Check::fail("Swift not found")
             .detail(format!(
                 "`{} --version` printed no version",
-                swift.display()
+                swift.exe.display()
             ))
             .fix(fix),
     }

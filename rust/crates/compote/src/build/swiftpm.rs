@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use super::sdk::write_if_changed;
+use crate::toolchain::Swift;
 
 /// A library product of the root package.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,15 +42,20 @@ pub struct PackageDescription {
 pub const DEFAULT_IOS_DEPLOYMENT_TARGET: &str = "12.0";
 
 impl PackageDescription {
-    pub fn load(swift: &Path, package_dir: &Path) -> Result<Self> {
-        let output = Command::new(swift)
+    pub fn load(swift: &Swift, package_dir: &Path) -> Result<Self> {
+        let output = swift
+            .command()
             .args(["package", "dump-package", "--package-path"])
             .arg(package_dir)
             .stderr(Stdio::inherit())
             .output()
-            .with_context(|| format!("Could not run {}", swift.display()))?;
+            .with_context(|| format!("Could not run {}", swift.exe.display()))?;
         if !output.status.success() {
-            bail!("swift package dump-package failed");
+            bail!(
+                "swift package dump-package failed ({}, {})",
+                output.status,
+                swift.exe.display()
+            );
         }
         Self::parse(&output.stdout)
     }
@@ -269,7 +275,7 @@ pub fn write_wrapper(directory: &Path, manifest: &str, targets: &[WrapperTarget]
 }
 
 pub struct SwiftBuild<'a> {
-    pub swift: &'a Path,
+    pub swift: &'a Swift,
     pub package_dir: &'a Path,
     pub swift_sdks: &'a Path,
     pub triple: &'a str,
@@ -282,7 +288,7 @@ const LLD_PLATFORM_WARNING: &str = "does not support linking for platform iOS";
 
 impl SwiftBuild<'_> {
     fn command(&self) -> Command {
-        let mut cmd = Command::new(self.swift);
+        let mut cmd = self.swift.command();
         cmd.arg("build")
             // SwiftPM's Swift Build backend doesn't know the Darwin platforms on Linux.
             .args(["--build-system", "native"])
@@ -305,7 +311,7 @@ impl SwiftBuild<'_> {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .with_context(|| format!("Could not run {}", self.swift.display()))?;
+            .with_context(|| format!("Could not run {}", self.swift.exe.display()))?;
         let verbose = self.verbose;
         let forward = move |stream: Box<dyn Read + Send>, to_stderr: bool| {
             std::thread::spawn(move || {

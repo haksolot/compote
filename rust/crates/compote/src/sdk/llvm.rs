@@ -138,7 +138,7 @@ pub(super) fn download(url: &str, max: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-pub(super) fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

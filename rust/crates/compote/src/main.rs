@@ -12,6 +12,7 @@ mod new;
 mod paths;
 mod sdk;
 mod setup;
+mod toolchain;
 
 use std::process::ExitCode;
 
@@ -29,7 +30,8 @@ struct Cli {
 enum Command {
     /// Set up compote for iOS development
     ///
-    /// Authenticates with Apple if needed, then adds the iOS SDK to SwiftPM.
+    /// Installs compote's Swift toolchain on Linux and Windows, authenticates with Apple if
+    /// needed, then adds the iOS SDK to SwiftPM.
     ///
     /// Equivalent to running `compote auth && compote sdk`
     Setup,

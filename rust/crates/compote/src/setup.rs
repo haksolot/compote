@@ -1,5 +1,6 @@
-//! `compote setup`: logs in with Apple if needed, then makes sure the Darwin SDK is installed,
-//! as the Swift implementation's `SetupOperation` (`AuthOperation` then `EnsureSDKOperation`).
+//! `compote setup`: installs compote's Swift toolchain where it downloads one, logs in with
+//! Apple if needed, then makes sure the Darwin SDK is installed, as the Swift implementation's
+//! `SetupOperation` (`AuthOperation` then `EnsureSDKOperation`).
 
 use std::path::PathBuf;
 
@@ -7,19 +8,41 @@ use anyhow::{Result, bail};
 
 use crate::auth::token::{self, Loaded};
 use crate::doctor::{self, Status};
+use crate::toolchain;
 
 /// `quiet` is how `compote new` runs it: silent about what is already done.
 pub fn run(quiet: bool) -> Result<()> {
+    ensure_swift(quiet)?;
     prerequisites(quiet);
     ensure_login(quiet)?;
     ensure_sdk(quiet)
 }
 
-/// What compote needs beside it to build: the Swift toolchain and usbmuxd. compote setup
-/// only names what is missing here; installing them is TASK-a8cd and TASK-5f31, whose work
-/// goes in this function.
+/// compote's own Swift toolchain, downloaded and checked if it is not installed, on the hosts
+/// swift.org builds one for (ADR-4d50). `COMPOTE_SWIFT` is the user's choice and is left as is.
+fn ensure_swift(quiet: bool) -> Result<()> {
+    if std::env::var_os("COMPOTE_SWIFT").is_some() || toolchain::pin_for_host().is_err() {
+        return Ok(());
+    }
+    if toolchain::installed().is_some() {
+        if !quiet {
+            println!("Swift {} is installed.", toolchain::VERSION);
+        }
+        return Ok(());
+    }
+    toolchain::ensure()?;
+    println!();
+    Ok(())
+}
+
+/// What compote needs beside it and does not install: usbmuxd (TASK-a8cd), and Swift where
+/// compote downloads none (macOS, or a Linux distribution swift.org does not build for).
 fn prerequisites(quiet: bool) {
-    let missing: Vec<_> = [doctor::swift_check(), doctor::usbmuxd_check()]
+    let mut checks = vec![doctor::usbmuxd_check()];
+    if std::env::var_os("COMPOTE_SWIFT").is_some() || toolchain::pin_for_host().is_err() {
+        checks.insert(0, doctor::swift_check());
+    }
+    let missing: Vec<_> = checks
         .into_iter()
         .filter(|c| c.status != Status::Ok)
         .collect();
