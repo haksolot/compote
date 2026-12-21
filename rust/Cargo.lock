@@ -1037,6 +1037,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "compote-anisette",
+ "compote-device",
  "compote-sign",
  "flate2",
  "isideload",
