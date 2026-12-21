@@ -5,7 +5,7 @@ slug: build-openapplemacrosserver-for-windows-and-linu
 title: Build OpenAppleMacrosServer for Windows and Linux in CI, reproducibly per release
 created: 2026-12-20T20:54:02Z
 author: seanl@sean-laptop
-status: open
+status: in_progress
 scope:
   - .github/workflows/**
   - scripts/**
@@ -17,7 +17,7 @@ done_criteria: |
 criteria_by: creator
 verify: [rust-test]
 schema: 4
-version: 1
+version: 2
 ---
 
 Found on 2026-12-20 building natively on Windows (TASK-805b): without OpenAppleMacrosServer, SwiftUI's @State fails with 'plugin for module SwiftUIMacros not found'. xtool publishes Linux builds only and no checksums, so the Swift implementation's download cannot be pinned by hash either: building it ourselves also answers the Linux side. Asked by the user: Windows and Linux, easy to redo for each new version.

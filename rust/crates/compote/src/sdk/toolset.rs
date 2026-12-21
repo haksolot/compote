@@ -4,7 +4,8 @@
 //! neither built for Windows. Here the toolset comes, on Windows and Linux, from the
 //! `ld64.lld` compote's CI builds (`llvm.rs`), since the Swift toolchain's `ld64.lld` cannot
 //! link for Apple platforms on Windows; on other hosts from the installed Swift toolchain;
-//! or from a directory given with `--toolset`.
+//! or from a directory given with `--toolset`. OpenAppleMacrosServer comes from compote's
+//! own release too (`macros.rs`), installed beside it by `compote sdk install`.
 
 use std::path::{Path, PathBuf};
 

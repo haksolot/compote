@@ -1,0 +1,229 @@
+//! Apple's macros: OpenAppleMacrosServer built by compote's CI from a pinned OpenAppleMacros tag.
+//!
+//! The iOS SDK's macros (`@State`, `#Preview`, `@Entry`...) are implemented in Apple's
+//! proprietary plugins, which only run on macOS. xtool-org/OpenAppleMacros reimplements them
+//! in one executable that speaks the compiler plugin protocol; xtool publishes it for Linux
+//! only and without checksums. `scripts/build-oam.sh` builds it and the `Macros` workflow
+//! publishes it as the release `oam-<version>` for Windows x86_64 and Linux x86_64 and aarch64
+//! (TASK-05ea, ADR-4d50); each archive is pinned here by its SHA-256 (ADR-3c99).
+//!
+//! swiftc runs the server for a macro module when `-external-plugin-path <plugins>#<server>`
+//! is given and `<plugins>` holds a library file for that module: the files are empty stubs,
+//! one per module of the archive's `info.json`.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+
+use super::llvm::{download, unpack_checked};
+
+pub const VERSION: &str = "1.4.1";
+/// The releases `oam-<version>` are under it.
+const RELEASES: &str = "https://github.com/haksolot/compote/releases/download";
+/// The archives are a few MB.
+const MAX_ARCHIVE: u64 = 64 << 20;
+
+/// An archive of the release for one host.
+pub struct Archive {
+    pub host: &'static str,
+    /// `None` until the release exists: an unpinned archive is never downloaded.
+    pub sha256: Option<&'static str>,
+}
+
+// TODO(TASK-05ea): the SHA-256s from the SHA256SUMS of the release oam-1.4.1, once the Macros
+// workflow (.github/workflows/oam.yml) has published it. Until then compote installs no
+// server by itself; `compote sdk install --toolset <dir>` takes one.
+pub const ARCHIVES: [Archive; 3] = [
+    Archive {
+        host: "windows-x86_64",
+        sha256: None,
+    },
+    Archive {
+        host: "linux-x86_64",
+        sha256: None,
+    },
+    Archive {
+        host: "linux-aarch64",
+        sha256: None,
+    },
+];
+
+impl Archive {
+    pub fn name(&self) -> String {
+        format!("OpenAppleMacrosServer-{VERSION}-{}.tar.gz", self.host)
+    }
+
+    pub fn url(&self) -> String {
+        format!("{RELEASES}/oam-{VERSION}/{}", self.name())
+    }
+
+    /// The files taken from the archive.
+    fn files(&self) -> [&'static str; 2] {
+        [server_name(self.host.starts_with("windows")), "info.json"]
+    }
+}
+
+fn server_name(windows: bool) -> &'static str {
+    if windows {
+        "OpenAppleMacrosServer.exe"
+    } else {
+        "OpenAppleMacrosServer"
+    }
+}
+
+/// The pinned archive built for this machine, if the release has one.
+pub fn for_host() -> Option<&'static Archive> {
+    let host = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    ARCHIVES
+        .iter()
+        .find(|archive| archive.host == host && archive.sha256.is_some())
+}
+
+/// `<cache>/oam-<version>`, kept across SDK installs.
+pub fn directory() -> Result<PathBuf> {
+    let cache = compote_anisette::compote_cache_directory()
+        .context("Could not find compote's cache directory")?;
+    Ok(cache.join(format!("oam-{VERSION}")))
+}
+
+/// The directory with this host's server, downloaded and checked first if it is not there.
+pub fn ensure(archive: &Archive) -> Result<PathBuf> {
+    let sha256 = archive
+        .sha256
+        .with_context(|| format!("{} is not pinned", archive.name()))?;
+    let dir = directory()?;
+    let complete = archive.files().iter().all(|file| dir.join(file).is_file());
+    let stamp = std::fs::read_to_string(dir.join(".sha256"));
+    if complete && stamp.is_ok_and(|s| s.trim() == sha256) {
+        return Ok(dir);
+    }
+    let data = download(&archive.url(), MAX_ARCHIVE)?;
+    unpack_checked(&data, &archive.name(), sha256, &archive.files(), &dir)?;
+    Ok(dir)
+}
+
+/// The stub swiftc looks for in an external plugin directory for `module`.
+pub fn stub_name(module: &str) -> String {
+    if cfg!(windows) {
+        format!("{module}.dll")
+    } else if cfg!(target_os = "macos") {
+        format!("lib{module}.dylib")
+    } else {
+        format!("lib{module}.so")
+    }
+}
+
+/// Puts the server of `dir` (an extracted archive) in `<toolset>/bin` and a stub for each
+/// module of its `info.json` in `<toolset>/plugins`.
+pub fn install(dir: &Path, toolset: &Path) -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Info {
+        plugins: Vec<String>,
+    }
+    let info: Info = serde_json::from_slice(
+        &std::fs::read(dir.join("info.json"))
+            .with_context(|| format!("Could not read {}", dir.join("info.json").display()))?,
+    )
+    .context("info.json is not {\"plugins\": [...]}")?;
+    let server = server_name(cfg!(windows));
+    let bin = toolset.join("bin");
+    std::fs::create_dir_all(&bin)?;
+    std::fs::copy(dir.join(server), bin.join(server))
+        .with_context(|| format!("Could not copy {server} into {}", bin.display()))?;
+    let plugins = toolset.join("plugins");
+    std::fs::create_dir_all(&plugins)?;
+    for module in &info.plugins {
+        if module.is_empty() || module.contains(['/', '\\', '.']) {
+            anyhow::bail!("info.json names an invalid module {module:?}");
+        }
+        std::fs::write(plugins.join(stub_name(module)), b"")?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use sha2::{Digest, Sha256};
+
+    use super::*;
+
+    fn archive(members: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (path, data) in members {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder.append_data(&mut header, path, *data).unwrap();
+        }
+        let tar = builder.into_inner().unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, &tar).unwrap();
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn installs_the_server_and_its_stubs() {
+        let server = server_name(cfg!(windows));
+        let top = "OpenAppleMacrosServer-1.4.1-test";
+        let data = archive(&[
+            (&format!("{top}/LICENSE.md"), b"MIT"),
+            (&format!("{top}/{server}"), b"server"),
+            (
+                &format!("{top}/info.json"),
+                br#"{"plugins":["PreviewsMacros","SwiftUIMacros"]}"#,
+            ),
+        ]);
+        let sha256 = super::super::llvm::hex(&Sha256::digest(&data));
+        let dir = tempfile::tempdir().unwrap();
+        let extracted = dir.path().join("oam");
+        let files = [server, "info.json"];
+        unpack_checked(&data, "oam.tar.gz", &sha256, &files, &extracted).unwrap();
+
+        let toolset = dir.path().join("toolset");
+        install(&extracted, &toolset).unwrap();
+        assert_eq!(
+            std::fs::read(toolset.join("bin").join(server)).unwrap(),
+            b"server"
+        );
+        for module in ["PreviewsMacros", "SwiftUIMacros"] {
+            let stub = toolset.join("plugins").join(stub_name(module));
+            assert_eq!(std::fs::read(&stub).unwrap(), b"", "{}", stub.display());
+        }
+
+        let error =
+            unpack_checked(&data, "oam.tar.gz", &"0".repeat(64), &files, &extracted).unwrap_err();
+        assert!(error.to_string().contains("expected"), "{error:#}");
+    }
+
+    #[test]
+    fn refuses_a_module_with_a_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server_name(cfg!(windows));
+        std::fs::write(dir.path().join(server), b"server").unwrap();
+        std::fs::write(dir.path().join("info.json"), br#"{"plugins":["../x"]}"#).unwrap();
+        assert!(install(dir.path(), &dir.path().join("toolset")).is_err());
+    }
+
+    #[test]
+    fn urls_and_pins() {
+        assert_eq!(
+            ARCHIVES[0].url(),
+            "https://github.com/haksolot/compote/releases/download/oam-1.4.1/\
+             OpenAppleMacrosServer-1.4.1-windows-x86_64.tar.gz"
+        );
+        for archive in &ARCHIVES {
+            if let Some(sha256) = archive.sha256 {
+                assert!(
+                    sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "{}",
+                    archive.host
+                );
+            }
+        }
+        // Unpinned archives are never offered.
+        if ARCHIVES.iter().all(|a| a.sha256.is_none()) {
+            assert!(for_host().is_none());
+        }
+    }
+}
