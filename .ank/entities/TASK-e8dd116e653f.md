@@ -13,10 +13,10 @@ scope:
   - .github/workflows/**
   - docs/**
   - README.md
-blocked_by: [TASK-9fbc591772ec, TASK-85fc3927b3f8, TASK-14c5ea267528, TASK-9fc553cb3783, TASK-f42202397726]
+blocked_by: [TASK-9fbc591772ec, TASK-85fc3927b3f8, TASK-14c5ea267528, TASK-9fc553cb3783, TASK-5dc4d62bd069]
 done_criteria: |
   Every Swift subcommand has a Rust equivalent verified on a device; install.sh, the releases and the docs ship and describe the Rust binary; the full flow new, dev, logs, crashes works on Linux, and on Windows per the outcome of the Windows research; the Swift implementation is marked deprecated in README.
 criteria_by: creator
 schema: 4
-version: 1
+version: 2
 ---
