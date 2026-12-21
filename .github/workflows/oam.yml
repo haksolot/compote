@@ -17,9 +17,12 @@ permissions:
 env:
   # The Swift that builds the server, the same on every host.
   SWIFT_VERSION: 6.4.4
-  # swift:6.4.4-jammy (amd64 and arm64): Ubuntu 22.04, so that the server runs on the oldest
-  # glibc compote's archives support.
+  # swift:6.4.4-jammy (amd64 and arm64), which only compiles: the Static Linux SDK below links
+  # musl in, so the server runs on any distribution.
   SWIFT_IMAGE: swift:6.4.4-jammy@sha256:4249be9d1cdb1bd41d99d0c47c3df8f8bbeb5e89d844ccbe5875c23eb38b43f7
+  # The Static Linux SDK of the same Swift, with the checksum swift.org publishes for it.
+  STATIC_SDK_URL: https://download.swift.org/swift-6.4.4-release/static-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
+  STATIC_SDK_SHA256: 3360d7f1266fa76c74dd5ab91faab000486d536b3fcebea7166e36580c398e2c
 
 jobs:
   build:
@@ -60,8 +63,10 @@ jobs:
       - name: Build (Linux)
         if: matrix.os == 'linux'
         run: |
-          docker run --rm -e HOST_IDS="$(id -u):$(id -g)" -v "$PWD:/src" -w /src "$SWIFT_IMAGE" bash -euc '
+          docker run --rm -e HOST_IDS="$(id -u):$(id -g)" -e STATIC_SDK_URL -e STATIC_SDK_SHA256 \
+            -v "$PWD:/src" -w /src "$SWIFT_IMAGE" bash -euc '
             git config --global --add safe.directory "*"
+            swift sdk install "$STATIC_SDK_URL" --checksum "$STATIC_SDK_SHA256"
             ./scripts/build-oam.sh
             chown -R "$HOST_IDS" dist build
           '

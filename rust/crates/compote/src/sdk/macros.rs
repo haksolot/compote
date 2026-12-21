@@ -58,10 +58,19 @@ impl Archive {
     }
 
     /// The files taken from the archive.
-    fn files(&self) -> [&'static str; 2] {
-        [server_name(self.host.starts_with("windows")), "info.json"]
+    fn files(&self) -> Vec<&'static str> {
+        let windows = self.host.starts_with("windows");
+        let mut files = vec![server_name(windows), "info.json"];
+        if windows {
+            files.extend(RUNTIME);
+        }
+        files
     }
 }
+
+/// The Visual C++ runtime the Windows server loads, shipped beside it in its archive: Windows
+/// looks for DLLs in the executable's directory first.
+const RUNTIME: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
 
 fn server_name(windows: bool) -> &'static str {
     if windows {
@@ -128,8 +137,11 @@ pub fn install(dir: &Path, toolset: &Path) -> Result<()> {
     let server = server_name(cfg!(windows));
     let bin = toolset.join("bin");
     std::fs::create_dir_all(&bin)?;
-    std::fs::copy(dir.join(server), bin.join(server))
-        .with_context(|| format!("Could not copy {server} into {}", bin.display()))?;
+    let runtime: &[&str] = if cfg!(windows) { &RUNTIME } else { &[] };
+    for file in std::iter::once(&server).chain(runtime) {
+        std::fs::copy(dir.join(file), bin.join(file))
+            .with_context(|| format!("Could not copy {file} into {}", bin.display()))?;
+    }
     let plugins = toolset.join("plugins");
     std::fs::create_dir_all(&plugins)?;
     for module in &info.plugins {
@@ -166,18 +178,25 @@ mod tests {
     fn installs_the_server_and_its_stubs() {
         let server = server_name(cfg!(windows));
         let top = "OpenAppleMacrosServer-1.4.1-test";
-        let data = archive(&[
-            (&format!("{top}/LICENSE.md"), b"MIT"),
-            (&format!("{top}/{server}"), b"server"),
+        let runtime: &[&str] = if cfg!(windows) { &RUNTIME } else { &[] };
+        let mut members = vec![
+            (format!("{top}/LICENSE.md"), &b"MIT"[..]),
+            (format!("{top}/{server}"), b"server"),
             (
-                &format!("{top}/info.json"),
+                format!("{top}/info.json"),
                 br#"{"plugins":["PreviewsMacros","SwiftUIMacros"]}"#,
             ),
-        ]);
+        ];
+        for dll in runtime {
+            members.push((format!("{top}/{dll}"), b"dll"));
+        }
+        let members: Vec<(&str, &[u8])> = members.iter().map(|(p, d)| (p.as_str(), *d)).collect();
+        let data = archive(&members);
         let sha256 = super::super::llvm::hex(&Sha256::digest(&data));
         let dir = tempfile::tempdir().unwrap();
         let extracted = dir.path().join("oam");
-        let files = [server, "info.json"];
+        let mut files = vec![server, "info.json"];
+        files.extend(runtime);
         unpack_checked(&data, "oam.tar.gz", &sha256, &files, &extracted).unwrap();
 
         let toolset = dir.path().join("toolset");
@@ -186,6 +205,12 @@ mod tests {
             std::fs::read(toolset.join("bin").join(server)).unwrap(),
             b"server"
         );
+        for dll in runtime {
+            assert_eq!(
+                std::fs::read(toolset.join("bin").join(dll)).unwrap(),
+                b"dll"
+            );
+        }
         for module in ["PreviewsMacros", "SwiftUIMacros"] {
             let stub = toolset.join("plugins").join(stub_name(module));
             assert_eq!(std::fs::read(&stub).unwrap(), b"", "{}", stub.display());
