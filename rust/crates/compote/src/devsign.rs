@@ -18,7 +18,8 @@ struct Bundle {
     registered_id: String,
 }
 
-fn bundle_id(dir: &Path) -> Result<String> {
+/// The bundle ID of the bundle at `dir`, as its Info.plist has it.
+pub fn bundle_id(dir: &Path) -> Result<String> {
     let info = dir.join("Info.plist");
     plist::Value::from_file(&info)
         .with_context(|| format!("Could not read {}", info.display()))?
@@ -56,6 +57,22 @@ fn bundles(app: &Path, team_id: &str) -> Result<Vec<Bundle>> {
 /// with its profile's entitlements, as a development build is. Capabilities beyond what a
 /// team profile grants (app groups, iCloud...) are not registered yet.
 pub fn sign(app: &Path, udid: &str, device_name: &str) -> Result<()> {
+    prepare(app, udid, device_name)?.sign(app)
+}
+
+/// What signing an app for one device needs from Apple: the development certificate and a
+/// profile per bundle. Getting them takes a few requests; `compote dev --watch` gets them
+/// once and signs each rebuild with them.
+pub struct Signer {
+    certificate_der: Vec<u8>,
+    private_key_pem: Vec<u8>,
+    /// The bundles' paths and original bundle IDs, to tell whether a rebuild still matches.
+    bundles: Vec<(String, String)>,
+    plan: BTreeMap<String, BundleSigning>,
+}
+
+/// Registers the device `udid` and gets the certificate and profiles to sign `app` with.
+pub fn prepare(app: &Path, udid: &str, device_name: &str) -> Result<Signer> {
     let config = crate::paths::config_directory()?;
     let token = auth::token::saved(&config)?;
     let runtime = auth::runtime()?;
@@ -65,11 +82,8 @@ pub fn sign(app: &Path, udid: &str, device_name: &str) -> Result<()> {
         developer.register_device(udid, device_name).await?;
         eprintln!("Fetching the development certificate...");
         let identity = developer.certificate(confirm_revocation).await?;
-        let identity = compote_sign::SigningIdentity::new(
-            &identity.certificate_der,
-            &identity.private_key_pem,
-        )?;
         let mut plan = BTreeMap::new();
+        let mut originals = Vec::new();
         for bundle in bundles(app, &developer.team.team_id)? {
             eprintln!(
                 "Provisioning {} as {}...",
@@ -82,6 +96,7 @@ pub fn sign(app: &Path, udid: &str, device_name: &str) -> Result<()> {
                 )
                 .await?;
             let entitlements = compote_sign::profile_entitlements(&profile)?;
+            originals.push((bundle.path.clone(), bundle.original_id));
             plan.insert(
                 bundle.path,
                 BundleSigning {
@@ -91,10 +106,40 @@ pub fn sign(app: &Path, udid: &str, device_name: &str) -> Result<()> {
                 },
             );
         }
-        eprintln!("Signing {}...", app.display());
-        compote_sign::sign_app(app, &Identity::Certificate(Box::new(identity)), &plan)?;
-        Ok(())
+        Ok(Signer {
+            certificate_der: identity.certificate_der,
+            private_key_pem: identity.private_key_pem,
+            bundles: originals,
+            plan,
+        })
     })
+}
+
+impl Signer {
+    /// Whether `app`, freshly built, has the bundles this signer was prepared for.
+    pub fn covers(&self, app: &Path) -> Result<bool> {
+        let mut paths = vec![String::new()];
+        paths.extend(compote_sign::nested_bundles(app)?);
+        let mut found = Vec::new();
+        for path in paths.into_iter().filter(|p| !p.ends_with(".framework")) {
+            let dir = if path.is_empty() {
+                app.to_owned()
+            } else {
+                app.join(&path)
+            };
+            found.push((path, bundle_id(&dir)?));
+        }
+        Ok(found == self.bundles)
+    }
+
+    /// Signs `app` in place, rewriting its bundle IDs to the registered ones.
+    pub fn sign(&self, app: &Path) -> Result<()> {
+        let identity =
+            compote_sign::SigningIdentity::new(&self.certificate_der, &self.private_key_pem)?;
+        eprintln!("Signing {}...", app.display());
+        compote_sign::sign_app(app, &Identity::Certificate(Box::new(identity)), &self.plan)?;
+        Ok(())
+    }
 }
 
 /// At the team's certificate limit: lists the certificates and asks which to revoke.

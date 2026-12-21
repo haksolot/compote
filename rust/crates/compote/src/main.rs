@@ -5,6 +5,7 @@
 
 mod auth;
 mod build;
+mod dev;
 mod device;
 mod devsign;
 mod doctor;
@@ -13,6 +14,7 @@ mod paths;
 mod sdk;
 mod setup;
 mod toolchain;
+mod watch;
 
 use std::process::ExitCode;
 
@@ -91,9 +93,16 @@ enum Command {
     /// (for example com.yourname) and remembers it.
     New(NewArgs),
     /// Build and run the app in the current directory
+    ///
+    /// Builds the app, signs it for the device, installs it and launches it, then follows its
+    /// output, logs and crash report (same as `compote dev run`). With --watch, builds,
+    /// installs and relaunches it again each time a file of the project is saved.
+    #[command(args_conflicts_with_subcommands = true)]
     Dev {
         #[command(subcommand)]
-        command: DevCommand,
+        command: Option<DevCommand>,
+        #[command(flatten)]
+        run: dev::RunArgs,
     },
     /// Manage the Darwin SDK built from Xcode.xip
     Sdk {
@@ -177,6 +186,14 @@ enum AuthCommand {
 
 #[derive(Subcommand)]
 enum DevCommand {
+    /// Build and run iOS app
+    ///
+    /// Builds the app in the current directory, signs it for the device, installs it and
+    /// launches it, then follows its output, logs and crash report until it exits or Ctrl-C
+    /// is pressed. With --watch, builds, installs and relaunches it again each time a file of
+    /// the project is saved: saves made during a build start one more build once it ends, and
+    /// a failed build waits for the next save.
+    Run(dev::RunArgs),
     /// Build iOS app
     ///
     /// Builds the Swift package in the current directory into compote/<Product>.app.
@@ -201,7 +218,7 @@ struct SignArgs {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-enum Configuration {
+pub enum Configuration {
     Debug,
     Release,
 }
@@ -254,7 +271,20 @@ fn main() -> ExitCode {
             skip_setup: args.skip_setup,
         }),
         Command::Dev {
-            command: DevCommand::Build(args),
+            command: None,
+            run: args,
+        }
+        | Command::Dev {
+            command: Some(DevCommand::Run(args)),
+            ..
+        } => match dev::run(args) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::FAILURE,
+            Err(error) => Err(error),
+        },
+        Command::Dev {
+            command: Some(DevCommand::Build(args)),
+            ..
         } => {
             let options = build::BuildOptions {
                 release: matches!(args.configuration, Configuration::Release),
@@ -267,7 +297,8 @@ fn main() -> ExitCode {
             })
         }
         Command::Dev {
-            command: DevCommand::Sign(args),
+            command: Some(DevCommand::Sign(args)),
+            ..
         } => devsign::sign(&args.app, &args.udid, &args.device_name)
             .map(|()| println!("Signed {}", args.app.display())),
         Command::Sdk { command } => match command {

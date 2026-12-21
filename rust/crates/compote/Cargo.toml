@@ -42,6 +42,9 @@ rpassword = "7"
 # Same versions as isideload, whose certificate types they convert.
 rsa = { version = "0.9", features = ["pem"] }
 x509-cert = "0.2"
+# compote dev --watch: inotify, ReadDirectoryChangesW and FSEvents behind one API, with no
+# program to install (ADR-4d50, ADR-594c).
+notify = "8"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "signal"] }
 tungstenite = "0.30"

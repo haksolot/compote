@@ -115,7 +115,7 @@ impl Target {
         }
     }
 
-    fn describe(&self) -> String {
+    pub fn describe(&self) -> String {
         format!(
             "{} ({}, udid: {})",
             self.name,
@@ -139,7 +139,7 @@ pub fn matching(devices: Vec<Device>, udid: Option<&str>) -> Vec<Device> {
 
 /// The device to use, over USB or Wi-Fi. Waits until one is reachable, and asks which one
 /// when several are.
-async fn target(connection: &ConnectionArgs, config: &Path) -> Result<Target> {
+pub async fn target(connection: &ConnectionArgs, config: &Path) -> Result<Target> {
     connection.validate()?;
     let transport = match connection.host {
         Some(_) => Transport::Network,
@@ -194,7 +194,7 @@ fn choose(mut devices: Vec<Target>) -> Result<Target> {
     }
 }
 
-async fn connect(target: &Target, config: &Path) -> Result<Link> {
+pub async fn connect(target: &Target, config: &Path) -> Result<Link> {
     if target.wifi {
         Link::wifi(config, Some(&target.udid), None).await
     } else {
@@ -204,7 +204,7 @@ async fn connect(target: &Target, config: &Path) -> Result<Link> {
 
 /// Runs the device command `command` makes on its own runtime, with the device library's
 /// errors on one line.
-fn run<T, F>(command: impl FnOnce() -> F + Send + 'static) -> Result<T>
+pub fn run<T, F>(command: impl FnOnce() -> F + Send + 'static) -> Result<T>
 where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T>>,
@@ -379,6 +379,7 @@ pub fn launch(args: LaunchArgs) -> Result<bool> {
                 crash_directory: PathBuf::from("."),
                 arguments: args.args,
                 show_framework_logs: false,
+                watching: false,
             };
             return runner.run(&mut link, &apps).await;
         }
@@ -404,17 +405,47 @@ pub struct AppRunner {
     pub crash_directory: PathBuf,
     pub arguments: Vec<String>,
     pub show_framework_logs: bool,
+    /// Under `compote dev --watch`, where Ctrl-C stops watching rather than following.
+    pub watching: bool,
+}
+
+/// How following an app stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunEnd {
+    /// Ctrl-C: the app keeps running.
+    Detached,
+    /// The app exited by itself.
+    Exited,
+    /// The app crashed; its report was shown.
+    Crashed,
 }
 
 impl AppRunner {
     /// Returns false when the app crashed.
     pub async fn run(&self, link: &mut Link, apps: &[compote_device::apps::App]) -> Result<bool> {
+        Ok(self.follow(link, apps).await? != RunEnd::Crashed)
+    }
+
+    /// Launches the app and follows it until it exits or Ctrl-C is pressed.
+    pub async fn follow(
+        &self,
+        link: &mut Link,
+        apps: &[compote_device::apps::App],
+    ) -> Result<RunEnd> {
         let process = executable(select(&self.bundle_id, apps)?)?;
         // Reports already on the device, so that only a new one is shown afterwards.
         let previous = link.crashes(Some(&process)).await.unwrap_or_default();
         link.ensure_ddi(None, no_events).await?;
 
-        eprintln!("Launching {process}. Press Ctrl-C to stop following it; the app keeps running.");
+        if self.watching {
+            eprintln!(
+                "Launching {process}. Watching for changes; press Ctrl-C to stop (the app keeps running)."
+            );
+        } else {
+            eprintln!(
+                "Launching {process}. Press Ctrl-C to stop following it; the app keeps running."
+            );
+        }
         let logs = follow_logs(link.clone(), process.clone(), self.show_framework_logs);
         let launch = link.launch(&self.bundle_id, &self.arguments, false, no_events);
         // The logs run until the launch ends; they stop with it, even after an error.
@@ -423,18 +454,18 @@ impl AppRunner {
             _ = async { let _ = logs.await; std::future::pending::<()>().await } => unreachable!(),
         };
         if launched.end != LaunchEnd::Exited {
-            return Ok(true);
+            return Ok(RunEnd::Detached);
         }
 
         eprintln!("{process} exited.");
         let Some((summary, path)) = self.new_crash_report(link, &process, &previous).await? else {
-            return Ok(true);
+            return Ok(RunEnd::Exited);
         };
         println!();
         println!("{summary}");
         println!();
         eprintln!("Full report: {}", path.display());
-        Ok(false)
+        Ok(RunEnd::Crashed)
     }
 
     /// iOS writes the report a moment after the process dies: wait a few seconds for it.
