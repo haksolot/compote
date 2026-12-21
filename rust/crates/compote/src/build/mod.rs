@@ -174,12 +174,6 @@ impl Project {
     }
 }
 
-pub fn swift_executable() -> PathBuf {
-    std::env::var_os("COMPOTE_SWIFT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("swift"))
-}
-
 pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     let project = Project::discover(directory, options.environment.as_deref())?;
     let sdk = DarwinSdk::installed()?;
@@ -191,7 +185,7 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     }
     let arch = triple.split('-').next().unwrap_or("arm64");
 
-    let swift = swift_executable();
+    let swift = crate::toolchain::resolve();
     let package = PackageDescription::load(&swift, &project.manifest_dir)?;
     let plans = project.plans(&package)?;
     let deployment_target = package

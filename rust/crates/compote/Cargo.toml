@@ -22,6 +22,12 @@ xz2 = "0.1.7"
 # compote's ld64.lld release (sdk/llvm.rs): a .tar.gz checked against a pinned SHA-256.
 sha2 = "0.10"
 tar = "0.4"
+# The Swift toolchain for Windows (toolchain/windows.rs): swift.org's installer is a WiX bundle
+# of cabinets holding Windows Installer packages, unpacked here without installing them.
+cab = "0.6"
+msi = "0.11"
+# LZX, which swift.org's cabinets use, decompressed in one pass (toolchain/cab.rs).
+lzxd = "0.2"
 ureq = "3"
 compote-anisette = { path = "../compote-anisette" }
 # Devices: list, launch, logs, crash reports (ADR-b2de).
