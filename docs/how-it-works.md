@@ -30,6 +30,28 @@ pinned in the source, and keeps the linker in the cache for later installs.
 | File | Source | Size |
 |---|---|---|
 | `ld64.lld` (and `llvm-lib.exe` on Windows), LLD 23.1.7 | compote's `lld-23.1.7` GitHub release | 24 to 33 MB |
+| `OpenAppleMacrosServer`, OpenAppleMacros 1.4.1 | compote's `oam-1.4.1` GitHub release (not published yet) | a few MB |
+
+### Apple's macros
+
+SwiftUI's `@State`, `#Preview`, `@Entry` and the other macros of Apple's SDKs are
+implemented by plugins that only run on macOS: without a replacement, a SwiftUI app using
+them fails with "plugin for module 'SwiftUIMacros' not found". compote uses
+[OpenAppleMacros](https://github.com/xtool-org/OpenAppleMacros) (MIT), which reimplements them
+in one executable, `OpenAppleMacrosServer`, that swiftc runs as an external plugin server.
+`scripts/build-oam.sh` builds it from the OpenAppleMacros tag pinned in the script (version
+and commit) with the Swift runtime linked in statically, and the `Macros` workflow
+(`.github/workflows/oam.yml`, run by hand) publishes it for Windows x86_64 and Linux x86_64
+and aarch64 as the release `oam-<version>`, with a `SHA256SUMS` file. Bumping OpenAppleMacros
+is changing `OAM_VERSION` and `OAM_COMMIT` in the script, running the workflow with publish,
+then changing `VERSION` and the SHA-256s in `rust/crates/compote/src/sdk/macros.rs`.
+
+`compote sdk install` downloads the archive for the machine once the SHA-256s are pinned in
+the source, puts the server in the SDK's `toolset/bin` and an empty stub per macro module
+(`<Module>.dll` on Windows, `lib<Module>.so` on Linux) in `toolset/plugins`, and the build
+passes `-external-plugin-path` to swiftc when the server is there. Until the release exists,
+compote installs no server by itself: give one with `compote sdk install --toolset <dir>` (a
+directory with `bin/ld64.lld` and `bin/OpenAppleMacrosServer`, and the stubs in `plugins/`).
 
 ## Local Anisette
 
@@ -90,7 +112,7 @@ log, and crash reports from the device's crash report service, all read by `comp
 | `~/.config/compote/data/` | Login token, Anisette provisioning state, team data. Readable only by you. |
 | `~/.config/compote/darwin.xtoolsdk/` | The iOS SDK (~7 GB). |
 | `~/.config/compote/devices/<udid>/` | The device's Remote Pairing record, saved by `compote wifi enable`, and the address it last answered at over Wi-Fi. Readable only by you. |
-| `~/.cache/compote/` | Anisette runtime files (~100 MB), the developer disk image (~17 MB) and the linker (~60 to 90 MB). Safe to delete; downloaded again when needed. |
+| `~/.cache/compote/` | Anisette runtime files (~100 MB), the developer disk image (~17 MB), the linker (~60 to 90 MB) and the macro server. Safe to delete; downloaded again when needed. |
 | `<project>/compote/crashes/` | Crash reports saved by `compote dev`. |
 | `<project>/compote/` | Build output. |
 

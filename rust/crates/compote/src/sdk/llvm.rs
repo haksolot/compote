@@ -74,36 +74,35 @@ pub fn ensure(archive: &Archive) -> Result<PathBuf> {
     if complete && std::fs::read_to_string(&stamp).is_ok_and(|s| s.trim() == archive.sha256) {
         return Ok(dir);
     }
-    println!("[Downloading] {}", archive.url());
-    let mut data = Vec::new();
-    ureq::get(&archive.url())
-        .call()
-        .with_context(|| format!("Could not download {}", archive.url()))?
-        .into_body()
-        .into_reader()
-        .take(MAX_ARCHIVE)
-        .read_to_end(&mut data)
-        .with_context(|| format!("Could not download {}", archive.url()))?;
+    let data = download(&archive.url(), MAX_ARCHIVE)?;
     install(&data, archive, &dir)?;
     Ok(dir)
 }
 
 /// Checks `data` against the archive's SHA-256, then writes its files into `dir`.
 pub fn install(data: &[u8], archive: &Archive, dir: &Path) -> Result<()> {
+    unpack_checked(data, &archive.name(), archive.sha256, archive.files, dir)
+}
+
+/// Checks the `.tar.gz` `data` (called `name`) against `sha256`, then replaces `dir` with the
+/// `files` of its top directory and a `.sha256` stamp.
+pub(super) fn unpack_checked(
+    data: &[u8],
+    name: &str,
+    sha256: &str,
+    files: &[&str],
+    dir: &Path,
+) -> Result<()> {
     let actual = hex(&Sha256::digest(data));
-    if actual != archive.sha256 {
-        bail!(
-            "{} has SHA-256 {actual}, expected {}",
-            archive.name(),
-            archive.sha256
-        );
+    if actual != sha256 {
+        bail!("{name} has SHA-256 {actual}, expected {sha256}");
     }
     if dir.symlink_metadata().is_ok() {
         std::fs::remove_dir_all(dir)
             .with_context(|| format!("Could not remove {}", dir.display()))?;
     }
     std::fs::create_dir_all(dir).with_context(|| format!("Could not create {}", dir.display()))?;
-    let mut missing: Vec<&str> = archive.files.to_vec();
+    let mut missing: Vec<&str> = files.to_vec();
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(data));
     for entry in tar.entries()? {
         let mut entry = entry?;
@@ -118,13 +117,28 @@ pub fn install(data: &[u8], archive: &Archive, dir: &Path) -> Result<()> {
             .with_context(|| format!("Could not write {}", target.display()))?;
     }
     if !missing.is_empty() {
-        bail!("{} has no {}", archive.name(), missing.join(", "));
+        bail!("{name} has no {}", missing.join(", "));
     }
-    std::fs::write(dir.join(".sha256"), archive.sha256)?;
+    std::fs::write(dir.join(".sha256"), sha256)?;
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
+/// Downloads `url`, at most `max` bytes.
+pub(super) fn download(url: &str, max: u64) -> Result<Vec<u8>> {
+    println!("[Downloading] {url}");
+    let mut data = Vec::new();
+    ureq::get(url)
+        .call()
+        .with_context(|| format!("Could not download {url}"))?
+        .into_body()
+        .into_reader()
+        .take(max)
+        .read_to_end(&mut data)
+        .with_context(|| format!("Could not download {url}"))?;
+    Ok(data)
+}
+
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
