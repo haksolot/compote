@@ -1,0 +1,258 @@
+//! `install`, `uninstall` and `wifi enable|status`, with the options and output of the Swift
+//! ones (InstallCommand, UninstallCommand, WifiCommand in swift/Sources/XToolSupport).
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Subcommand};
+use compote_device::store::WifiStatus;
+
+use super::{ConnectionArgs, connect, run, select, target};
+use crate::devsign;
+
+// MARK: - install
+
+#[derive(Args)]
+pub struct InstallArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    /// The path to a custom app/ipa to install
+    path: PathBuf,
+}
+
+/// Signs a copy of the `.app` or `.ipa` for the device with the saved Apple ID and installs
+/// it. The file given is left as it is. Returns false when the install failed, after saying
+/// why.
+pub fn install(args: InstallArgs) -> Result<bool> {
+    let config = compote_device::default_config_dir()?;
+    let source = args.path.clone();
+    if !source.exists() {
+        bail!("{} does not exist", source.display());
+    }
+    // Fails early, before a device is looked for, when nobody is logged in.
+    crate::auth::token::saved(&crate::paths::config_directory()?)?;
+
+    let device = {
+        let config = config.clone();
+        let connection = args.connection.clone();
+        run(move || async move { target(&connection, &config).await })?
+    };
+    println!("Installing to device: {}", device.describe());
+
+    let staging = Staging::new()?;
+    let app = staging.app_from(&source)?;
+    devsign::sign(&app, &device.udid, &device.name)?;
+
+    let result = run(move || async move {
+        let mut link = connect(&device, &config).await?;
+        link.install(&app, progress).await
+    });
+    match result {
+        Ok(()) => {
+            println!("\nSuccessfully installed!");
+            Ok(true)
+        }
+        Err(error) => {
+            println!("\nError: {error:#}");
+            Ok(false)
+        }
+    }
+}
+
+fn progress(percent: u64) {
+    eprint!("\rInstalling... {percent}%");
+    let _ = std::io::stderr().flush();
+}
+
+/// A temporary directory holding the copy of the app that is signed, removed when dropped.
+struct Staging {
+    dir: PathBuf,
+}
+
+impl Staging {
+    fn new() -> Result<Self> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("compote-install-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("Could not create {}", dir.display()))?;
+        Ok(Self { dir })
+    }
+
+    /// Copies the `.app` at `source`, or the one in the `.ipa` at `source`, into the
+    /// staging directory, and returns its path there.
+    fn app_from(&self, source: &Path) -> Result<PathBuf> {
+        if source.is_dir() {
+            let name = source
+                .file_name()
+                .with_context(|| format!("{} has no file name", source.display()))?;
+            let app = self.dir.join(name);
+            crate::sdk::extract::copy_tree(source, &app)?;
+            return Ok(app);
+        }
+        let file = std::fs::File::open(source)
+            .with_context(|| format!("Could not open {}", source.display()))?;
+        let mut archive = zip::ZipArchive::new(file)
+            .with_context(|| format!("{} is neither an .app nor an .ipa", source.display()))?;
+        archive
+            .extract(&self.dir)
+            .with_context(|| format!("Could not extract {}", source.display()))?;
+        payload_app(&self.dir.join("Payload"))
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The one `.app` in an ipa's `Payload` folder.
+fn payload_app(payload: &Path) -> Result<PathBuf> {
+    let mut apps = std::fs::read_dir(payload)
+        .with_context(|| format!("The ipa has no {} folder", payload.display()))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|e| e == "app") && path.is_dir());
+    match (apps.next(), apps.next()) {
+        (Some(app), None) => Ok(app),
+        (None, _) => bail!("The ipa has no app in Payload/"),
+        (Some(_), Some(_)) => bail!("The ipa has more than one app in Payload/"),
+    }
+}
+
+// MARK: - uninstall
+
+#[derive(Args)]
+pub struct UninstallArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    /// The app to uninstall: bundle ID or executable name
+    bundle_id: String,
+}
+
+pub fn uninstall(args: UninstallArgs) -> Result<()> {
+    let config = compote_device::default_config_dir()?;
+    run(move || async move {
+        let device = target(&args.connection, &config).await?;
+        let mut link = connect(&device, &config).await?;
+        let apps = link.apps().await?;
+        let app = select(&args.bundle_id, &apps)?.bundle_id.clone();
+        link.uninstall(&app).await?;
+        println!("Uninstalled {app}.");
+        Ok(())
+    })
+}
+
+// MARK: - wifi
+
+#[derive(Subcommand)]
+pub enum WifiCommand {
+    /// Pair a device on USB for Wi-Fi
+    ///
+    /// Allows network connections on the device and saves a Remote Pairing record, readable
+    /// only by you, in compote's config directory. Running it again is harmless.
+    Enable {
+        /// UDID of the device. Defaults to the only device on USB.
+        #[arg(short, long)]
+        udid: Option<String>,
+    },
+    /// Show which devices are paired for Wi-Fi
+    Status,
+}
+
+pub fn wifi(command: WifiCommand) -> Result<()> {
+    let config = compote_device::default_config_dir()?;
+    match command {
+        WifiCommand::Enable { udid } => run(move || async move {
+            let (udid, record) = compote_device::wifi::enable(udid.as_deref(), &config).await?;
+            println!("{udid} is paired for Wi-Fi.\nRecord: {}", record.display());
+            Ok(())
+        }),
+        WifiCommand::Status => run(move || async move {
+            let statuses = compote_device::wifi::statuses(&config).await;
+            println!("{}", describe_wifi(&statuses).join("\n"));
+            Ok(())
+        }),
+    }
+}
+
+/// One line per device, as `compote wifi status` prints them.
+pub fn describe_wifi(statuses: &[WifiStatus]) -> Vec<String> {
+    if statuses.is_empty() {
+        return vec![
+            "No device is paired for Wi-Fi. Plug one in and run compote wifi enable.".to_owned(),
+        ];
+    }
+    statuses
+        .iter()
+        .map(|status| {
+            let on_usb = status.network_connections.is_some();
+            match (status.paired, status.network_connections) {
+                (true, Some(false)) => format!(
+                    "{}: paired, but network connections are off (on USB; run compote wifi enable)",
+                    status.udid
+                ),
+                (true, _) => format!(
+                    "{}: paired for Wi-Fi{}",
+                    status.udid,
+                    if on_usb { " (on USB)" } else { "" }
+                ),
+                (false, _) => format!(
+                    "{}: not paired for Wi-Fi (on USB; run compote wifi enable)",
+                    status.udid
+                ),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(udid: &str, paired: bool, network: Option<bool>) -> WifiStatus {
+        WifiStatus {
+            udid: udid.to_owned(),
+            paired,
+            network_connections: network,
+        }
+    }
+
+    #[test]
+    fn wifi_status_lines_match_the_swift_ones() {
+        assert_eq!(
+            describe_wifi(&[]),
+            ["No device is paired for Wi-Fi. Plug one in and run compote wifi enable."]
+        );
+        assert_eq!(
+            describe_wifi(&[
+                status("A", true, None),
+                status("B", true, Some(true)),
+                status("C", true, Some(false)),
+                status("D", false, Some(false)),
+            ]),
+            [
+                "A: paired for Wi-Fi",
+                "B: paired for Wi-Fi (on USB)",
+                "C: paired, but network connections are off (on USB; run compote wifi enable)",
+                "D: not paired for Wi-Fi (on USB; run compote wifi enable)",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_app_of_an_ipa_is_the_one_in_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = dir.path().join("Payload");
+        assert!(payload_app(&payload).is_err());
+        std::fs::create_dir_all(payload.join("Hello.app")).unwrap();
+        std::fs::write(payload.join("notes.txt"), "").unwrap();
+        assert_eq!(payload_app(&payload).unwrap(), payload.join("Hello.app"));
+        std::fs::create_dir_all(payload.join("Other.app")).unwrap();
+        assert!(payload_app(&payload).is_err());
+    }
+}

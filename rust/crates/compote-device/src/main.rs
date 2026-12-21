@@ -13,10 +13,12 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use compote_device::{
-    HOST_NAME, apps, block_on, ddi_mounted, ddi_mounted_rsd, default_config_dir, describe_error,
-    device_name, devices, discovery, ensure_ddi, ensure_ddi_rsd, flush_reports_rsd, launch,
-    launch_through, list_crashes, list_devices, lockdown_session, mirror, parse_host, pull_reports,
-    remote_tunnel, select_reports, store, usbmuxd_provider, watches, wifi_target,
+    apps, block_on, ddi_mounted, ddi_mounted_rsd, default_config_dir, describe_error, device_name,
+    devices, discovery, ensure_ddi, ensure_ddi_rsd, flush_reports_rsd, launch, launch_through,
+    list_crashes, list_devices, lockdown_session, mirror, parse_host, pull_reports, remote_tunnel,
+    select_reports, usbmuxd_provider, watches, wifi,
+    wifi::{WIFI_DOMAIN, WIFI_KEY},
+    wifi_target,
 };
 use idevice::{
     IdeviceService, RsdService,
@@ -26,11 +28,9 @@ use idevice::{
     installation_proxy::InstallationProxyClient,
     lockdown::LockdownClient,
     provider::{IdeviceProvider, RsdProvider},
-    remote_pairing::{RemotePairingLockdownService, RpPairingFile},
     rsd::RsdHandshake,
     syslog_relay::SyslogRelayClient,
     tcp::handle::AdapterHandle,
-    usbmuxd::{UsbmuxdAddr, UsbmuxdConnection},
     utils::installation::{install_package_with_callback, install_package_with_callback_rsd},
 };
 use tokio::io::AsyncWriteExt;
@@ -350,9 +350,6 @@ async fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-const WIFI_DOMAIN: &str = "com.apple.mobile.wireless_lockdown";
-const WIFI_KEY: &str = "EnableWifiConnections";
-
 /// Runs `command` through the CoreDevice tunnel opened over Wi-Fi.
 async fn run_wifi(
     command: Command,
@@ -560,70 +557,13 @@ fn event(json: serde_json::Value) {
 }
 
 async fn wifi_enable(udid: Option<&str>, config: &Path) -> Result<()> {
-    let provider = usbmuxd_provider(udid)
-        .await
-        .context("plug the device in with a USB cable to pair it for Wi-Fi")?;
-    let mut lockdown = lockdown_session(&provider).await?;
-    let udid = lockdown
-        .get_value(Some("UniqueDeviceID"), None)
-        .await?
-        .as_string()
-        .context("the device didn't give its UDID")?
-        .to_string();
-    lockdown
-        .set_value(WIFI_KEY, plist::Value::Boolean(true), Some(WIFI_DOMAIN))
-        .await
-        .context("enabling network connections")?;
-    drop(lockdown);
-
-    // Reuse the saved record: the device then only verifies it instead of pairing anew.
-    let existing = match store::remote_pairing_path(config, &udid) {
-        Some(path) => RpPairingFile::read_from_file(&path).await.ok(),
-        None => None,
-    };
-    let mut record = existing.unwrap_or_else(|| RpPairingFile::generate(HOST_NAME));
-    let service = RemotePairingLockdownService::connect(&provider)
-        .await
-        .context("can't reach the device's pairing service (needs iOS 17 or later)")?;
-    let mut client = service.into_client(HOST_NAME)?;
-    // Over USB the device trusts the cable: the code is fixed (as in idevice's tools).
-    client
-        .connect(&mut record, async || "000000".to_string())
-        .await
-        .context("pairing for Wi-Fi")?;
-    let path = store::save_remote_pairing(config, &udid, &record.to_bytes())?;
+    let (udid, path) = wifi::enable(udid, config).await?;
     event(serde_json::json!({ "event": "wifi-enabled", "udid": udid, "record": path }));
     Ok(())
 }
 
 async fn wifi_status(config: &Path) -> Result<()> {
-    let paired = store::paired_devices(config);
-    let mut attached: Vec<(String, Option<bool>)> = Vec::new();
-    // No usbmuxd (or no device) just means nothing is on USB.
-    if let Ok(mut usbmuxd) = UsbmuxdConnection::default().await
-        && let Ok(devices) = usbmuxd.get_devices().await
-    {
-        for device in devices {
-            if attached.iter().any(|(udid, _)| *udid == device.udid) {
-                continue;
-            }
-            let provider = device.to_provider(UsbmuxdAddr::default(), "compote-device");
-            let setting = async {
-                let mut lockdown = lockdown_session(&provider).await?;
-                anyhow::Ok(
-                    lockdown
-                        .get_value(Some(WIFI_KEY), Some(WIFI_DOMAIN))
-                        .await?
-                        .as_boolean(),
-                )
-            };
-            attached.push((device.udid.clone(), setting.await.ok().flatten()));
-        }
-    }
-    println!(
-        "{}",
-        serde_json::to_string(&store::wifi_statuses(&paired, &attached))?
-    );
+    println!("{}", serde_json::to_string(&wifi::statuses(config).await)?);
     Ok(())
 }
 
