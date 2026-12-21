@@ -280,6 +280,19 @@ async fn run(cli: Cli) -> Result<()> {
             }
             let wifi = lockdown.get_value(Some(WIFI_KEY), Some(WIFI_DOMAIN)).await;
             println!("{WIFI_KEY}: {:?}", wifi.ok().and_then(|v| v.as_boolean()));
+            // Read by `compote doctor`; absent before iOS 16, printed `?` then.
+            let developer_mode = lockdown
+                .get_value(
+                    Some("DeveloperModeStatus"),
+                    Some("com.apple.security.mac.amfi"),
+                )
+                .await
+                .ok()
+                .and_then(|v| v.as_boolean());
+            println!(
+                "DeveloperModeStatus: {}",
+                developer_mode.map_or("?".to_owned(), |b| b.to_string())
+            );
         }
         Command::Apps => {
             let mut proxy = InstallationProxyClient::connect(provider).await?;
