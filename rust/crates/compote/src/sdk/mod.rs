@@ -5,6 +5,7 @@ pub mod cpio;
 pub mod extract;
 pub mod filter;
 pub mod llvm;
+pub mod macros;
 pub mod pbzx;
 pub mod toolset;
 pub mod xar;
@@ -46,6 +47,12 @@ pub fn install(options: &InstallOptions) -> Result<()> {
     let toolset = match &options.toolset {
         Some(dir) => toolset::Source::Directory(dir.clone()),
         None => toolset::Source::find()?,
+    };
+    // Likewise compote's OpenAppleMacrosServer for this host, when its release is pinned; a
+    // --toolset directory brings its own.
+    let macros = match (&options.toolset, macros::for_host()) {
+        (None, Some(archive)) if !options.dry_run => Some(macros::ensure(archive)?),
+        _ => None,
     };
 
     let staging = config.join(format!("{BUNDLE}.tmp"));
@@ -95,6 +102,9 @@ pub fn install(options: &InstallOptions) -> Result<()> {
 
     let finish = || -> Result<DarwinSdk> {
         toolset.install(&staging.join("toolset"))?;
+        if let Some(dir) = &macros {
+            macros::install(dir, &staging.join("toolset"))?;
+        }
         std::fs::write(staging.join("slim-marker"), b"")?;
         std::fs::write(
             staging.join("darwin-sdk-version.txt"),

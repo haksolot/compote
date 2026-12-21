@@ -181,8 +181,8 @@ impl DarwinSdk {
             "-Xfrontend".into(),
             "-enable-cross-import-overlays".into(),
         ];
-        // OpenAppleMacrosServer reimplements Apple's proprietary macros. There is no build of
-        // it for Windows: without it, #Preview and the other Apple macros do not expand.
+        // OpenAppleMacrosServer reimplements Apple's proprietary macros (sdk/macros.rs): without
+        // it, @State, #Preview and the other Apple macros do not expand.
         let macros = bin.join(format!("OpenAppleMacrosServer{exe}"));
         if macros.is_file() {
             options.push("-external-plugin-path".into());

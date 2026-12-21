@@ -5,7 +5,7 @@ slug: compote-needs-nothing-installed-beside-it
 title: compote needs nothing installed beside it
 created: 2026-12-21T10:23:30Z
 author: seanl@sean-laptop
-status: proposed
+status: accepted
 scope:
   - rust/**
   - swift/Sources/**
@@ -14,8 +14,13 @@ scope:
   - docs/**
 constraint: |
   compote requires no program or service installed beside it, except Apple's services, files whose licence forbids redistribution (fetched from their owner for the user), and what the operating system owns; everything else is carried in compote's binaries or downloaded by compote itself as pinned, checked files.
+ratified: c01f8c439915
+anchor: 58814285d8264dad4a9867eabf9e5f2e431e6b14
+verified:
+  - by: seanl@sean-laptop
+    at: 2026-12-21T10:53:25Z
 schema: 4
-version: 1
+version: 2
 ---
 
 ## Context

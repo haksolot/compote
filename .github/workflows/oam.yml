@@ -1,0 +1,115 @@
+name: Macros
+
+# Builds OpenAppleMacrosServer from the OpenAppleMacros tag pinned in scripts/build-oam.sh, for
+# Windows x86_64 and Linux x86_64 and aarch64. Run by hand only: with publish, the archives
+# and their SHA-256 sums become the GitHub Release oam-<OpenAppleMacros version>.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the archives as the release oam-<OpenAppleMacros version>
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  # The Swift that builds the server, the same on every host.
+  SWIFT_VERSION: 6.4.4
+  # swift:6.4.4-jammy (amd64 and arm64), which only compiles: the Static Linux SDK below links
+  # musl in, so the server runs on any distribution.
+  SWIFT_IMAGE: swift:6.4.4-jammy@sha256:4249be9d1cdb1bd41d99d0c47c3df8f8bbeb5e89d844ccbe5875c23eb38b43f7
+  # The Static Linux SDK of the same Swift, with the checksum swift.org publishes for it.
+  STATIC_SDK_URL: https://download.swift.org/swift-6.4.4-release/static-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
+  STATIC_SDK_SHA256: 3360d7f1266fa76c74dd5ab91faab000486d536b3fcebea7166e36580c398e2c
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }} ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            os: windows
+            arch: x86_64
+          - runner: ubuntu-24.04
+            os: linux
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            os: linux
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      # The Swift for Windows installer from swift.org (v0.5.1 of the action, by commit).
+      - name: Install Swift (Windows)
+        if: matrix.os == 'windows'
+        uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f
+        with:
+          swift-version: swift-${{ env.SWIFT_VERSION }}-release
+          swift-build: ${{ env.SWIFT_VERSION }}-RELEASE
+
+      - name: Build (Windows)
+        if: matrix.os == 'windows'
+        run: ./scripts/build-oam.sh
+
+      - name: Build (Linux)
+        if: matrix.os == 'linux'
+        run: |
+          docker run --rm -e HOST_IDS="$(id -u):$(id -g)" -e STATIC_SDK_URL -e STATIC_SDK_SHA256 \
+            -v "$PWD:/src" -w /src "$SWIFT_IMAGE" bash -euc '
+            git config --global --add safe.directory "*"
+            swift sdk install "$STATIC_SDK_URL" --checksum "$STATIC_SDK_SHA256"
+            ./scripts/build-oam.sh
+            chown -R "$HOST_IDS" dist build
+          '
+
+      - name: Check the archive
+        run: |
+          mkdir check
+          tar -xzf dist/OpenAppleMacrosServer-*.tar.gz -C check --strip-components=1
+          ls -l check
+          cat check/info.json
+          ./check/OpenAppleMacrosServer </dev/null
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: oam-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish
+    if: inputs.publish
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: oam-*
+          merge-multiple: true
+          path: dist
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^OAM_VERSION=//p' scripts/build-oam.sh)
+          cd dist
+          sha256sum OpenAppleMacrosServer-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "oam-$version" OpenAppleMacrosServer-*.tar.gz SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "OpenAppleMacrosServer $version" \
+            --notes "OpenAppleMacrosServer from xtool-org/OpenAppleMacros v$version (MIT), built by scripts/build-oam.sh at $GITHUB_SHA with Swift $SWIFT_VERSION."

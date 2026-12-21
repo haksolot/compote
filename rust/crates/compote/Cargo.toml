@@ -19,11 +19,10 @@ base64 = "0.22"
 # Reading Xcode.xip: the xar table of contents is zlib, its chunks xz.
 flate2 = "1"
 xz2 = "0.1.7"
-# The pinned LLVM linker for Windows (sdk/llvm.rs): a .tar.zst read from the download.
+# compote's ld64.lld release (sdk/llvm.rs): a .tar.gz checked against a pinned SHA-256.
 sha2 = "0.10"
 tar = "0.4"
 ureq = "3"
-zstd = "0.13"
 compote-anisette = { path = "../compote-anisette" }
 compote-sign = { path = "../compote-sign" }
 # GrandSlam login and the Xcode developer API. No keyring: compote keeps its files itself.
