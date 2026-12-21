@@ -5,7 +5,7 @@ slug: compote-setup-installs-a-pinned-swift-toolchain
 title: compote setup installs a pinned Swift toolchain itself, with what host builds need
 created: 2026-12-21T10:23:59Z
 author: seanl@sean-laptop
-status: open
+status: in_progress
 scope:
   - rust/crates/compote/**
   - scripts/**
@@ -17,7 +17,7 @@ done_criteria: |
 criteria_by: creator
 verify: [rust-test]
 schema: 4
-version: 1
+version: 2
 ---
 
 Follows ADR-4d50 (proposed 2026-12-21): compote needs nothing installed beside it.

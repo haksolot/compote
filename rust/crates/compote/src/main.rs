@@ -5,9 +5,16 @@
 
 mod auth;
 mod build;
+mod dev;
+mod device;
 mod devsign;
+mod doctor;
+mod new;
 mod paths;
 mod sdk;
+mod setup;
+mod toolchain;
+mod watch;
 
 use std::process::ExitCode;
 
@@ -23,10 +30,79 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Set up compote for iOS development
+    ///
+    /// Installs compote's Swift toolchain on Linux and Windows, authenticates with Apple if
+    /// needed, then adds the iOS SDK to SwiftPM.
+    ///
+    /// Equivalent to running `compote auth && compote sdk`
+    Setup,
+    /// Check that everything compote needs is ready
+    ///
+    /// Checks the Swift toolchain, usbmuxd, your Apple login, the iOS SDK and connected
+    /// devices, and tells you how to fix what's missing.
+    ///
+    /// Checking a device whose computer isn't trusted yet asks the iPhone to trust this
+    /// computer.
+    Doctor {
+        /// Check connected devices.
+        #[arg(long = "no-devices", action = clap::ArgAction::SetFalse)]
+        devices: bool,
+        /// Seconds to wait for devices to appear.
+        #[arg(long, default_value_t = 3.0)]
+        device_timeout: f64,
+    },
+    /// List devices
+    ///
+    /// Lists the devices plugged in with a cable, and the devices paired for Wi-Fi (with
+    /// compote wifi enable) that answer on the local network.
+    Devices(device::DevicesArgs),
+    /// Launch an installed app
+    ///
+    /// Launches the app and returns. With --console, follows its output, log messages and
+    /// crash report until it exits, like `compote dev`.
+    ///
+    /// The first launch downloads Apple's developer disk image (17 MB) and mounts it on the
+    /// device. The device must be unlocked.
+    Launch(device::LaunchArgs),
+    /// Stream an app's logs from a device
+    ///
+    /// Streams the device's system log, keeping only the lines of the chosen app. Without an
+    /// argument, the app is taken from compote.yml in the current directory.
+    ///
+    /// Messages written with Logger, os_log or NSLog appear here. Swift's print() writes to
+    /// the app's standard output, which iOS doesn't log. Messages that system frameworks log
+    /// inside the app are hidden unless you pass --frameworks.
+    ///
+    /// Press Ctrl-C to stop.
+    Logs(device::LogsArgs),
+    /// Show an app's crash reports from a device
+    ///
+    /// Lists the app's crash reports, newest first, and shows the latest one: what happened
+    /// and the crashed thread's backtrace. Without an argument, the app is taken from
+    /// compote.yml in the current directory.
+    ///
+    /// Reports are copied to the current directory, or the folder given with --out.
+    Crashes(device::CrashesArgs),
+    /// Create a new iOS app project
+    ///
+    /// Creates a Swift package ready to build with `compote dev`: app sources, compote.yml, a
+    /// git repository, editor support and a README.
+    ///
+    /// The bundle ID is <organization ID>.<name>. compote asks for your organization ID once
+    /// (for example com.yourname) and remembers it.
+    New(NewArgs),
     /// Build and run the app in the current directory
+    ///
+    /// Builds the app, signs it for the device, installs it and launches it, then follows its
+    /// output, logs and crash report (same as `compote dev run`). With --watch, builds,
+    /// installs and relaunches it again each time a file of the project is saved.
+    #[command(args_conflicts_with_subcommands = true)]
     Dev {
         #[command(subcommand)]
-        command: DevCommand,
+        command: Option<DevCommand>,
+        #[command(flatten)]
+        run: dev::RunArgs,
     },
     /// Manage the Darwin SDK built from Xcode.xip
     Sdk {
@@ -38,6 +114,30 @@ enum Command {
         #[command(subcommand)]
         command: Option<AuthCommand>,
     },
+}
+
+#[derive(Args)]
+struct NewArgs {
+    /// Project name. Letters, digits, '_' and '-'.
+    name: Option<String>,
+    /// Starting point.
+    #[arg(short, long, value_enum, default_value = "app")]
+    template: new::Template,
+    /// Bundle ID of the app. Overrides --org-id.
+    #[arg(long = "bundle-id")]
+    bundle_id: Option<String>,
+    /// Organization ID in reverse-DNS form, e.g. com.yourname. Remembered for next time.
+    #[arg(long = "org-id")]
+    org_id: Option<String>,
+    /// Do not initialize a git repository.
+    #[arg(long = "no-git", action = clap::ArgAction::SetFalse)]
+    git: bool,
+    /// Skip setup steps.
+    ///
+    /// By default, this command first invokes `compote setup` to complete any missing setup
+    /// steps, like authenticating and installing the SDK. Use this flag to always skip setup.
+    #[arg(long)]
+    skip_setup: bool,
 }
 
 #[derive(Subcommand)]
@@ -86,6 +186,14 @@ enum AuthCommand {
 
 #[derive(Subcommand)]
 enum DevCommand {
+    /// Build and run iOS app
+    ///
+    /// Builds the app in the current directory, signs it for the device, installs it and
+    /// launches it, then follows its output, logs and crash report until it exits or Ctrl-C
+    /// is pressed. With --watch, builds, installs and relaunches it again each time a file of
+    /// the project is saved: saves made during a build start one more build once it ends, and
+    /// a failed build waits for the next save.
+    Run(dev::RunArgs),
     /// Build iOS app
     ///
     /// Builds the Swift package in the current directory into compote/<Product>.app.
@@ -110,7 +218,7 @@ struct SignArgs {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-enum Configuration {
+pub enum Configuration {
     Debug,
     Release,
 }
@@ -134,8 +242,49 @@ struct BuildArgs {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
+        Command::Setup => setup::run(false),
+        Command::Doctor {
+            devices,
+            device_timeout,
+        } => match doctor::run(&doctor::Options {
+            devices,
+            device_timeout,
+        }) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::FAILURE,
+            Err(error) => Err(error),
+        },
+        Command::Devices(args) => device::devices(args),
+        Command::Launch(args) => match device::launch(args) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::FAILURE,
+            Err(error) => Err(error),
+        },
+        Command::Logs(args) => device::logs(args),
+        Command::Crashes(args) => device::crashes(args),
+        Command::New(args) => new::run(&new::Options {
+            name: args.name,
+            template: args.template,
+            bundle_id: args.bundle_id,
+            org_id: args.org_id,
+            git: args.git,
+            skip_setup: args.skip_setup,
+        }),
         Command::Dev {
-            command: DevCommand::Build(args),
+            command: None,
+            run: args,
+        }
+        | Command::Dev {
+            command: Some(DevCommand::Run(args)),
+            ..
+        } => match dev::run(args) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::FAILURE,
+            Err(error) => Err(error),
+        },
+        Command::Dev {
+            command: Some(DevCommand::Build(args)),
+            ..
         } => {
             let options = build::BuildOptions {
                 release: matches!(args.configuration, Configuration::Release),
@@ -148,7 +297,8 @@ fn main() -> ExitCode {
             })
         }
         Command::Dev {
-            command: DevCommand::Sign(args),
+            command: Some(DevCommand::Sign(args)),
+            ..
         } => devsign::sign(&args.app, &args.udid, &args.device_name)
             .map(|()| println!("Signed {}", args.app.display())),
         Command::Sdk { command } => match command {
@@ -213,30 +363,35 @@ fn auth_command(command: AuthCommand) -> anyhow::Result<()> {
                 print_login(&t);
                 return Ok(());
             }
-            let apple_id = match apple_id {
-                Some(id) => id,
-                None => prompt("Apple ID: ")?,
-            };
-            let password = rpassword::prompt_password("Password: ")?;
-            println!("Your password goes only to Apple. Anisette is generated on this machine.");
-            let runtime = auth::runtime()?;
-            let (login, team) = runtime.block_on(auth::login(
-                &config,
-                &apple_id,
-                &password,
-                two_factor,
-                choose_team,
-            ))?;
-            token::save(&config, &login)?;
-            println!(
-                "Logged in. Team: {} ({})",
-                team.name.as_deref().unwrap_or("?"),
-                team.team_id
-            );
-            print_login(&login);
-            Ok(())
+            login(&config, apple_id)
         }
     }
+}
+
+/// Logs in with an Apple ID (asked for when `apple_id` is None) and saves the login.
+fn login(config: &std::path::Path, apple_id: Option<String>) -> anyhow::Result<()> {
+    let apple_id = match apple_id {
+        Some(id) => id,
+        None => prompt("Apple ID: ")?,
+    };
+    let password = rpassword::prompt_password("Password: ")?;
+    println!("Your password goes only to Apple. Anisette is generated on this machine.");
+    let runtime = auth::runtime()?;
+    let (login, team) = runtime.block_on(auth::login(
+        config,
+        &apple_id,
+        &password,
+        two_factor,
+        choose_team,
+    ))?;
+    auth::token::save(config, &login)?;
+    println!(
+        "Logged in. Team: {} ({})",
+        team.name.as_deref().unwrap_or("?"),
+        team.team_id
+    );
+    print_login(&login);
+    Ok(())
 }
 
 fn print_login(token: &auth::XcodeToken) {
