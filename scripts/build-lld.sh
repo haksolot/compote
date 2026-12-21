@@ -59,6 +59,15 @@ if [ "$os" = windows ] && ! command -v cl >/dev/null; then
   command -v cl >/dev/null || { echo "build-lld.sh: vcvarsall.bat did not put cl.exe on PATH" >&2; exit 1; }
 fi
 
+# Windows has its own tar.exe in System32, first on the PATH of GitHub's runners, which does
+# not understand /c/... paths: use Git Bash's. curl gets native paths (see native below).
+if [ "$os" = windows ] && [ -x /usr/bin/tar.exe ]; then
+  tar() { /usr/bin/tar.exe "$@"; }
+fi
+# The path a native Windows program understands: the MSVC environment imported above carries
+# MSYS_NO_PATHCONV=1, so Git Bash no longer converts arguments.
+native() { if [ "$os" = windows ]; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
+
 mkdir -p "$work" "$dist"
 work=$(cd "$work" && pwd)
 dist=$(cd "$dist" && pwd)
@@ -66,7 +75,7 @@ tarball=$work/llvm-project-$LLVM_VERSION.src.tar.xz
 
 if ! echo "$LLVM_SHA256  $tarball" | sha256sum -c --status 2>/dev/null; then
   echo "[Downloading] llvm-project-$LLVM_VERSION.src.tar.xz"
-  curl -fSL --retry 3 -o "$tarball.part" \
+  curl -fSL --retry 3 -o "$(native "$tarball.part")" \
     "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION/llvm-project-$LLVM_VERSION.src.tar.xz"
   echo "$LLVM_SHA256  $tarball.part" | sha256sum -c -
   mv "$tarball.part" "$tarball"
@@ -124,7 +133,6 @@ else
 fi
 
 # cmake and ninja are native programs: on Windows they get C:/... paths.
-native() { if [ "$os" = windows ]; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
 build=$work/build
 echo "[Configuring] LLVM $LLVM_VERSION"
 cmake -S "$(native "$src/llvm")" -B "$(native "$build")" "${flags[@]}"
