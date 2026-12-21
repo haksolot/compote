@@ -5,7 +5,7 @@ slug: windows-an-ld64-lld-that-links-ios-apps-built-an
 title: "Windows: an ld64.lld that links iOS apps, built and pinned by compote"
 created: 2026-12-20T20:54:09Z
 author: seanl@sean-laptop
-status: open
+status: in_progress
 scope:
   - .github/workflows/**
   - scripts/**
@@ -17,7 +17,7 @@ done_criteria: |
 criteria_by: creator
 verify: [rust-test]
 schema: 4
-version: 1
+version: 2
 ---
 
 Found on 2026-12-20 (TASK-805b): the ld64.lld shipped in Swift 6.4.4 for Windows (LLD 21.1.6) refuses every Apple object ('This version of lld does not support linking for platform iOS', same for macOS), and LLD 21's TextAPI rejects arm64e.x1-ios targets in Xcode 27's .tbd files ('unknown target'). User decisions: test the official LLVM lld first, then build our own if needed (preferred); try rewriting the .tbd files at SDK install.
