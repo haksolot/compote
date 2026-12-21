@@ -1,9 +1,16 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["crates/compote-device/vendor/idevice"]
 
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/haksolot/compote"
+
+# idevice 0.1.68 from crates.io with compote's patch (TASK-273d): an AFC file whose close
+# fails returns the error instead of panicking in a debug_assert. Provenance and the patch:
+# crates/compote-device/vendor/README.md.
+[patch.crates-io]
+idevice = { path = "crates/compote-device/vendor/idevice" }
