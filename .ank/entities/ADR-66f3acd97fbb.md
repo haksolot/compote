@@ -5,13 +5,18 @@ slug: on-windows-compote-fetches-the-msvc-runtime-and
 title: On Windows, compote fetches the MSVC runtime and Windows SDK pieces from Microsoft only for a user who confirms a Visual Studio licence
 created: 2026-12-21T19:27:02Z
 author: worker-5f31
-status: proposed
+status: accepted
 scope:
   - rust/crates/compote/src/toolchain/**
 constraint: |
   On Windows, compote downloads the MSVC C runtime and Windows SDK files that host builds need only from Microsoft's servers, pinned by SHA-256, and only after the user confirms they hold a Visual Studio licence and accepts Microsoft's licence terms; compote never ships or hosts them.
+ratified: a03fdf877b4f
+anchor: ad132143ecef7a15e7a32b46a27504bf92457021
+verified:
+  - by: seanl@sean-laptop
+    at: 2026-12-21T20:05:59Z
 schema: 4
-version: 1
+version: 2
 ---
 
 ## Context

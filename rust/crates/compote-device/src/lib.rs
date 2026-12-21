@@ -38,6 +38,7 @@ use idevice::{
     syslog_relay::SyslogRelayClient,
     tcp::{adapter::Adapter, handle::AdapterHandle},
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
+    utils::installation::{install_package_with_callback, install_package_with_callback_rsd},
 };
 use tokio::io::AsyncWriteExt;
 
@@ -171,6 +172,21 @@ impl Link {
         let mut paths = Vec::new();
         pull_reports(&mut client, names, out, |path| paths.push(path.to_owned())).await?;
         Ok(paths)
+    }
+
+    /// Installs the signed `.app` or `.ipa` at `path`, replacing the installed version (which
+    /// iOS stops if it runs). `on_progress` receives installation_proxy's percentage.
+    pub async fn install(&mut self, path: &Path, on_progress: fn(u64)) -> Result<()> {
+        let progress = move |(percent, ()): (u64, ())| async move { on_progress(percent) };
+        match self {
+            Link::Usb(provider) => {
+                install_package_with_callback(provider, path, None, progress, ()).await
+            }
+            Link::Wifi { handle, handshake } => {
+                install_package_with_callback_rsd(handle, handshake, path, None, progress, ()).await
+            }
+        }
+        .context("installing the app")
     }
 
     /// Mounts the developer disk image (from `ddi`, else the pinned one) unless it is mounted.
