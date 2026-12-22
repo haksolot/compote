@@ -10,10 +10,12 @@ pub mod ddi;
 pub mod device_error;
 pub mod devices;
 pub mod discovery;
+pub mod install;
 pub mod mirror;
 pub mod store;
 mod usb_stall;
 pub mod watches;
+pub mod wifi;
 
 use std::{
     net::SocketAddr,
@@ -38,7 +40,6 @@ use idevice::{
     syslog_relay::SyslogRelayClient,
     tcp::{adapter::Adapter, handle::AdapterHandle},
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
-    utils::installation::{install_package_with_callback, install_package_with_callback_rsd},
 };
 use tokio::io::AsyncWriteExt;
 
@@ -138,6 +139,20 @@ impl Link {
         installed_apps(&mut proxy).await
     }
 
+    /// Uninstalls the app `bundle_id`, with its data.
+    pub async fn uninstall(&mut self, bundle_id: &str) -> Result<()> {
+        let mut proxy = match self {
+            Link::Usb(provider) => InstallationProxyClient::connect(provider).await?,
+            Link::Wifi { handle, handshake } => {
+                InstallationProxyClient::connect_rsd(handle, handshake).await?
+            }
+        };
+        proxy
+            .uninstall(bundle_id, None)
+            .await
+            .with_context(|| format!("uninstalling {bundle_id}"))
+    }
+
     /// A connection to the device's system log relay.
     pub async fn syslog(&mut self) -> Result<SyslogRelayClient> {
         Ok(match self {
@@ -179,14 +194,11 @@ impl Link {
     pub async fn install(&mut self, path: &Path, on_progress: fn(u64)) -> Result<()> {
         let progress = move |(percent, ()): (u64, ())| async move { on_progress(percent) };
         match self {
-            Link::Usb(provider) => {
-                install_package_with_callback(provider, path, None, progress, ()).await
-            }
+            Link::Usb(provider) => install::install(provider, path, progress).await,
             Link::Wifi { handle, handshake } => {
-                install_package_with_callback_rsd(handle, handshake, path, None, progress, ()).await
+                install::install_rsd(handle, handshake, path, progress).await
             }
         }
-        .context("installing the app")
     }
 
     /// Mounts the developer disk image (from `ddi`, else the pinned one) unless it is mounted.

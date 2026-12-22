@@ -11,8 +11,10 @@ use crate::doctor::{self, Status};
 use crate::toolchain;
 
 /// `quiet` is how `compote new` runs it: silent about what is already done.
-pub fn run(quiet: bool) -> Result<()> {
+/// `accept_msvc_license` is `--accept-msvc-license`.
+pub fn run(quiet: bool, accept_msvc_license: bool) -> Result<()> {
     ensure_swift(quiet)?;
+    ensure_msvc(quiet, accept_msvc_license)?;
     prerequisites(quiet);
     ensure_login(quiet)?;
     ensure_sdk(quiet)
@@ -32,6 +34,30 @@ fn ensure_swift(quiet: bool) -> Result<()> {
     }
     toolchain::ensure()?;
     println!();
+    Ok(())
+}
+
+/// On Windows with compote's toolchain: Microsoft's C runtime and Windows SDK pieces, downloaded
+/// only when the user confirms a Visual Studio licence (ADR-66f3). Declined, nothing is
+/// downloaded and setup goes on, naming Visual Studio Build Tools.
+fn ensure_msvc(quiet: bool, accept: bool) -> Result<()> {
+    let compote_toolchain = std::env::var_os("COMPOTE_SWIFT").is_none()
+        && matches!(toolchain::pin_for_host(), Ok(toolchain::Pin::Windows));
+    if !compote_toolchain {
+        return Ok(());
+    }
+    if toolchain::msvc::installed().is_some() {
+        if !quiet {
+            println!("Microsoft's C runtime and Windows SDK are installed.");
+        }
+        return Ok(());
+    }
+    if toolchain::msvc::consent(accept)? {
+        toolchain::msvc::install()?;
+        println!("Microsoft's C runtime and Windows SDK are installed.\n");
+    } else {
+        println!("{}\n", toolchain::msvc::declined());
+    }
     Ok(())
 }
 
@@ -69,7 +95,7 @@ fn ensure_login(quiet: bool) -> Result<()> {
         }
         return Ok(());
     }
-    crate::login(&config, None)
+    crate::login(&config, crate::LoginOptions::default())
 }
 
 /// The Darwin SDK: nothing to do when one is installed and complete; otherwise asks for

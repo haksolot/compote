@@ -3,8 +3,8 @@
 //! The `cab` crate opens a new decompressor at the start of a folder for every file it reads,
 //! which costs the square of a folder's size: swift.org's cabinets hold hundreds of files in
 //! one LZX folder of hundreds of MB. This reader decompresses each folder once, in order, and
-//! hands every wanted file its bytes as they come. Uncompressed and LZX folders are read here;
-//! another compression (MSZIP) goes through the `cab` crate, file by file.
+//! hands every wanted file its bytes as they come. Uncompressed, MSZIP and LZX folders are read
+//! here; Quantum, which no cabinet compote reads uses, goes through the `cab` crate.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -14,7 +14,79 @@ use anyhow::{Context, Result, bail};
 const SIGNATURE: &[u8; 4] = b"MSCF";
 const FLAG_RESERVE_PRESENT: u16 = 0x0004;
 const CTYPE_NONE: u16 = 0;
+const CTYPE_MSZIP: u16 = 1;
 const CTYPE_LZX: u16 = 3;
+
+/// A folder's decompressor.
+enum Decoder {
+    None,
+    MsZip(MsZip),
+    Lzx(Box<lzxd::Lzxd>),
+}
+
+/// MSZIP: each block is "CK" and a complete deflate stream whose window starts with the last
+/// 32 KB of the blocks before it. The window is primed by inflating them as a stored block,
+/// as the `cab` crate does, which needs nothing of flate2's backend beyond raw inflate.
+struct MsZip {
+    inflate: flate2::Decompress,
+    window: Vec<u8>,
+    out: Vec<u8>,
+}
+
+const MSZIP_WINDOW: usize = 32 * 1024;
+
+impl MsZip {
+    fn new() -> Self {
+        Self {
+            inflate: flate2::Decompress::new(false),
+            window: Vec::with_capacity(MSZIP_WINDOW),
+            out: Vec::new(),
+        }
+    }
+
+    fn block(&mut self, data: &[u8], size: usize) -> io::Result<&[u8]> {
+        let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
+        let data = data
+            .strip_prefix(b"CK")
+            .ok_or_else(|| invalid("MSZIP block without its CK signature".into()))?;
+        self.inflate.reset(false);
+        if !self.window.is_empty() {
+            let length = self.window.len() as u16;
+            let mut stored = Vec::with_capacity(5 + self.window.len());
+            stored.push(0);
+            stored.extend_from_slice(&length.to_le_bytes());
+            stored.extend_from_slice(&(!length).to_le_bytes());
+            stored.extend_from_slice(&self.window);
+            let mut primed = Vec::with_capacity(self.window.len());
+            self.inflate
+                .decompress_vec(&stored, &mut primed, flate2::FlushDecompress::Sync)
+                .map_err(|e| invalid(format!("MSZIP: {e}")))?;
+        }
+        self.out.clear();
+        self.out.reserve(size);
+        self.inflate
+            .decompress_vec(data, &mut self.out, flate2::FlushDecompress::Finish)
+            .map_err(|e| invalid(format!("MSZIP: {e}")))?;
+        if self.out.len() != size {
+            return Err(invalid(format!(
+                "MSZIP block of {} bytes, expected {size}",
+                self.out.len()
+            )));
+        }
+        if self.out.len() >= MSZIP_WINDOW {
+            self.window.clear();
+            self.window
+                .extend_from_slice(&self.out[self.out.len() - MSZIP_WINDOW..]);
+        } else {
+            let total = self.window.len() + self.out.len();
+            if total > MSZIP_WINDOW {
+                self.window.drain(..total - MSZIP_WINDOW);
+            }
+            self.window.extend_from_slice(&self.out);
+        }
+        Ok(&self.out)
+    }
+}
 
 /// A file of the cabinet: where it lies in its folder's uncompressed bytes.
 #[derive(Debug, Clone)]
@@ -143,9 +215,10 @@ impl<R: Read + Seek> Cabinet<R> {
     fn extract_folder<W: Write>(&mut self, index: usize, files: &mut [(Entry, W)]) -> Result<()> {
         let folder = &self.folders[index];
         let compression = folder.compression & 0x000f;
-        let mut lzx = match compression {
-            CTYPE_NONE => None,
-            CTYPE_LZX => Some(lzxd::Lzxd::new(lzx_window(folder.compression)?)),
+        let mut decoder = match compression {
+            CTYPE_NONE => Decoder::None,
+            CTYPE_MSZIP => Decoder::MsZip(MsZip::new()),
+            CTYPE_LZX => Decoder::Lzx(Box::new(lzxd::Lzxd::new(lzx_window(folder.compression)?))),
             _ => bail!(
                 "compression {:#06x} is not read in one pass",
                 folder.compression
@@ -173,9 +246,10 @@ impl<R: Read + Seek> Cabinet<R> {
                 .seek(SeekFrom::Current(self.data_reserve as i64))?;
             compressed.resize(compressed_size, 0);
             self.reader.read_exact(&mut compressed)?;
-            let block: &[u8] = match &mut lzx {
-                None => &compressed,
-                Some(lzx) => lzx
+            let block: &[u8] = match &mut decoder {
+                Decoder::None => &compressed,
+                Decoder::MsZip(mszip) => mszip.block(&compressed, uncompressed_size)?,
+                Decoder::Lzx(lzx) => lzx
                     .decompress_next(&compressed, uncompressed_size)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?,
             };
@@ -206,11 +280,11 @@ impl<R: Read + Seek> Cabinet<R> {
         Ok(())
     }
 
-    /// Whether `extract` reads every folder of this cabinet: uncompressed or LZX.
+    /// Whether `extract` reads every folder of this cabinet: uncompressed, MSZIP or LZX.
     pub fn one_pass(&self) -> bool {
         self.folders
             .iter()
-            .all(|f| matches!(f.compression & 0x000f, CTYPE_NONE | CTYPE_LZX))
+            .all(|f| matches!(f.compression & 0x000f, CTYPE_NONE | CTYPE_MSZIP | CTYPE_LZX))
     }
 }
 
@@ -350,21 +424,24 @@ mod tests {
     }
 
     #[test]
-    fn extracts_mszip_through_the_cab_crate() {
+    fn extracts_mszip_in_one_pass() {
+        // Several 32 KB blocks, so that each block's window comes from the ones before.
+        let big: Vec<u8> = (0..200_000u32).map(|i| ((i * 7) % 253) as u8).collect();
         let data = cabinet(
             cab::CompressionType::MsZip,
-            &[("x", b"zipped"), ("y", b"too")],
+            &[("x", b"zipped"), ("big", &big), ("y", b"too")],
         );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.cab");
         std::fs::write(&path, &data).unwrap();
-        assert!(!Cabinet::new(Cursor::new(data)).unwrap().one_pass());
+        assert!(Cabinet::new(Cursor::new(data)).unwrap().one_pass());
         extract_file(&path, |entry| {
             Ok(Some(std::fs::File::create(dir.path().join(&entry.name))?))
         })
         .unwrap();
         assert_eq!(std::fs::read(dir.path().join("x")).unwrap(), b"zipped");
         assert_eq!(std::fs::read(dir.path().join("y")).unwrap(), b"too");
+        assert_eq!(std::fs::read(dir.path().join("big")).unwrap(), big);
     }
 
     #[test]

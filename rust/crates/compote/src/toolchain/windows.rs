@@ -113,8 +113,17 @@ pub fn swift(dir: &Path) -> Swift {
     Swift {
         exe: toolchain.join("swift.exe"),
         path: vec![toolchain, runtime],
-        env: vec![("SDKROOT".to_owned(), sdk.into_os_string())],
+        env: std::iter::once(("SDKROOT".to_owned(), sdk.into_os_string()))
+            .chain(
+                super::msvc::installed()
+                    .map(|dir| super::msvc::environment(&dir))
+                    .unwrap_or_default(),
+            )
+            .collect(),
         source: Source::Compote,
+        host_flags: super::msvc::installed()
+            .map(|dir| super::msvc::host_flags(&dir))
+            .unwrap_or_default(),
     }
 }
 

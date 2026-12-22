@@ -27,7 +27,7 @@ pub struct Options {
 pub fn run(options: &Options) -> Result<()> {
     if !options.skip_setup {
         // perform any remaining setup steps first
-        crate::setup::run(true)?;
+        crate::setup::run(true, false)?;
     }
 
     let name = match &options.name {

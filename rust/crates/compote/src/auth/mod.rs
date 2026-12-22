@@ -7,6 +7,7 @@
 pub mod anisette_server;
 pub mod token;
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -141,6 +142,68 @@ impl LocalAnisette {
         .map_err(report)?
         .set_client_info_override(Some(self.client_info.clone())))
     }
+}
+
+/// The Anisette headers this machine sends Apple, as Swift's `ds anisette` prints them: the
+/// one-time password and machine ID of the provisioned identity (provisioned first if needed),
+/// with the device headers compote-anisette describes the Mac with.
+pub async fn anisette_headers(config: &Path) -> Result<BTreeMap<String, String>> {
+    let anisette = LocalAnisette::start()?;
+    let grandslam = Arc::new(
+        GrandSlam::new(anisette.client_info.clone(), false, None)
+            .await
+            .map_err(report)?,
+    );
+    let mut generator = AnisetteDataGenerator::new(Arc::new(tokio::sync::RwLock::new(
+        anisette.provider(config)?,
+    )));
+    let data = generator
+        .get_anisette_data(grandslam)
+        .await
+        .map_err(report)?;
+    let mut headers: BTreeMap<String, String> = data.get_headers().into_iter().collect();
+    headers.insert("X-Apple-I-MD-RINFO".into(), data.routing_info.clone());
+    let identifier = headers
+        .get("X-Mme-Device-Id")
+        .and_then(|id| parse_uuid(id))
+        .context("The Anisette data has no device ID")?;
+    merge_device_headers(
+        &mut headers,
+        compote_anisette::device_headers(identifier, compote_anisette::SystemInfo::current()),
+    );
+    Ok(headers)
+}
+
+/// Adds the device headers Swift's `AnisetteData.dictionary` has to the Anisette ones: those
+/// already there (`X-Mme-Device-Id`, as isideload formats it) stay, and the serial number,
+/// which Swift does not list, is left out.
+fn merge_device_headers(headers: &mut BTreeMap<String, String>, device: compote_anisette::Headers) {
+    for (key, value) in device {
+        if key != "X-Apple-I-SRL-NO" && !headers.keys().any(|k| k.eq_ignore_ascii_case(&key)) {
+            headers.insert(key, value);
+        }
+    }
+}
+
+fn parse_uuid(text: &str) -> Option<[u8; 16]> {
+    let hex: String = text.chars().filter(|c| *c != '-').collect();
+    if hex.len() != 32 {
+        return None;
+    }
+    let mut bytes = [0u8; 16];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()?;
+    }
+    Some(bytes)
+}
+
+/// Forgets the "pseudo-device" compote presents to Apple: the Anisette provisioning state, so
+/// the next login provisions a new device and asks for two-factor authentication again, as
+/// Swift's `auth logout --reset-2fa`. `false` when there was none.
+pub fn forget_device(config: &Path) -> Result<bool> {
+    FileStorage::new(config)
+        .delete(isideload::anisette::remote_v3::ANISETTE_STATE_KEY)
+        .map_err(report)
 }
 
 pub fn runtime() -> Result<tokio::runtime::Runtime> {
@@ -407,6 +470,59 @@ mod tests {
             "HTTP status server error (503 Service Unavailable) for url"
         ));
         assert!(!is_transient("-20101 Incorrect password"));
+    }
+
+    #[test]
+    fn forgetting_the_device_removes_the_anisette_state_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = FileStorage::new(dir.path());
+        let key = isideload::anisette::remote_v3::ANISETTE_STATE_KEY;
+        storage.store_data(key, b"state").unwrap();
+        storage.store_data("other", b"keep").unwrap();
+        assert!(forget_device(dir.path()).unwrap());
+        assert!(storage.retrieve_data(key).unwrap().is_none());
+        assert!(storage.retrieve_data("other").unwrap().is_some());
+        assert!(!forget_device(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn anisette_headers_are_swift_s_nine() {
+        let mut headers = BTreeMap::from([
+            ("X-Apple-I-MD".to_owned(), "otp".to_owned()),
+            ("X-Apple-I-MD-M".to_owned(), "m".to_owned()),
+            ("X-Apple-I-MD-RINFO".to_owned(), "1".to_owned()),
+            ("X-Mme-Device-Id".to_owned(), "kept".to_owned()),
+        ]);
+        merge_device_headers(
+            &mut headers,
+            compote_anisette::device_headers([0; 16], compote_anisette::SystemInfo::current()),
+        );
+        assert_eq!(
+            headers.keys().collect::<Vec<_>>(),
+            [
+                "X-Apple-I-Client-Time",
+                "X-Apple-I-MD",
+                "X-Apple-I-MD-LU",
+                "X-Apple-I-MD-M",
+                "X-Apple-I-MD-RINFO",
+                "X-Apple-I-TimeZone",
+                "X-Apple-Locale",
+                "X-MMe-Client-Info",
+                "X-Mme-Device-Id",
+            ]
+        );
+        assert_eq!(headers["X-Mme-Device-Id"], "kept");
+    }
+
+    #[test]
+    fn parses_device_ids() {
+        assert_eq!(
+            parse_uuid("12345678-9abc-def0-0102-030405060708"),
+            Some([
+                0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 1, 2, 3, 4, 5, 6, 7, 8
+            ])
+        );
+        assert_eq!(parse_uuid("1234"), None);
     }
 
     #[test]

@@ -1059,6 +1059,7 @@ dependencies = [
  "apple-codesign",
  "base64 0.22.1",
  "cab",
+ "chrono",
  "clap",
  "compote-anisette",
  "compote-device",
@@ -1068,7 +1069,9 @@ dependencies = [
  "lzxd",
  "msi",
  "notify",
+ "p256",
  "plist",
+ "reqwest 0.13.5",
  "rootcause",
  "rpassword",
  "rsa",
@@ -1084,6 +1087,7 @@ dependencies = [
  "ureq",
  "x509-cert 0.2.5",
  "xz2",
+ "zip 2.6.1",
 ]
 
 [[package]]
@@ -2601,8 +2605,6 @@ dependencies = [
 [[package]]
 name = "idevice"
 version = "0.1.68"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5d7799c8497cef60ddfd38f7d92e267b9fa5d0b18e7691d31041453007400ca"
 dependencies = [
  "aes 0.8.4",
  "async-stream",

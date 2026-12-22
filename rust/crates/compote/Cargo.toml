@@ -28,6 +28,8 @@ cab = "0.6"
 msi = "0.11"
 # LZX, which swift.org's cabinets use, decompressed in one pass (toolchain/cab.rs).
 lzxd = "0.2"
+# The MSVC runtime pieces from Microsoft (toolchain/msvc.rs) are VSIX, zip archives.
+zip = { version = "2", default-features = false, features = ["deflate"] }
 ureq = "3"
 compote-anisette = { path = "../compote-anisette" }
 # Devices: list, launch, logs, crash reports (ADR-b2de).
@@ -38,6 +40,12 @@ compote-sign = { path = "../compote-sign" }
 # through compote-device.
 isideload = { version = "0.6.4", default-features = false, features = ["tokio-mt", "install"] }
 rootcause = "0.13"
+# The header types of isideload's requests, for the developer API's v1 endpoints (ds.rs).
+reqwest = { version = "0.13.5", default-features = false }
+# `compote auth login --mode key` checks the App Store Connect key is a P-256 private key.
+p256 = { version = "0.13", default-features = false, features = ["pem", "pkcs8", "ecdsa"] }
+# Dates of `compote ds` lists, in local time as the Swift implementation prints them.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rpassword = "7"
 # Same versions as isideload, whose certificate types they convert.
 rsa = { version = "0.9", features = ["pem"] }

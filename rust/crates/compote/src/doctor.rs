@@ -241,6 +241,9 @@ pub fn system_checks() -> Vec<Check> {
         std::env::consts::ARCH
     ))];
     checks.push(swift_check());
+    if let Some(check) = msvc_check() {
+        checks.push(check);
+    }
     checks.push(usbmuxd_check());
     match locate_device_helper() {
         Some(helper) => checks.push(
@@ -273,6 +276,30 @@ pub fn parse_swift_version(output: &str) -> Option<(u32, u32, u32)> {
 }
 
 /// The Swift toolchain `compote dev build` runs.
+/// On Windows with compote's toolchain: where Swift finds Microsoft's C runtime and Windows SDK.
+fn msvc_check() -> Option<Check> {
+    use crate::toolchain::{self, Source, msvc};
+    if !matches!(toolchain::pin_for_host(), Ok(toolchain::Pin::Windows))
+        || toolchain::resolve().source != Source::Compote
+    {
+        return None;
+    }
+    Some(match msvc::installed() {
+        Some(dir) => Check::ok(format!(
+            "MSVC {} and Windows SDK {} (from Microsoft, installed by compote)",
+            msvc::MSVC_VERSION,
+            msvc::SDK_VERSION
+        ))
+        .detail(dir.display().to_string()),
+        None if std::env::var_os("INCLUDE").is_some() && std::env::var_os("LIB").is_some() => {
+            Check::ok("MSVC and Windows SDK from INCLUDE and LIB")
+        }
+        None => Check::warn("Microsoft's C runtime and Windows SDK are not installed by compote")
+            .detail("Building needs them; Swift looks for Visual Studio Build Tools instead.")
+            .fix(msvc::declined()),
+    })
+}
+
 pub fn swift_check() -> Check {
     let swift = crate::toolchain::resolve();
     let fix = swift_fix(&swift);

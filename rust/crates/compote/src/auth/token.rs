@@ -132,6 +132,22 @@ pub fn save(config: &Path, token: &XcodeToken) -> Result<()> {
     crate::paths::write_private(&path, &data)
 }
 
+/// An App Store Connect API key, saved as Swift's `AuthToken.appStoreConnect`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AscKey {
+    pub id: String,
+    #[serde(rename = "issuerID")]
+    pub issuer_id: String,
+    pub pem: String,
+}
+
+pub fn save_app_store_connect(config: &Path, key: &AscKey) -> Result<()> {
+    let data = serde_json::to_vec(&AuthToken::AppStoreConnect(Unlabeled {
+        value: serde_json::to_value(key)?,
+    }))?;
+    crate::paths::write_private(&path(config), &data)
+}
+
 /// Removes the saved login; `false` when there was none.
 pub fn clear(config: &Path) -> Result<bool> {
     let path = path(config);
@@ -180,6 +196,24 @@ mod tests {
 
         assert!(clear(dir.path()).unwrap());
         assert!(matches!(load(dir.path()).unwrap(), Loaded::None));
+        assert!(!clear(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn saves_an_app_store_connect_key_as_swift() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = AscKey {
+            id: "KEY".into(),
+            issuer_id: "ISSUER".into(),
+            pem: "PEM".into(),
+        };
+        save_app_store_connect(dir.path(), &key).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(path(dir.path())).unwrap(),
+            r#"{"appStoreConnect":{"_0":{"id":"KEY","issuerID":"ISSUER","pem":"PEM"}}}"#
+        );
+        assert!(matches!(load(dir.path()).unwrap(), Loaded::AppStoreConnect));
+        assert!(clear(dir.path()).unwrap());
         assert!(!clear(dir.path()).unwrap());
     }
 }
