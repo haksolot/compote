@@ -591,6 +591,11 @@ async fn uploads_that_are_not_what_was_accepted_are_refused() {
             })
             .await;
         assert!(received.is_err(), "{what}: {received:?}");
+        assert_eq!(
+            matches!(received, Err(TransferError::Content(Error::TooLarge))),
+            matches!(what, "too large" | "endless"),
+            "{what}: {received:?}"
+        );
         assert_eq!(status, status_line, "{what}");
         assert!(is_empty(bench.into.path()), "{what}");
     }

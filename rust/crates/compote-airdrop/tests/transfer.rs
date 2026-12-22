@@ -11,7 +11,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use common::{PEER, device, file, is_empty};
+use common::{PEER, device, file, is_empty, post, raw_sender, send, status};
 use compote_airdrop::{
     Answer, AskForm, AskRequest, Compression, DiscoverResponse, Error, Limits, Offer, Received,
     Receiver, Sender, TransferError,
@@ -274,6 +274,23 @@ async fn failures_are_told_on_sockets() {
         Ok(Received::Files(_))
     ));
     assert_eq!(std::fs::read(into.path().join("a.txt")).unwrap(), b"hello");
+}
+
+/// A sender that only listens once it has said everything still learns what was wrong: the
+/// receiver does not close on bytes that are coming.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_reaches_a_sender_that_is_still_talking() {
+    let into = tempfile::tempdir().unwrap();
+    let mut listening = listen(into.path()).await;
+    let mut stream = raw_sender(connect(listening.port).await, &rustls::version::TLS13).await;
+    send(&mut stream, &post("/Ask", "", &vec![0; 20_000_000])).await;
+    assert_eq!(status(&mut stream).await, "HTTP/1.1 400 Bad Request");
+    drop(stream);
+    let received = listening.ended.recv().await.unwrap();
+    assert!(
+        matches!(received, Err(TransferError::Protocol(_))),
+        "{received:?}"
+    );
 }
 
 /// Reads nothing, once this was done.
