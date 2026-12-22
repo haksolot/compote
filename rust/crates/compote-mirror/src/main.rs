@@ -6,6 +6,7 @@ mod decoder;
 mod detect;
 mod device;
 mod events;
+mod feed;
 mod geometry;
 mod keys;
 mod paint;
@@ -18,6 +19,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,6 +37,7 @@ use annexb::{PictureCounter, VpsFinder};
 use decoder::{Decoder, Frame};
 use device::{Input, Target};
 use events::Event;
+use feed::{Feed, Gate};
 use geometry::{Rect, Size};
 use pointer::{Pointer, Scroll};
 
@@ -44,11 +47,8 @@ const RESIZE_SETTLE: Duration = Duration::from_millis(200);
 const NOTICE: Duration = Duration::from_secs(4);
 /// One wheel notch, in video pixels.
 const WHEEL_LINE: f64 = 100.0;
-/// Pictures fed to ffmpeg and not yet decoded beyond which the stream is late: the rest is
-/// dropped up to the next keyframe, which is asked for.
-const MAX_BACKLOG: usize = 3;
-/// How long ffmpeg is given to decode what it was fed before the stream resumes.
-const CATCH_UP: Duration = Duration::from_millis(200);
+/// How often the video thread looks at the time when no video arrives.
+const TICK: Duration = Duration::from_millis(100);
 
 #[derive(Parser)]
 #[command(
@@ -263,38 +263,58 @@ fn read_events(stderr: impl Read, proxy: EventLoopProxy<Wake>) -> Option<String>
 /// mirror-stream's stdout into ffmpeg. A decoder is (re)started for the size the window
 /// wants, on a keyframe: one is asked for, and the new decoder is fed from its VPS on.
 /// When ffmpeg falls behind (a hardware decoder starting up, a slow machine) the stream
-/// is dropped up to the next keyframe rather than queued: late frames are never shown.
+/// is dropped up to the next keyframe rather than queued: late frames are not shown, unless
+/// that keyframe doesn't come (see `feed`). The video is read on a thread of its own, so
+/// that a keyframe that doesn't come is asked for again even when nothing arrives.
 fn feed_decoder(
-    mut video: impl Read,
+    mut video: impl Read + Send + 'static,
     ffmpeg: &str,
     hwaccel: &str,
     shared: &Arc<Shared>,
     input: &Input,
     proxy: &EventLoopProxy<Wake>,
 ) {
+    let (chunks, received) = mpsc::sync_channel::<(Vec<u8>, Instant)>(256);
+    std::thread::spawn(move || {
+        let mut buffer = vec![0u8; 1 << 16];
+        while let Ok(n @ 1..) = video.read(&mut buffer) {
+            if chunks.send((buffer[..n].to_vec(), Instant::now())).is_err() {
+                break;
+            }
+        }
+    });
     let mut finder = VpsFinder::default();
     let mut counter = PictureCounter::default();
     let mut decoder: Option<Decoder> = None;
-    let mut pending: Option<(Option<Size>, Size)> = None;
-    // Dropping up to the next VPS: since when, and whether a keyframe was asked for since.
-    let mut skipping: Option<(Instant, bool)> = None;
-    let mut buffer = vec![0u8; 1 << 16];
+    let mut gate = Gate::default();
+    // Video not fed: its bytes, the pictures that begin in them, when it arrived.
+    let mut aside: Vec<(Vec<u8>, usize, Instant)> = Vec::new();
+    // The decoder to start on the next keyframe, and when one was last asked for.
+    let mut pending: Option<((Option<Size>, Size), Instant)> = None;
     loop {
-        let n = match video.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
+        let chunk = match received.recv_timeout(TICK) {
+            Ok(chunk) => Some(chunk),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
         };
         let now = Instant::now();
-        let chunk = &buffer[..n];
-        let vps = finder.find(chunk);
-        let pictures = counter.count(chunk);
         let wanted = *lock(&shared.wanted);
         let current = decoder.as_ref().map(|d| (d.crop, d.out));
-        if wanted.is_some() && wanted != current && wanted != pending {
-            pending = wanted;
+        if let Some(wanted) = wanted
+            && Some(wanted) != current
+            && pending.is_none_or(|(size, asked)| size != wanted || now >= asked + feed::ASK_AGAIN)
+        {
+            pending = Some((wanted, now));
             input.send(&json!({"keyframe": true}));
         }
-        if let (Some((crop, out)), Some(at)) = (pending, vps) {
+        let mut vps = None;
+        let arrived = chunk.is_some();
+        if let Some((chunk, at)) = chunk {
+            vps = finder.find(&chunk);
+            let pictures = counter.count(&chunk);
+            aside.push((chunk, pictures, at));
+        }
+        if let (Some(((crop, out), _)), Some(from)) = (pending, vps) {
             decoder = None;
             let (shared, proxy) = (shared.clone(), proxy.clone());
             let hardware = shared.clone();
@@ -307,60 +327,40 @@ fn feed_decoder(
             let on_hardware = move |kind| *lock(&hardware.hardware) = Some(kind);
             match Decoder::spawn(ffmpeg, crop, out, hwaccel, on_frame, on_hardware) {
                 Ok(mut started) => {
-                    let from = &chunk[at..];
-                    started.write(&[0, 0, 0, 1], 0, now);
-                    started.write(
-                        from,
-                        PictureCounter::default().count(&[&[0, 0, 1][..], from].concat()),
-                        now,
-                    );
+                    if let Some((chunk, _, at)) = aside.last() {
+                        started.write_from(&chunk[from..], *at);
+                    }
                     decoder = Some(started);
-                    skipping = None;
+                    gate = Gate::default();
                 }
                 Err(e) => eprintln!("Error: {e:#}"),
             }
             pending = None;
+            aside.clear();
             continue;
         }
-        let Some(d) = decoder.as_mut() else { continue };
-        match skipping {
-            Some((since, asked)) => {
-                // Fed nothing more, ffmpeg catches up in a frame or two; a picture it
-                // dropped would leave the backlog above zero, hence the time limit.
-                if d.backlog() > 0 && now < since + CATCH_UP {
-                    continue;
-                }
-                if !asked {
-                    input.send(&json!({"keyframe": true}));
-                    skipping = Some((since, true));
-                }
-                let Some(at) = vps else { continue };
-                d.clear_backlog();
-                let from = &chunk[at..];
-                d.write(&[0, 0, 0, 1], 0, now);
-                if !d.write(
-                    from,
-                    PictureCounter::default().count(&[&[0, 0, 1][..], from].concat()),
-                    now,
-                ) {
-                    eprintln!("warning: ffmpeg stopped; restarting it");
-                    decoder = None;
-                }
-                skipping = None;
-            }
-            None => {
-                // ffmpeg needs what follows a picture to put it out, so it is fed until
-                // its first frame; what piled up meanwhile (a hardware decoder takes a
-                // second to start) is dropped then.
-                if d.started() && d.backlog() > MAX_BACKLOG && vps.is_none() {
-                    skipping = Some((now, false));
-                    continue;
-                }
-                if !d.write(chunk, pictures, now) {
-                    eprintln!("warning: ffmpeg stopped; restarting it");
-                    decoder = None;
-                }
-            }
+        let Some(d) = decoder.as_mut() else {
+            aside.clear();
+            continue;
+        };
+        let step = gate.step(now, d.waiting(now), arrived, vps.is_some());
+        if step.ask && pending.is_none() {
+            input.send(&json!({"keyframe": true}));
+        }
+        if step.forget {
+            d.clear_backlog();
+        }
+        let written = match (step.feed, vps, aside.last()) {
+            (Feed::Nothing, ..) => continue,
+            (Feed::FromKey, Some(from), Some((chunk, _, at))) => d.write_from(&chunk[from..], *at),
+            _ => aside
+                .iter()
+                .all(|(chunk, pictures, at)| d.write(chunk, *pictures, *at)),
+        };
+        aside.clear();
+        if !written {
+            eprintln!("warning: ffmpeg stopped; restarting it");
+            decoder = None;
         }
     }
 }

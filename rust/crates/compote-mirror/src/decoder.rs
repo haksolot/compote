@@ -10,6 +10,8 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 
+use crate::annexb::PictureCounter;
+use crate::feed::Waiting;
 use crate::geometry::Size;
 
 /// What one line of ffmpeg's log (`-loglevel level+verbose`) means to us.
@@ -69,6 +71,10 @@ pub fn args(crop: Option<Size>, out: Size, hwaccel: &str) -> Vec<String> {
             &filter,
             "-fps_mode",
             "passthrough",
+            // ffmpeg's rawvideo encoder works in frame threads, which hold each picture
+            // until the next one: on a still screen the last one never came (TASK-471e).
+            "-threads",
+            "1",
             "-pix_fmt",
             "bgr0",
             "-f",
@@ -184,8 +190,8 @@ impl Decoder {
         if pictures > 0 {
             let mut arrivals = self.arrivals.lock().unwrap_or_else(|e| e.into_inner());
             arrivals.extend(std::iter::repeat_n(at, pictures));
-            // Pictures ffmpeg dropped would skew the rest: keep no more than a second's worth.
-            while arrivals.len() > 60 {
+            // Pictures ffmpeg dropped would pile up: keep no more than ten seconds' worth.
+            while arrivals.len() > 600 {
                 arrivals.pop_front();
             }
         }
@@ -199,12 +205,20 @@ impl Decoder {
         written
     }
 
-    /// Pictures fed and not yet decoded.
-    pub fn backlog(&self) -> usize {
-        self.arrivals
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len()
+    /// Feeds it video from a NAL unit's header on, its start code being in what was dropped.
+    pub fn write_from(&mut self, unit: &[u8], at: Instant) -> bool {
+        let bytes = [&[0, 0, 0, 1], unit].concat();
+        let pictures = PictureCounter::default().count(&bytes);
+        self.write(&bytes, pictures, at)
+    }
+
+    /// The pictures fed and not yet decoded. Until its first frame ffmpeg is never late:
+    /// a hardware decoder takes a second to start, and needs video for that.
+    pub fn waiting(&self, now: Instant) -> Waiting {
+        let arrivals = self.arrivals.lock().unwrap_or_else(|e| e.into_inner());
+        let mut waiting = Waiting::new(&arrivals, now);
+        waiting.late &= self.started.load(Ordering::Relaxed);
+        waiting
     }
 
     /// Forgets the pictures fed and not decoded: ffmpeg dropped them, or the stream
@@ -214,11 +228,6 @@ impl Decoder {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
-    }
-
-    /// Whether it has put out a frame yet.
-    pub fn started(&self) -> bool {
-        self.started.load(Ordering::Relaxed)
     }
 }
 
@@ -247,7 +256,7 @@ mod tests {
             "-hide_banner -loglevel level+verbose -hwaccel auto -probesize 32 -analyzeduration 0 \
              -flags low_delay -avioflags direct -f hevc -i pipe:0 \
              -vf crop=1184:2560:0:0,scale=600:1297:flags=bilinear \
-             -fps_mode passthrough -pix_fmt bgr0 -f rawvideo -flush_packets 1 pipe:1"
+             -fps_mode passthrough -threads 1 -pix_fmt bgr0 -f rawvideo -flush_packets 1 pipe:1"
         );
     }
 
@@ -267,6 +276,45 @@ mod tests {
         assert!(!none.contains("-hwaccel"), "{none}");
         let cuda = args(None, Size { w: 400, h: 866 }, "cuda").join(" ");
         assert!(cuda.contains(" -hwaccel cuda "), "{cuda}");
+    }
+
+    /// Needs ffmpeg, as the mirror does: without it, says so and passes.
+    #[test]
+    fn the_last_picture_of_a_still_screen_comes_out() {
+        let ffmpeg = Command::new("ffmpeg")
+            .arg("-version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .status();
+        if !ffmpeg.is_ok_and(|status| status.success()) {
+            eprintln!("skipped: no ffmpeg on PATH");
+            return;
+        }
+        // 8 pictures, then nothing, the input left open; compote-device closes each
+        // picture with an access unit delimiter.
+        let video = include_bytes!("../testdata/moving.h265");
+        let (frames, decoded) = std::sync::mpsc::channel();
+        let out = Size { w: 64, h: 64 };
+        let mut decoder = Decoder::spawn(
+            "ffmpeg",
+            None,
+            out,
+            "none",
+            move |_| {
+                let _ = frames.send(());
+            },
+            |_| {},
+        )
+        .unwrap();
+        let now = Instant::now();
+        assert!(decoder.write(video, 8, now));
+        assert!(decoder.write(&[0, 0, 0, 1, 0x46, 0x01, 0x50], 0, now));
+        for n in 1..=8 {
+            decoded
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .unwrap_or_else(|_| panic!("picture {n} of 8 is held by ffmpeg"));
+        }
+        assert_eq!(decoder.waiting(Instant::now()).count, 0);
     }
 
     #[test]
