@@ -78,6 +78,19 @@ pub fn remote_pairing_path(config: &Path, udid: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// File name of the mark of a device its user agreed to work with (see `consent`).
+const USED: &str = "used";
+
+/// Remembers that the user agreed to work with the device.
+pub fn mark_used(config: &Path, udid: &str) -> Result<()> {
+    save_record(config, udid, USED, b"").map(drop)
+}
+
+/// Whether compote has worked with the device: the user agreed to, or paired it for Wi-Fi.
+pub fn is_used(config: &Path, udid: &str) -> bool {
+    device_dir(config, udid).join(USED).is_file() || remote_pairing_path(config, udid).is_some()
+}
+
 /// UDIDs of the devices that have a Remote Pairing record, sorted.
 pub fn paired_devices(config: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(config.join("devices")) else {

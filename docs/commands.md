@@ -89,6 +89,43 @@ The device must be unlocked to launch an app. The first launch downloads Apple's
 disk image (17 MB) and mounts it on the device, which iOS requires to launch apps from a
 computer; see [How it works](how-it-works.md#launching-apps).
 
+### Devices compote doesn't know
+
+Before it mounts that image on a device it has never worked with, compote names the device
+and asks: someone else's iPhone may be the only one plugged in.
+
+```
+compote has never worked with "Zoé's iPhone" (USB, udid: 00008030-001A2B3C4D5E802E).
+This mounts Apple's developer disk image on it, until it restarts. Continue? [y/N]
+```
+
+- This holds for every command that mounts the image: `compote dev`, `compote launch`,
+  `compote fetch`, `compote-device ddi-mount`, `launch` and `mirror-stream`, and
+  `compote-mirror`. `compote dev` asks before it installs the app.
+- compote asks once per device, and doesn't ask about one you name with `--udid`, one paired
+  for [Wi-Fi](#wi-fi), or, except to mirror it, one that already has the image mounted.
+- Anything but `y` or `yes` is a no: the command fails and mounts nothing.
+- Without a terminal to ask on, in a script for instance, the command fails and gives the
+  `--udid` option to pass.
+- What you agreed to is remembered on this computer only, as an empty file `used` in the
+  device's folder of [compote's config directory](how-it-works.md#what-compote-stores).
+  Delete it to be asked again.
+
+### Mirroring the screen
+
+`compote-mirror` shows the device's screen in a window and drives it with the mouse and the
+keyboard. It is a program of its own, not in the releases yet: build it with
+`cargo build --release -p compote-mirror -p compote-device` in `rust/`. It needs FFmpeg.
+
+The window's title starts with the device's name, then gives the picture's size and
+orientation: `Zoé's iPhone — compote mirror — 1184×2560 portrait`.
+
+Because it shows the screen and sends touches, `compote-mirror` asks about a
+[device compote doesn't know](#devices-compote-doesnt-know) even when the disk image is
+already mounted. It asks in the terminal, before the window opens. `--udid`, `--wifi` and
+`--host` choose the device; `compote-mirror --help` lists the other options and the
+shortcuts.
+
 ### Watching for changes
 
 `compote dev --watch` builds, installs and launches the app like `compote dev`, then stays:
