@@ -15,7 +15,7 @@ done_criteria: |
   compote photos list prints the photos and videos under DCIM with date and size, filtered by --since and --limit, and compote photos pull <directory> copies them with their modification date, skips a file already copied with the same size, writes through a temporary name so an interrupted copy leaves no truncated file, and never writes to or deletes from the device; unit tests cover selection, skipping and names that would leave the directory; docs/commands.md describes both; one pull is checked on a real iPhone over USB with file hashes compared to the device's, recorded in the task log.
 criteria_by: creator
 schema: 4
-version: 1
+version: 3
 ---
 
 AFC serves /DCIM on the media directory (vendor/idevice services/afc). Photos kept only in iCloud are not on the device: say so in the docs. Lot 1 of what Sean asked on 2026-12-22.

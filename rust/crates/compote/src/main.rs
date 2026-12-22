@@ -103,6 +103,14 @@ enum Command {
     Install(device::manage::InstallArgs),
     /// Uninstall an installed app
     Uninstall(device::manage::UninstallArgs),
+    /// List or copy the photos and videos of a device
+    ///
+    /// Reads the photo library over USB or Wi-Fi, without changing anything on the device.
+    /// Photos kept only in iCloud are not on the device, so they are left out.
+    Photos {
+        #[command(subcommand)]
+        command: device::photos::PhotosCommand,
+    },
     /// Restart a device
     ///
     /// Restarts the device, over USB or Wi-Fi. Fails when it can't be reached, rather than
@@ -419,6 +427,7 @@ fn main() -> ExitCode {
             Err(error) => Err(error),
         },
         Command::Uninstall(args) => device::manage::uninstall(args),
+        Command::Photos { command } => device::photos::photos(command),
         Command::Reboot(args) => device::power::reboot(args),
         Command::Shutdown(args) => device::power::shutdown(args),
         Command::Wifi { command } => device::manage::wifi(command),
