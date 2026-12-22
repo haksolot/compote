@@ -4,7 +4,7 @@
 //! Checked against an iPhone's frames: both headers, and a data frame with and without a
 //! quality of service. Unverified: the aggregate (A-MSDU), which is in no capture we have.
 
-use std::fmt;
+use std::{fmt, net::Ipv6Addr};
 
 use super::{Malformed, Reader};
 
@@ -16,13 +16,20 @@ impl MacAddr {
     const BROADCAST: MacAddr = MacAddr([0xff; 6]);
 
     /// It names a group of nodes, or everyone.
-    pub(super) fn is_group(self) -> bool {
+    pub(crate) fn is_group(self) -> bool {
         self.0[0] & 1 != 0
+    }
+
+    /// The IPv6 address that a node of AWDL makes from its own.
+    pub fn link_local(self) -> Ipv6Addr {
+        let [a, b, c, d, e, f] = self.0;
+        let node = [a ^ 2, b, c, 0xff, 0xfe, d, e, f];
+        Ipv6Addr::from_bits(0xfe80 << 112 | u128::from(u64::from_be_bytes(node)))
     }
 
     /// Where a packet to this IPv6 address goes: a link-local address holds its node's MAC
     /// address, and a multicast one names a group. `None` for any other.
-    pub(super) fn of_ipv6(address: &[u8; 16]) -> Option<MacAddr> {
+    pub(crate) fn of_ipv6(address: &[u8; 16]) -> Option<MacAddr> {
         match *address {
             [0xff, .., a, b, c, d] => Some(MacAddr([0x33, 0x33, a, b, c, d])),
             [0xfe, 0x80, 0, 0, 0, 0, 0, 0, a, b, c, 0xff, 0xfe, d, e, f] => {

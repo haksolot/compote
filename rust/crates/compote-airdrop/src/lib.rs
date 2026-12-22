@@ -7,6 +7,8 @@
 //!   an odc cpio archive inside gzip or DVZip.
 //! - [`awdl`] is the link: frames, election and schedule, behind a trait that sends and receives
 //!   802.11 frames.
+//! - [`net`] is what runs over the link, inside the program: IPv6, TCP and mDNS. Its
+//!   [`Finder`](net::Finder) finds the receivers near, and its streams carry a transfer.
 //!
 //! Anyone near can send these, before any authentication. Whatever comes from the other
 //! device is refused with an [`Error`] when it is malformed: nothing panics, no size it
@@ -27,6 +29,7 @@ mod cpio;
 mod http;
 mod messages;
 mod names;
+pub mod net;
 mod receive;
 mod receiver;
 mod sender;

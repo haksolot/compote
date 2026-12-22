@@ -1,6 +1,6 @@
 [package]
 name = "compote-airdrop"
-description = "AirDrop's sender and receiver, over any stream: messages, archives, TLS and HTTP, with no radio"
+description = "AirDrop and the AWDL link that carries it, with TCP and mDNS inside the program, over any radio"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,8 @@ httparse = "1"
 plist = "1"
 # The self-signed certificate of a receiver.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+# TCP inside the program, over the link's packets. jktcp, which idevice brings, cannot listen.
+smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ip", "proto-ipv6", "socket-tcp", "async", "assembler-max-segment-count-32"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 # The directory an upload is unpacked in, removed when it is refused.
 tempfile = "3"
