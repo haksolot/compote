@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Before a push, checks what it would publish for identifiers of real devices.
+# Turn it on once per clone: git config core.hooksPath .githooks
+
+set -euo pipefail
+remote=$1
+none=$(git hash-object --stdin </dev/null | tr '0-9a-f' '0')
+while read -r _ local _ _; do
+  [ "$local" = "$none" ] && continue # a branch is deleted
+  "$(git rev-parse --show-toplevel)/scripts/check-identifiers.sh" "$local" --not --remotes="$remote"
+done

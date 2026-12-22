@@ -53,6 +53,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v6
+      - name: No identifier of a real device
+        if: runner.os == 'Linux'
+        run: ../scripts/check-identifiers.sh
       - name: Build and test
         run: |
           rustc --version
