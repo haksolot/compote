@@ -139,6 +139,7 @@ mod tests {
             udid: "A".into(),
             name: "iPhone".into(),
             wifi: true,
+            named: false,
         };
         assert_eq!(
             question(&device),

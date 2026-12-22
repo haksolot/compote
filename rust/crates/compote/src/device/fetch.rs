@@ -45,7 +45,9 @@ pub fn fetch(args: FetchArgs) -> Result<()> {
             return Ok(());
         }
         if !args.kept {
-            let copied = link.copy_bundle(&app, &directory).await?;
+            let copied = link
+                .copy_bundle(&app, &directory, &device.consent(&config))
+                .await?;
             println!(
                 "Copied {} files ({}) to {}",
                 copied.files,

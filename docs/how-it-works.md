@@ -96,7 +96,8 @@ pinned commit, and checks its SHA-256. To mount it, the device needs a signature
 Apple's signing server (`gs.apple.com`) issues for this device only, and that covers the
 image's digest: the device refuses a modified image. compote sends Apple the device
 identifiers this signature requires, as Xcode does. The image stays mounted until the
-device restarts.
+device restarts. compote asks before it mounts it on a
+[device it has never worked with](commands.md#devices-compote-doesnt-know).
 
 | File | Source | Size |
 |---|---|---|
@@ -111,7 +112,7 @@ log, and crash reports from the device's crash report service, all read by `comp
 |---|---|
 | `~/.config/compote/data/` | Login token, Anisette provisioning state, team data. Readable only by you. |
 | `~/.config/compote/darwin.xtoolsdk/` | The iOS SDK (~7 GB). |
-| `~/.config/compote/devices/<udid>/` | The device's Remote Pairing record, saved by `compote wifi enable`, and the address it last answered at over Wi-Fi. Readable only by you. |
+| `~/.config/compote/devices/<udid>/` | The device's Remote Pairing record, saved by `compote wifi enable`, the address it last answered at over Wi-Fi, and an empty file `used` once you agreed to [work with the device](commands.md#devices-compote-doesnt-know). Readable only by you. |
 | `~/.cache/compote/` | Anisette runtime files (~100 MB), the developer disk image (~17 MB), the linker (~60 to 90 MB) and the macro server. Safe to delete; downloaded again when needed. |
 | `<project>/compote/crashes/` | Crash reports saved by `compote dev`. |
 | `<project>/compote/` | Build output. |

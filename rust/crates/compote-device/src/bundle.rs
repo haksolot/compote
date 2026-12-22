@@ -22,6 +22,7 @@ use idevice::{ReadWrite, RsdService, debug_proxy::DebugProxyClient};
 use crate::{
     Link,
     afc::{Afc, local_name},
+    consent::Consent,
     container::{Installed, kept_names},
     no_events, usb_tunnel,
 };
@@ -50,7 +51,12 @@ pub struct Copied {
 impl Link {
     /// Copies the installed `.app` of `bundle_id` into the directory `out`, where it must not
     /// exist yet. Restarts the app, then closes it. The device must be unlocked.
-    pub async fn copy_bundle(&mut self, bundle_id: &str, out: &Path) -> Result<Copied> {
+    pub async fn copy_bundle(
+        &mut self,
+        bundle_id: &str,
+        out: &Path,
+        consent: &Consent,
+    ) -> Result<Copied> {
         let installed = self.installed(bundle_id).await?;
         let name = installed.bundle.rsplit('/').next().unwrap_or_default();
         if local_name(name) != name {
@@ -60,6 +66,7 @@ impl Link {
         if path.symlink_metadata().is_ok() {
             bail!("{} already exists", path.display());
         }
+        self.ask_to_mount(consent).await?;
         std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
         // Before the app is restarted: an app that isn't signed for development stops here.
         let mut afc = self.container(bundle_id).await?;
@@ -67,7 +74,9 @@ impl Link {
         afc.remove_dir(COPY).await?;
 
         const NEEDS: &str = "the device must be unlocked, with Developer Mode on";
-        self.ensure_ddi(None, no_events).await.context(NEEDS)?;
+        self.ensure_ddi(None, consent, no_events)
+            .await
+            .context(NEEDS)?;
         let launched = self.launch(bundle_id, &[], true, no_events).await;
         let pid = launched.context(NEEDS)?.pid;
         eprintln!("Restarted {name}, to have it copy itself. It will be closed.");
