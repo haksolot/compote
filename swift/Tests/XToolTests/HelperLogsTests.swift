@@ -59,18 +59,22 @@ struct HelperLogsTests {
 
     /// AppRunner and compote logs stop following logs by cancelling the task that reads them.
     /// The fake helper inherits compote's blocked SIGTERM, so this also covers the SIGKILL fallback.
-    @Test(.enabled(if: FileManager.default.fileExists(atPath: "/proc/self")))
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: "/proc/self")), .timeLimit(.minutes(1)))
     func cancellingTheReaderStopsTheHelper() async throws {
         let pidFile = FileManager.default.temporaryDirectory.appendingPathComponent("helper-\(UUID().uuidString).pid")
         let helper = try fakeHelper("""
         echo $$ > \(pidFile.path)
         while true; do echo 'Dec 18 22:58:53 iPhone a[1] <Notice>: tick'; sleep 0.05; done
         """)
+        let (ticks, tick) = AsyncStream.makeStream(of: Void.self)
         let reader = Task {
-            for try await _ in helper.syslog(udid: "AAAA") {}
+            defer { tick.finish() }
+            for try await _ in helper.syslog(udid: "AAAA") { tick.yield() }
         }
-        try await Task.sleep(for: .milliseconds(200))
+        // The helper prints its first line after it wrote its pid, however late it starts.
+        let started: Void? = await ticks.first { true }
         reader.cancel()
+        try #require(started != nil, "the helper printed nothing")
         let pid = try String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         var alive = true
         for _ in 0..<40 {
@@ -83,15 +87,22 @@ struct HelperLogsTests {
     }
 
     /// Ctrl-C cancels compote dev while it follows the app: the launch helper must stop too.
-    @Test func cancellingLaunchStopsTheHelper() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func cancellingLaunchStopsTheHelper() async throws {
         let helper = try fakeHelper(#"""
         echo '@compote {"event":"launched","pid":42}' >&2
         while true; do sleep 0.05; done
         """#)
-        let launch = Task { try await helper.launch(udid: "AAAA", bundleID: "a.b", ddi: nil) }
-        try await Task.sleep(for: .milliseconds(300))
+        let (events, event) = AsyncStream.makeStream(of: DeviceHelper.Event.self)
+        let launch = Task {
+            defer { event.finish() }
+            return try await helper.launch(udid: "AAAA", bundleID: "a.b", ddi: nil) { event.yield($0) }
+        }
+        // Cancel once the helper runs, however late it starts.
+        let launched = await events.first { _ in true }
         let start = ContinuousClock.now
         launch.cancel()
+        #expect(launched == .launched(pid: 42))
         _ = await launch.result
         #expect(ContinuousClock.now - start < .seconds(3))
     }
