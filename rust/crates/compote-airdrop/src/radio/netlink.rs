@@ -4,10 +4,12 @@
 use std::{io, os::fd::OwnedFd, time::Duration};
 
 use rustix::net::{
-    AddressFamily, Protocol, RecvFlags, SendFlags, SocketFlags, SocketType, recv, send,
-    socket_with,
+    AddressFamily, Protocol, RecvFlags, SendFlags, SocketFlags, SocketType, bind,
+    netlink::SocketAddrNetlink,
+    recv, send, socket_with,
     sockopt::{Timeout, set_socket_timeout},
 };
+use uuid::Uuid;
 
 pub const DUMP: u16 = 0x300;
 const REQUEST: u16 = 1;
@@ -161,6 +163,11 @@ pub struct Generic {
 impl Generic {
     pub fn open(family: &str) -> io::Result<Generic> {
         let mut socket = Socket::open(Some(rustix::net::netlink::GENERIC))?;
+        // An interface goes with the socket that owns it, which the kernel knows by its number
+        // alone: a socket of the same number in another network namespace takes it away too. The
+        // number is the process's by default, which a container has as well.
+        let number = Uuid::new_v4().as_u128() as u32 | 1 << 31;
+        bind(&socket.fd, &SocketAddrNetlink::new(number, 0))?;
         let mut body = vec![GET_FAMILY, 1, 0, 0];
         body.extend(Attrs::default().text(FAMILY_NAME, family).0);
         let found = socket.request(CONTROL, 0, &body)?;
