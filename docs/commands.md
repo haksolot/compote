@@ -289,7 +289,7 @@ $ compote capture network - | wireshark -k -i -
 - The format is pcapng, whatever the file's extension. Wi-Fi packets have their Ethernet header; those of cellular and VPN interfaces start at the IP header. With a VPN on, the same data can appear twice: in clear on `utun`, encrypted on the interface below.
 - Packets are written as they come: if compote is interrupted or the device unplugged, the file is valid and holds everything received until then. When the device goes away, the command fails and says so.
 - An existing file is never replaced.
-- Prefer the cable. Over [Wi-Fi](#wi-fi), the capture includes compote's own connection to the device, which carries the capture itself.
+- Use the cable: iOS 27 refuses a capture over [Wi-Fi](#wi-fi), and compote says so. Where iOS allows it, the capture includes compote's own connection to the device.
 - In PowerShell, `|` changes binary data before version 7.4: use a newer one, or `cmd`.
 - Like `compote info`, it doesn't wait for a device: if none is reachable it fails and says where it looked. With several devices, `-` needs `--udid`.
 - The developer disk image isn't needed.

@@ -21,8 +21,8 @@ pub enum CaptureCommand {
     /// Records what goes through Wi-Fi, cellular and VPNs until Ctrl-C, --duration or --count,
     /// in a pcapng file that Wireshark opens. The comment of each packet names its process.
     ///
-    /// What apps encrypt, such as HTTPS, stays encrypted. Over Wi-Fi, the capture includes
-    /// compote's own connection to the device: use the cable to leave it out.
+    /// What apps encrypt, such as HTTPS, stays encrypted. The device has to be plugged in: iOS
+    /// 27 refuses a capture over Wi-Fi.
     ///
     /// To watch live: compote capture network - | wireshark -k -i -
     Network(NetworkArgs),

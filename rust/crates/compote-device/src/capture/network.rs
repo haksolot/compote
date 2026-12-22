@@ -53,9 +53,19 @@ impl Link {
         let client = tokio::time::timeout(TIMEOUT, connect)
             .await
             .unwrap_or(Err(IdeviceError::Timeout))
-            .context("can't start the device's packet capture service")?;
+            .map_err(refused)?;
         Ok(NetworkPackets { client, process })
     }
+}
+
+/// iOS 27.3 lists the service in the tunnel over Wi-Fi, then refuses to start it.
+fn refused(error: IdeviceError) -> anyhow::Error {
+    if error.to_string().contains("ServiceProhibited") {
+        return anyhow::Error::new(error).context(
+            "iOS refuses to capture packets over Wi-Fi. Plug the device in, and pass --usb",
+        );
+    }
+    anyhow::Error::new(error).context("can't start the device's packet capture service")
 }
 
 impl Source for NetworkPackets {
@@ -227,6 +237,14 @@ mod tests {
         pcapng::tests::{Block, read},
         record,
     };
+
+    #[test]
+    fn a_refusal_over_wifi_says_to_use_the_cable() {
+        let prohibited = refused(IdeviceError::UnknownErrorType("ServiceProhibited".into()));
+        assert!(prohibited.to_string().contains("--usb"), "{prohibited}");
+        let other = refused(IdeviceError::Timeout);
+        assert!(!other.to_string().contains("Wi-Fi"), "{other}");
+    }
     use idevice::Idevice;
     use tokio::io::AsyncWriteExt;
 
