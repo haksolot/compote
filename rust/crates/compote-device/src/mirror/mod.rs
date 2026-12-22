@@ -10,3 +10,4 @@ pub mod outlet;
 pub mod plan;
 pub mod session;
 pub mod sps;
+pub mod video_out;

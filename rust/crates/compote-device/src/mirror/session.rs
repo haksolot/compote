@@ -16,7 +16,7 @@ use idevice::{
     rsd::RsdHandshake,
     tcp::handle::AdapterHandle,
 };
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::AsyncBufReadExt;
 
 use super::{
     events::{self, Announcer, Orientation},
@@ -28,6 +28,7 @@ use super::{
     outlet::{Offer, Outlet},
     plan::{self, Action},
     sps,
+    video_out::{self, Chunk},
 };
 
 /// What the controller supports; Device Hub sends 140 for screen sharing (TASK-1d2a).
@@ -257,16 +258,13 @@ async fn stream(
 
     let start = Instant::now();
     let mut gate = LockGate::default();
-    // stdout is written by its own task, so a viewer that stops reading can't stall input.
-    let (video_tx, mut video_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(OUTPUT_QUEUE);
-    let writer = tokio::spawn(async move {
-        let mut stdout = tokio::io::stdout();
-        while let Some(chunk) = video_rx.recv().await {
-            if stdout.write_all(&chunk).await.is_err() || stdout.flush().await.is_err() {
-                break;
-            }
-        }
-    });
+    // stdout is written by its own thread, so a viewer that stops reading can't stall input.
+    let (video_tx, video_rx) = tokio::sync::mpsc::channel::<Chunk<()>>(OUTPUT_QUEUE);
+    let stdout = match video_out::stdout() {
+        Ok(stdout) => stdout,
+        Err(e) => return format!("error: opening the output: {e}"),
+    };
+    std::thread::spawn(move || video_out::write(video_rx, stdout, |()| ()));
     let mut outlet = Outlet::default();
     let mut second_keyframe_at: Option<Instant> = None;
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
@@ -314,12 +312,12 @@ async fn stream(
                     if let Some(size) = scan.sps_size {
                         coded = Some(size);
                     }
-                    if video_tx.is_closed() || writer.is_finished() {
+                    if video_tx.is_closed() {
                         return "output closed".into();
                     }
                     match outlet.offer(scan.vps, video_tx.capacity() > 0) {
                         Offer::Send => {
-                            if video_tx.try_send(out).is_err() {
+                            if video_tx.try_send(Chunk { bytes: out, note: None }).is_err() {
                                 return "output closed".into();
                             }
                             if scan.keyframe && let Some(size) = coded {
