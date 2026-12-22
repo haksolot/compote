@@ -557,7 +557,8 @@ mod tests {
 
     #[test]
     fn gives_swift_the_visual_studio_variables() {
-        let env = environment(Path::new("C:/m"));
+        // No drive letter: its colon separates paths on Unix, where join_paths refuses it.
+        let env = environment(Path::new("m"));
         let get = |k: &str| env.iter().find(|(key, _)| key == k).unwrap().1.clone();
         let include: Vec<PathBuf> = std::env::split_paths(&get("INCLUDE")).collect();
         assert!(include[0].ends_with("VC/Tools/MSVC/14.44.35207/include"));
@@ -566,7 +567,7 @@ mod tests {
         assert!(lib[0].ends_with("VC/Tools/MSVC/14.44.35207/lib/x64"));
         assert!(lib[2].ends_with("Windows Kits/10/Lib/10.0.26100.0/um/x64"));
         assert_eq!(get("UCRTVersion"), "10.0.26100.0");
-        let flags = host_flags(Path::new("C:/m"));
+        let flags = host_flags(Path::new("m"));
         assert_eq!(flags[0], "-windows-sdk-root");
         assert!(Path::new(&flags[1]).ends_with("Windows Kits/10"));
         assert_eq!(flags[3], SDK_VERSION);
