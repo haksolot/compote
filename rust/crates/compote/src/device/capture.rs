@@ -51,7 +51,7 @@ No Bluetooth packet so far. iOS gives them only with Apple's Bluetooth logging p
   1. On the device, open https://developer.apple.com/feedback-assistant/profiles-and-logs/?name=bluetooth
      in Safari, and download the profile \"Bluetooth for iOS/iPadOS\". Apple asks you to sign in.
   2. Install it in Settings > General > VPN & Device Management. If still nothing comes, restart the device.
-The profile expires: if it was installed before, install it again. Remove it from the same place when you are done.
+If it was installed before, check that it is still there. Remove it from the same place when you are done.
 If it is installed, use Bluetooth on the device: a quiet one gives nothing either.";
 
 /// Where a capture goes and when it stops, whatever it records.
@@ -320,7 +320,7 @@ mod tests {
             "Bluetooth logging profile",
             "https://developer.apple.com/feedback-assistant/profiles-and-logs/?name=bluetooth",
             "VPN & Device Management",
-            "expires",
+            "check that it is still there",
             "Remove it",
             "a quiet one gives nothing either",
         ] {

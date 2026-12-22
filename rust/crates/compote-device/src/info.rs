@@ -70,12 +70,7 @@ impl Link {
     /// The device's identity, battery and storage.
     pub async fn info(&mut self) -> Result<Info> {
         let work = async {
-            let mut lockdown = match self {
-                Link::Usb(provider) => lockdown_session(provider).await?,
-                Link::Wifi { handle, handshake } => {
-                    LockdownClient::connect_rsd(handle, handshake).await?
-                }
-            };
+            let mut lockdown = self.lockdown().await?;
             read(&mut lockdown).await
         };
         tokio::time::timeout(TIMEOUT, work)
@@ -88,6 +83,43 @@ impl Link {
             })
             .context("reading the device's information")
     }
+
+    /// Seconds between the device's local time and UTC, daylight saving included: positive to
+    /// the east. None if the device doesn't say.
+    pub(crate) async fn utc_offset(&mut self) -> Option<i64> {
+        let work = async {
+            let mut lockdown = self.lockdown().await?;
+            read_utc_offset(&mut lockdown).await
+        };
+        match tokio::time::timeout(TIMEOUT, work).await {
+            Ok(Ok(offset)) => offset,
+            Ok(Err(error)) => {
+                tracing::debug!("the device's time zone: {error:#}");
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    async fn lockdown(&mut self) -> Result<LockdownClient> {
+        Ok(match self {
+            Link::Usb(provider) => lockdown_session(provider).await?,
+            Link::Wifi { handle, handshake } => {
+                LockdownClient::connect_rsd(handle, handshake).await?
+            }
+        })
+    }
+}
+
+/// Time zones go from 12 hours behind UTC to 14 ahead: anything else is not an offset.
+pub(crate) fn is_utc_offset(seconds: i64) -> bool {
+    (-12 * 3600..=14 * 3600).contains(&seconds)
+}
+
+async fn read_utc_offset(lockdown: &mut LockdownClient) -> Result<Option<i64>> {
+    let value = value(lockdown, "TimeZoneOffsetFromUTC", None).await?;
+    let seconds = value.and_then(|v| v.as_signed_integer().or(v.as_real().map(|v| v as i64)));
+    Ok(seconds.filter(|seconds| is_utc_offset(*seconds)))
 }
 
 /// Asks for each value by name: a whole domain would bring the serial number and more.
@@ -186,8 +218,22 @@ mod tests {
     /// Reads from a lockdown that gives `values`, refuses the others, and hangs up after
     /// `answers`. Returns what was read, and the domain and key of each request.
     async fn read_from(values: Values, answers: usize) -> (Result<Info>, Vec<(String, String)>) {
+        let (mut lockdown, serve) = device(values, answers);
+        let info = read(&mut lockdown).await;
+        drop(lockdown);
+        (info, serve.await.unwrap())
+    }
+
+    /// That lockdown, and the requests it got once it is dropped.
+    fn device(
+        values: Values,
+        answers: usize,
+    ) -> (
+        LockdownClient,
+        tokio::task::JoinHandle<Vec<(String, String)>>,
+    ) {
         let (ours, mut device) = tokio::io::duplex(4096);
-        let mut lockdown = LockdownClient::new(idevice::Idevice::new(Box::new(ours), "test"));
+        let lockdown = LockdownClient::new(idevice::Idevice::new(Box::new(ours), "test"));
         let serve = tokio::spawn(async move {
             let mut asked = Vec::new();
             while asked.len() < answers {
@@ -216,9 +262,26 @@ mod tests {
             }
             asked
         });
-        let info = read(&mut lockdown).await;
-        drop(lockdown);
-        (info, serve.await.unwrap())
+        (lockdown, serve)
+    }
+
+    #[tokio::test]
+    async fn the_utc_offset_is_in_seconds() {
+        for (value, offset) in [
+            (Some(3600.into()), Some(3600)),
+            (Some(plist::Value::Real(3600.0)), Some(3600)),
+            (Some((-12600).into()), Some(-12600)),
+            (Some(plist::Value::Real(19800.0)), Some(19800)),
+            (Some(0.into()), Some(0)),
+            (Some(1_800_000_000.into()), None),
+            (Some("3600".into()), None),
+            (None, None),
+        ] {
+            let values = value.iter().map(|v| ("TimeZoneOffsetFromUTC", v.clone()));
+            let (mut lockdown, _) = device(values.collect(), usize::MAX);
+            let read = read_utc_offset(&mut lockdown).await.unwrap();
+            assert_eq!(read, offset, "{value:?}");
+        }
     }
 
     #[tokio::test]

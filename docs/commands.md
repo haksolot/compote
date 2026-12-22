@@ -311,7 +311,7 @@ iOS gives these packets only while Apple's Bluetooth logging profile is installe
 
 1. On the device, open [Apple's Profiles and Logs page](https://developer.apple.com/feedback-assistant/profiles-and-logs/?name=bluetooth) in Safari and download the profile "Bluetooth for iOS/iPadOS". Apple asks you to sign in.
 2. Install it in Settings > General > VPN & Device Management. If no packet comes after that, restart the device.
-3. When you are done, remove it from the same place. The profile also expires; to capture again after that, install it again.
+3. When you are done, remove it from the same place. If captures come out empty later, check that it is still there.
 
 After 5 seconds without a packet, compote says so on the error output, and goes on waiting: a device whose Bluetooth is quiet gives nothing either. Use Bluetooth on it, for example by connecting headphones.
 
@@ -320,7 +320,8 @@ After 5 seconds without a packet, compote says so on the error output, and goes 
 - iOS may leave the sound of calls and music out.
 - iOS also puts notes of its own among the packets. They are left out, and counted as not understood.
 - `--duration`, `--count`, `-`, the file and an unplugged device work as for [network captures](#network-captures). There is no `--app`: iOS doesn't say for which app a packet is.
-- If iOS refuses the capture over [Wi-Fi](#wi-fi), as iOS 27 does for network captures, compote says to use the cable.
+- It works over the cable and over [Wi-Fi](#wi-fi): unlike network captures, iOS 27.3 allows it there.
+- iOS dates the packets in the device's local time. compote writes them in UTC, as Wireshark expects, from the time zone the device gives. A device whose time zone changes during a capture gives wrong times from there.
 - The developer disk image isn't needed.
 - This command is only in the Rust compote.
 

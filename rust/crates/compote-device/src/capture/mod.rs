@@ -116,8 +116,8 @@ impl<S: Source, F: FnOnce()> Source for Watched<S, F> {
     }
 }
 
-/// Why the device didn't start its service for `what`. iOS 27.3 lists such services in the
-/// tunnel over Wi-Fi, then refuses to start them.
+/// Why the device didn't start its service for `what`. iOS 27.3 lists pcapd in the tunnel over
+/// Wi-Fi, then refuses to start it.
 fn refused(error: IdeviceError, wifi: bool, what: &str) -> anyhow::Error {
     let prohibited = error.to_string().contains("ServiceProhibited");
     anyhow::Error::new(error).context(if prohibited && wifi {

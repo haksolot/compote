@@ -15,7 +15,7 @@ use idevice::{IdeviceError, IdeviceService, RsdService, bt_packet_logger::BtPack
 use super::{
     Direction, Packet, Received, Source, now, pcapng::LINKTYPE_BLUETOOTH_HCI_H4_WITH_PHDR, refused,
 };
-use crate::Link;
+use crate::{Link, info::is_utc_offset};
 
 /// How long the device gets to start the service.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -32,12 +32,41 @@ const H4_EVENT: u8 = 0x04;
 /// A running capture of the device's Bluetooth.
 pub struct BluetoothPackets {
     client: BtPacketLoggerClient,
+    clock: Clock,
+}
+
+/// Turns the time of a record into UTC.
+///
+/// iOS writes its local time there: seen on one iPhone (iOS 27.3), in one time zone, UTC+1.
+struct Clock {
+    /// Seconds from UTC to the device's time. None until it is worked out from a packet.
+    offset: Option<i64>,
+}
+
+impl Clock {
+    /// Microseconds since the Unix epoch for `local`, received at `now`.
+    fn utc(&mut self, local: u64, now: u64) -> u64 {
+        let offset = *self.offset.get_or_insert_with(|| guess_offset(local, now));
+        local.saturating_add_signed(-offset * 1_000_000)
+    }
+}
+
+/// The offset of a device that doesn't give it, in seconds: how far `local` is from this
+/// computer's clock, to the nearest quarter of an hour, as time zones are. 0 if no time zone is
+/// that far: one of the clocks is wrong.
+fn guess_offset(local: u64, now: u64) -> i64 {
+    const QUARTER: i64 = 15 * 60;
+    let seconds = (local as i64 - now as i64) / 1_000_000;
+    let offset = (seconds + QUARTER / 2).div_euclid(QUARTER) * QUARTER;
+    if is_utc_offset(offset) { offset } else { 0 }
 }
 
 impl Link {
     /// Starts capturing the device's Bluetooth packets.
     pub async fn bluetooth_packets(&mut self) -> Result<BluetoothPackets> {
         let wifi = matches!(self, Link::Wifi { .. });
+        let offset = self.utc_offset().await;
+        tracing::debug!("offset from UTC given by the device: {offset:?} s");
         let connect = async {
             match self {
                 Link::Usb(provider) => BtPacketLoggerClient::connect(provider).await,
@@ -50,7 +79,10 @@ impl Link {
             .await
             .unwrap_or(Err(IdeviceError::Timeout))
             .map_err(|error| refused(error, wifi, "Bluetooth logging"))?;
-        Ok(BluetoothPackets { client })
+        Ok(BluetoothPackets {
+            client,
+            clock: Clock { offset },
+        })
     }
 }
 
@@ -60,13 +92,13 @@ impl Source for BluetoothPackets {
         let length = self.client.idevice.read_raw(2).await?;
         let length = u16::from_le_bytes(length[..].try_into()?);
         let message = self.client.idevice.read_raw(length.into()).await?;
-        Ok(parse(&message).map_or(Received::Unreadable, Received::Packet))
+        Ok(parse(&message, &mut self.clock).map_or(Received::Unreadable, Received::Packet))
     }
 }
 
 /// The packet of a message, a record of Apple's PacketLogger. None for the other kinds of
 /// record: notes of iOS, and the link manager's packets, which have no place in H4.
-fn parse(message: &[u8]) -> Option<Packet> {
+fn parse(message: &[u8], clock: &mut Clock) -> Option<Packet> {
     let (header, payload) = message.split_at_checked(HEADER)?;
     let number = |at: usize| u32::from_be_bytes(header[at..at + 4].try_into().expect("4 bytes"));
     let (indicator, direction) = match header[12] {
@@ -90,7 +122,10 @@ fn parse(message: &[u8]) -> Option<Packet> {
         // The length at 0 is that of the record, which the message's own makes redundant.
         time: match number(4) {
             0 => now(),
-            seconds => u64::from(seconds) * 1_000_000 + u64::from(number(8)),
+            seconds => {
+                let local = u64::from(seconds) * 1_000_000 + u64::from(number(8));
+                clock.utc(local, now())
+            }
         },
         direction: Some(direction),
         comment: None,
@@ -108,6 +143,10 @@ mod tests {
     };
     use idevice::Idevice;
     use tokio::io::AsyncWriteExt;
+
+    fn utc() -> Clock {
+        Clock { offset: Some(0) }
+    }
 
     const COMMAND: u8 = 0x00;
     const EVENT: u8 = 0x01;
@@ -144,6 +183,7 @@ mod tests {
         drop(device);
         let mut packets = BluetoothPackets {
             client: BtPacketLoggerClient::new(Idevice::new(Box::new(computer), "")),
+            clock: utc(),
         };
         let mut file = Vec::new();
         let (counts, end) = record(
@@ -180,7 +220,7 @@ mod tests {
             0x03, 0x0C, 0x00,
         ];
         assert_eq!(
-            parse(&message).unwrap(),
+            parse(&message, &mut utc()).unwrap(),
             Packet {
                 interface: "bluetooth".into(),
                 link_type: 201,
@@ -190,6 +230,52 @@ mod tests {
                 data: vec![0, 0, 0, 0, 0x01, 0x03, 0x0C, 0x00],
             }
         );
+    }
+
+    /// UTC+1, UTC-3:30, UTC+5:30 and UTC.
+    const OFFSETS: [i64; 4] = [3600, -12600, 19800, 0];
+    const SENT: u64 = 1_800_000_000_250_000;
+
+    #[test]
+    fn a_time_is_brought_back_to_utc() {
+        for offset in OFFSETS {
+            let mut clock = Clock {
+                offset: Some(offset),
+            };
+            let packet = parse(&message(COMMAND, RESET)[2..], &mut clock).unwrap();
+            assert_eq!(packet.time as i64, SENT as i64 - offset * 1_000_000);
+        }
+    }
+
+    #[test]
+    fn an_offset_not_given_is_that_of_the_first_packet() {
+        const SECOND: i64 = 1_000_000;
+        for offset in OFFSETS {
+            // The packet took a time to come, or the clocks differ.
+            for late in [-300, 0, 2, 300] {
+                let mut clock = Clock { offset: None };
+                let local = SENT.saturating_add_signed(offset * SECOND);
+                let now = SENT.saturating_add_signed(late * SECOND);
+                assert_eq!(clock.utc(local, now), SENT, "{offset} {late}");
+                // Kept, whatever the computer's clock becomes.
+                assert_eq!(clock.utc(local + 1, 0), SENT + 1, "{offset} {late}");
+            }
+        }
+        let mut wrong = Clock { offset: None };
+        assert_eq!(wrong.utc(SENT, 0), SENT, "no time zone is that far");
+    }
+
+    #[test]
+    fn a_record_without_a_time_has_that_of_the_computer() {
+        let mut message = message(COMMAND, RESET);
+        message[6..14].fill(0);
+        for offset in [Some(3600), Some(-12600), None] {
+            let mut clock = Clock { offset };
+            let before = now();
+            let time = parse(&message[2..], &mut clock).unwrap().time;
+            assert!((before..=now()).contains(&time), "{offset:?}");
+            assert_eq!(clock.offset, offset, "says nothing of the offset");
+        }
     }
 
     #[test]
@@ -202,12 +288,15 @@ mod tests {
             (0x08, [0, 0, 0, 0, 3], Direction::Out),
             (0x09, [0, 0, 0, 1, 3], Direction::In),
         ] {
-            let packet = parse(&message(kind, &[0xAA])[2..]).unwrap();
+            let packet = parse(&message(kind, &[0xAA])[2..], &mut utc()).unwrap();
             assert_eq!(packet.data, [&start[..], &[0xAA]].concat(), "{kind}");
             assert_eq!(packet.direction, Some(direction), "{kind}");
         }
         for kind in [0x0A, 0x0B, 0xF7, NOTE, 0xFE] {
-            assert!(parse(&message(kind, &[0xAA])[2..]).is_none(), "{kind}");
+            assert!(
+                parse(&message(kind, &[0xAA])[2..], &mut utc()).is_none(),
+                "{kind}"
+            );
         }
     }
 
