@@ -22,6 +22,8 @@ use crate::{
 pub struct Limits {
     /// Uncompressed, all files together.
     pub bytes: u64,
+    /// What the archive holds, `.` and metadata included, and the folders made for what is in
+    /// them. A folder that also has an entry of its own counts once, wherever that comes.
     pub entries: u32,
 }
 
@@ -62,6 +64,7 @@ impl Upload {
         limits: Limits,
     ) -> Result<Self, Error> {
         let listed = listed(files, platform)?;
+        // No more entries than this are read, each being counted, plus the end.
         let overhead = (u64::from(limits.entries) + 2) * cpio::MAX_OVERHEAD;
         let parts = Parts {
             decoder: Decoder::new(compression),
@@ -161,17 +164,25 @@ impl Unpacker {
     }
 
     fn start(&mut self, entry: Entry) -> Result<(), Error> {
-        self.limits.entries = self.limits.entries.checked_sub(1).ok_or(Error::TooLarge)?;
         let is_directory = entry.kind == Kind::Directory;
         if entry.kind == Kind::Special || is_directory && entry.size > 0 {
             return Err(Error::NotAFile(entry.name));
         }
         if is_directory && matches!(entry.name.as_str(), "." | "./") {
-            return Ok(());
+            return self.count();
         }
         let path = names::components(&entry.name, self.platform)?;
         if !self.covers(&path, is_directory) {
             return Err(Error::NotListed(entry.name));
+        }
+        // An implied folder was counted when it was made.
+        let is_counted = is_directory
+            && self
+                .seen
+                .get(&self.platform.fold(&path.join("/")))
+                .is_some_and(|seen| seen.implied);
+        if !is_counted {
+            self.count()?;
         }
         self.limits.bytes = self
             .limits
@@ -192,6 +203,11 @@ impl Unpacker {
             return Err(Error::Duplicate(entry.name));
         }
         self.file = Some(File::create_new(place)?);
+        Ok(())
+    }
+
+    fn count(&mut self) -> Result<(), Error> {
+        self.limits.entries = self.limits.entries.checked_sub(1).ok_or(Error::TooLarge)?;
         Ok(())
     }
 
@@ -248,6 +264,9 @@ impl Unpacker {
 
     fn make_directory(&mut self, path: &[String], implied: bool) -> Result<(), Error> {
         if !self.see(path, implied)? {
+            if implied {
+                self.count()?;
+            }
             fs::create_dir(self.stage.path().join(path.join("/")))?;
         }
         Ok(())

@@ -380,6 +380,42 @@ fn refuses_too_much() {
     assert!(matches!(error, Error::TooLarge));
 }
 
+/// One entry can make hundreds of folders: they count as entries do.
+#[test]
+fn counts_the_folders_made_for_what_is_in_them() {
+    let within = |entries: u32, archive: &[u8]| {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits { entries, ..LIMITS };
+        let files = [folder("./Trip")];
+        let mut upload = Upload::new(dir.path(), &files, Compression::DvZip, limits).unwrap();
+        let result = upload.write(&stored(archive));
+        if result.is_err() {
+            assert!(is_empty(dir.path()), "a folder was left");
+        }
+        result
+    };
+    // 1024 bytes, the longest path taken: 507 folders in Trip and a file.
+    let deep = format!("./Trip/{}xxx", "a/".repeat(507));
+    assert_eq!(deep.len(), 1024);
+    let deep = archive(&[(&deep, FILE, b"")]);
+    assert!(matches!(within(100, &deep), Err(Error::TooLarge)));
+
+    // ".", Trip, a, b and the file are 5, whether the folders have entries of their own or
+    // not, and wherever these come.
+    let before: &[(&str, &str, &[u8])] = &[
+        ("./Trip", DIR, b""),
+        ("./Trip/a", DIR, b""),
+        ("./Trip/a/b", DIR, b""),
+        ("./Trip/a/b/x", FILE, b""),
+    ];
+    let after: Vec<_> = before.iter().rev().copied().collect();
+    for entries in [before, &after, &before[3..]] {
+        let archive = archive(entries);
+        assert!(within(5, &archive).unwrap());
+        assert!(matches!(within(4, &archive), Err(Error::TooLarge)));
+    }
+}
+
 #[test]
 fn refuses_truncated_and_malformed_chunks() {
     let files = [file("./hello.txt")];
