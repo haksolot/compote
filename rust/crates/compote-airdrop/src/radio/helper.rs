@@ -11,7 +11,7 @@
 
 use std::{
     ffi::OsString,
-    io,
+    io::{self, Write},
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     path::Path,
     process::ExitCode,
@@ -75,13 +75,12 @@ fn start() -> Result<(OwnedFd, Held, System), String> {
 
 fn restore() -> Result<(), String> {
     let (_signals, held, mut system) = start()?;
-    match give_back(&mut system, &held)? {
-        Some(Back::NotConnected) => Err(NOT_CONNECTED.into()),
-        _ => Ok(()),
+    if let Some(back) = give_back(&mut system, &held)? {
+        let said = io::stdout().write_all(&Message::Back(back).write());
+        said.map_err(|e| format!("saying how the Wi-Fi is: {e}"))?;
     }
+    Ok(())
 }
-
-pub const NOT_CONNECTED: &str = "the Wi-Fi card is given back, but is not connected yet";
 
 fn run(simulated: bool) -> Result<(), String> {
     let stdin = io::stdin();

@@ -53,7 +53,7 @@ pub use borrow::Back;
 pub use nl80211::CHANNEL;
 
 /// Where `compote setup --airdrop` puts the helper: only root can change it there.
-pub const HELPER: &str = "/usr/local/lib/compote/compote-awdl";
+pub const HELPER: &str = "/usr/local/libexec/compote-awdl";
 
 /// The microseconds of the clock that [`Card`] says when a frame was heard in.
 pub fn clock() -> u64 {
@@ -138,8 +138,8 @@ pub struct Card {
     child: Child,
     socket: OwnedFd,
     address: MacAddr,
-    /// It is given back, or the helper said why not.
-    is_over: bool,
+    /// How it was given back, or why it was not.
+    ended: Option<Result<Back, String>>,
 }
 
 impl Card {
@@ -173,7 +173,7 @@ impl Card {
             child,
             socket,
             address: MacAddr([0; 6]),
-            is_over: false,
+            ended: None,
         };
         match card.next(RecvFlags::empty()) {
             Ok(Some(Message::Ready(address))) => {
@@ -181,7 +181,7 @@ impl Card {
                 Ok(card)
             }
             Ok(Some(Message::Failed(error))) => {
-                card.is_over = true;
+                card.ended = Some(Err(error.clone()));
                 let _ = card.child.wait();
                 Err(error)
             }
@@ -204,26 +204,28 @@ impl Card {
     /// The error is for the user.
     pub fn give_back(mut self) -> Result<Back, String> {
         let _ = shutdown(&self.socket, Shutdown::Write);
-        loop {
+        while self.ended.is_none() {
             match self.next(RecvFlags::empty()) {
-                Ok(Some(Message::Back(back))) => {
-                    self.is_over = true;
-                    let _ = self.child.wait();
-                    return Ok(back);
-                }
-                Ok(Some(Message::Failed(error))) => {
-                    self.is_over = true;
-                    let _ = self.child.wait();
-                    return Err(error);
-                }
-                Ok(Some(_)) => {}
+                Ok(Some(message)) => self.note(&message),
                 Ok(None) | Err(_) => break,
             }
         }
-        // The helper was killed.
-        self.is_over = true;
         let _ = self.child.wait();
-        restore_with(&self.helper)
+        let ended = self.ended.take().unwrap_or_else(|| {
+            // The helper was killed.
+            let back = restore_with(&self.helper)?;
+            Ok(back.unwrap_or(Back::WasNotConnected))
+        });
+        self.ended = Some(ended.clone());
+        ended
+    }
+
+    fn note(&mut self, message: &Message) {
+        match message {
+            Message::Back(back) => self.ended = Some(Ok(*back)),
+            Message::Failed(error) => self.ended = Some(Err(error.clone())),
+            Message::Ready(_) | Message::Frame(..) => {}
+        }
     }
 
     /// The next message. `None` when there is none yet, which only a call that does not wait
@@ -245,31 +247,32 @@ impl Card {
     }
 }
 
-/// Undoes what a compote that was killed left of its use of the card. Nothing, most often.
-pub fn restore() -> Result<Back, String> {
+/// Undoes what a compote that was killed left of its use of the card. `None` when it left
+/// nothing.
+pub fn restore() -> Result<Option<Back>, String> {
     restore_with(Path::new(HELPER))
 }
 
-fn restore_with(helper: &Path) -> Result<Back, String> {
+fn restore_with(helper: &Path) -> Result<Option<Back>, String> {
     let output = Command::new(helper)
         .arg("restore")
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("{}: {e}", helper.display()))?;
-    if output.status.success() {
-        return Ok(Back::Connected);
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let killed = "the AirDrop helper was killed".to_owned();
+        return Err(if said.is_empty() { killed } else { said });
     }
-    let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    match said {
-        said if said == helper::NOT_CONNECTED => Ok(Back::NotConnected),
-        said if said.is_empty() => Err("the AirDrop helper was killed".into()),
-        said => Err(said),
-    }
+    Ok(match Message::read(&output.stdout) {
+        Some(Message::Back(back)) => Some(back),
+        _ => None,
+    })
 }
 
 impl Drop for Card {
     fn drop(&mut self) {
-        if self.is_over {
+        if self.ended.is_some() {
             return;
         }
         // It ends when the socket closes, unless it was killed before.
@@ -301,14 +304,14 @@ impl Radio for Card {
     }
 
     fn receive(&mut self) -> io::Result<Option<(u64, Vec<u8>)>> {
-        match self.next(RecvFlags::DONTWAIT)? {
-            None => Ok(None),
-            Some(Message::Frame(at, frame)) => Ok(Some((at, frame))),
-            Some(Message::Failed(error)) => {
-                self.is_over = true;
-                Err(io::Error::other(error))
-            }
-            Some(_) => Err(io::ErrorKind::ConnectionAborted.into()),
+        let Some(message) = self.next(RecvFlags::DONTWAIT)? else {
+            return Ok(None);
+        };
+        self.note(&message);
+        match message {
+            Message::Frame(at, frame) => Ok(Some((at, frame))),
+            Message::Failed(error) => Err(io::Error::other(error)),
+            _ => Err(io::ErrorKind::ConnectionAborted.into()),
         }
     }
 }
