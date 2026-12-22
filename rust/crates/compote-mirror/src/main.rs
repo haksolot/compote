@@ -13,9 +13,11 @@ mod paint;
 mod pipe;
 mod pointer;
 mod probe;
+mod timing;
 mod turn;
 
-use std::io::{BufRead, BufReader, Read};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -42,6 +44,7 @@ use events::Event;
 use feed::{Feed, Gate};
 use geometry::{Rect, Size};
 use pointer::{Pointer, Scroll};
+use timing::Timing;
 use turn::Turn;
 
 /// How long a resize must settle before the decoder is restarted at the new size.
@@ -84,6 +87,9 @@ struct Cli {
     /// How many touches the latency probe times.
     #[arg(long, default_value_t = 50)]
     samples: usize,
+    /// Append compote-device's timing events of the latency probe to this file.
+    #[arg(long, hide = true, requires = "latency_probe")]
+    timing_log: Option<PathBuf>,
 }
 
 fn parse_point(text: &str) -> Result<(f64, f64), String> {
@@ -115,6 +121,8 @@ struct Shared {
     decoded: AtomicUsize,
     /// The hardware accelerator ffmpeg decodes on, once it has said.
     hardware: Mutex<Option<String>>,
+    /// What compote-device said of the time, when the probe runs.
+    timing: Mutex<Timing>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -150,6 +158,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     // The device agreed to, even if another one is plugged in meanwhile.
     let target = Target {
         udid: Some(found.udid),
+        timing: cli.latency_probe.is_some(),
         ..cli.target.clone()
     };
     let mut child = Command::new(&program)
@@ -173,13 +182,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let shared = Arc::new(Shared::default());
 
     let reader = {
-        let proxy = proxy.clone();
-        std::thread::spawn(move || read_events(stderr, proxy))
+        let (proxy, shared) = (proxy.clone(), shared.clone());
+        let log = match &cli.timing_log {
+            Some(path) => {
+                let file = File::options().create(true).append(true).open(path);
+                Some(file.with_context(|| format!("can't write {}", path.display()))?)
+            }
+            None => None,
+        };
+        std::thread::spawn(move || read_events(stderr, proxy, &shared, log))
     };
     let feeder = {
         let (shared, input) = (shared.clone(), input.clone());
         let (ffmpeg, hwaccel) = (cli.ffmpeg.clone(), cli.hwaccel.clone());
-        std::thread::spawn(move || feed_decoder(video, &ffmpeg, &hwaccel, &shared, &input, &proxy))
+        let timed = target.timing;
+        std::thread::spawn(move || {
+            feed_decoder(video, &ffmpeg, &hwaccel, &shared, &input, &proxy, timed)
+        })
     };
 
     let mut app = App::new(shared, input.clone(), found.name);
@@ -249,12 +268,23 @@ fn finish(child: &mut Child) {
 
 /// mirror-stream's stderr: events go to the window, human messages to our stderr.
 /// Returns why the stream stopped, if mirror-stream said.
-fn read_events(stderr: impl Read, proxy: EventLoopProxy<Wake>) -> Option<String> {
+fn read_events(
+    stderr: impl Read,
+    proxy: EventLoopProxy<Wake>,
+    shared: &Shared,
+    mut log: Option<File>,
+) -> Option<String> {
     let mut stopped = None;
     for line in BufReader::new(stderr).lines() {
         let Ok(line) = line else { break };
         match events::parse(&line) {
             Event::Message(text) => eprintln!("{text}"),
+            Event::Timing(event) => {
+                lock(&shared.timing).event(&event);
+                if let Some(file) = &mut log {
+                    let _ = writeln!(file, "{event}");
+                }
+            }
             event => {
                 match &event {
                     Event::InputError { line, reason } => {
@@ -284,6 +314,7 @@ fn feed_decoder(
     shared: &Arc<Shared>,
     input: &Input,
     proxy: &EventLoopProxy<Wake>,
+    timed: bool,
 ) {
     let (chunks, received) = mpsc::sync_channel::<(Vec<u8>, Instant)>(256);
     std::thread::spawn(move || {
@@ -323,6 +354,9 @@ fn feed_decoder(
         if let Some((chunk, at)) = chunk {
             vps = finder.find(&chunk);
             let pictures = counter.count(&chunk);
+            if timed {
+                lock(&shared.timing).received(pictures, at);
+            }
             aside.push((chunk, pictures, at));
         }
         if let (Some(((crop, out), _)), Some(from)) = (pending, vps) {
@@ -621,6 +655,7 @@ impl App {
             (None, asked) => format!("hardware ({asked}, as asked)"),
         };
         eprint!("{}", probe::report(&probe.samples, probe.misses));
+        eprint!("{}", lock(&self.shared.timing).report(&probe.samples));
         eprintln!(
             "Decoding: {decoder}. Frames: {decoded} decoded ({:.1}/s), {} presented ({:.1}/s) over {elapsed:.1} s.",
             decoded as f64 / elapsed,
@@ -842,7 +877,7 @@ impl ApplicationHandler<Wake> for App {
                 };
                 self.notice = Some((notice, Instant::now() + NOTICE));
             }
-            Wake::Device(Event::Stopped { .. } | Event::Message(_)) => {}
+            Wake::Device(Event::Stopped { .. } | Event::Message(_) | Event::Timing(_)) => {}
             Wake::Ended => {
                 if self.probe.is_some() {
                     self.print_report();

@@ -30,6 +30,9 @@ pub struct Target {
     /// Type even when the device can't be seen unlocking.
     #[arg(long)]
     pub allow_keyboard: bool,
+    /// Have compote-device say where time goes.
+    #[arg(skip)]
+    pub timing: bool,
 }
 
 /// The device to mirror, as compote-device found it.
@@ -81,6 +84,9 @@ pub fn args(target: &Target) -> Vec<String> {
     }
     if target.allow_keyboard {
         push("--allow-keyboard", None);
+    }
+    if target.timing {
+        push("--timing", None);
     }
     args
 }
@@ -187,10 +193,11 @@ mod tests {
             ddi: Some("/ddi".into()),
             keyboard_layout: Some("fr".into()),
             allow_keyboard: true,
+            timing: true,
         };
         assert_eq!(
             args(&target).join(" "),
-            "--udid 00008130-X --wifi --host 192.168.1.18 mirror-stream --ddi /ddi --keyboard-layout fr --allow-keyboard"
+            "--udid 00008130-X --wifi --host 192.168.1.18 mirror-stream --ddi /ddi --keyboard-layout fr --allow-keyboard --timing"
         );
     }
 }
