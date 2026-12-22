@@ -30,6 +30,12 @@ pub struct Target {
     /// Type even when the device can't be seen unlocking.
     #[arg(long)]
     pub allow_keyboard: bool,
+    /// Have compote-device say where time goes.
+    #[arg(skip)]
+    pub timing: bool,
+    /// Passed on to compote-device: what to ask of the device's encoder.
+    #[arg(long = "try", hide = true, value_name = "NAME=VALUE")]
+    pub tries: Vec<String>,
 }
 
 /// The device to mirror, as compote-device found it.
@@ -82,6 +88,12 @@ pub fn args(target: &Target) -> Vec<String> {
     if target.allow_keyboard {
         push("--allow-keyboard", None);
     }
+    if target.timing {
+        push("--timing", None);
+    }
+    for one in &target.tries {
+        push("--try", Some(one.clone()));
+    }
     args
 }
 
@@ -102,6 +114,13 @@ fn reach(target: &Target) -> Vec<String> {
         push("--host", Some(host.clone()));
     }
     args
+}
+
+/// Writes `line` whole: nothing buffers the pipe, and formatting straight into it sent the
+/// end of the line, which compote-device waits for, in a second system call (TASK-4ad9).
+fn write_line(pipe: &mut impl Write, line: &Value) -> std::io::Result<()> {
+    pipe.write_all(format!("{line}\n").as_bytes())?;
+    pipe.flush()
 }
 
 /// mirror-stream's stdin, shared by whoever sends input.
@@ -130,9 +149,7 @@ impl Input {
         }
         let mut stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pipe) = stdin.as_mut()
-            && writeln!(pipe, "{line}")
-                .and_then(|()| pipe.flush())
-                .is_err()
+            && write_line(pipe, line).is_err()
         {
             *stdin = None;
         }
@@ -149,6 +166,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_line_goes_in_one_write() {
+        struct Writes(Vec<Vec<u8>>);
+        impl Write for Writes {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.push(bytes.to_vec());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut writes = Writes(Vec::new());
+        let line = serde_json::json!({"touch": "down", "at": [449, 2252]});
+        write_line(&mut writes, &line).unwrap();
+        // Each write is a system call, and wakes compote-device.
+        assert_eq!(writes.0.len(), 1, "{} writes", writes.0.len());
+        assert!(writes.0[0].ends_with(b"}\n"));
+    }
+
+    #[test]
     fn a_usb_session_with_defaults() {
         assert_eq!(args(&Target::default()), ["mirror-stream"]);
     }
@@ -162,10 +199,12 @@ mod tests {
             ddi: Some("/ddi".into()),
             keyboard_layout: Some("fr".into()),
             allow_keyboard: true,
+            timing: true,
+            tries: vec!["ack=off".into()],
         };
         assert_eq!(
             args(&target).join(" "),
-            "--udid 00008130-X --wifi --host 192.168.1.18 mirror-stream --ddi /ddi --keyboard-layout fr --allow-keyboard"
+            "--udid 00008130-X --wifi --host 192.168.1.18 mirror-stream --ddi /ddi --keyboard-layout fr --allow-keyboard --timing --try ack=off"
         );
     }
 }

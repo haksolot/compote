@@ -22,6 +22,7 @@ pub mod photos;
 pub mod power;
 pub mod store;
 pub mod text;
+pub mod timing;
 pub mod usb;
 mod usb_stall;
 pub mod watches;
@@ -792,10 +793,19 @@ pub fn default_config_dir() -> Result<PathBuf> {
     Ok(store::config_dir(&env, &home))
 }
 
+/// A connection that sends what it is given at once. By default a small packet waits until
+/// the one before is acknowledged: a touch would wait for the answer to the last control
+/// report, a trip over Wi-Fi at least (TASK-4ad9).
+async fn connect_tcp(addr: SocketAddr) -> std::io::Result<tokio::net::TcpStream> {
+    let stream = tokio::net::TcpStream::connect(addr).await?;
+    stream.set_nodelay(true)?;
+    Ok(stream)
+}
+
 /// Opens the CoreDevice tunnel over the network: verify the Remote Pairing record,
 /// ask the device for a tunnel listener, then TLS-PSK and a userspace TCP stack.
 pub async fn remote_tunnel(mut remote: RemoteTarget) -> Result<(AdapterHandle, RsdHandshake)> {
-    let stream = tokio::net::TcpStream::connect(remote.addr)
+    let stream = connect_tcp(remote.addr)
         .await
         .with_context(|| format!("connecting to {}", remote.addr))?;
     let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), HOST_NAME);
@@ -814,8 +824,7 @@ pub async fn remote_tunnel(mut remote: RemoteTarget) -> Result<(AdapterHandle, R
         .create_tcp_listener()
         .await
         .context("asking the device for a tunnel")?;
-    let tunnel_stream =
-        tokio::net::TcpStream::connect(SocketAddr::new(remote.addr.ip(), port)).await?;
+    let tunnel_stream = connect_tcp(SocketAddr::new(remote.addr.ip(), port)).await?;
     let tunnel = connect_tls_psk_tunnel_native(tunnel_stream, client.encryption_key())
         .await
         .context("opening the encrypted tunnel")?;
@@ -988,5 +997,15 @@ mod tests {
             super::missing_in(empty.path(), "no device connected", None).to_string(),
             "no device connected"
         );
+    }
+}
+
+#[cfg(test)]
+mod connect_tests {
+    #[tokio::test]
+    async fn a_small_packet_doesnt_wait_for_the_one_before() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert!(super::connect_tcp(addr).await.unwrap().nodelay().unwrap());
     }
 }

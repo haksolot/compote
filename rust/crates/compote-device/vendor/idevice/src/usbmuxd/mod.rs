@@ -95,7 +95,13 @@ impl UsbmuxdAddr {
         Ok(match self {
             #[cfg(unix)]
             Self::UnixSocket(addr) => Box::new(tokio::net::UnixStream::connect(addr).await?),
-            Self::TcpSocket(addr) => Box::new(tokio::net::TcpStream::connect(addr).await?),
+            Self::TcpSocket(addr) => {
+                let stream = tokio::net::TcpStream::connect(addr).await?;
+                // compote patch (TASK-4ad9): a touch must not wait for the packet before it to
+                // be acknowledged.
+                stream.set_nodelay(true)?;
+                Box::new(stream)
+            }
         })
     }
 

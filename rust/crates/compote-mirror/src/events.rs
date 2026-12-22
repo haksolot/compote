@@ -16,6 +16,8 @@ pub enum Event {
         line: String,
         reason: String,
     },
+    /// Where time goes, for the latency probe.
+    Timing(serde_json::Value),
     /// A human message, or an event this viewer doesn't know.
     Message(String),
 }
@@ -35,6 +37,7 @@ fn event(line: &str) -> Option<Event> {
             orientation: text("orientation")?,
             first: name == "mirror-started",
         }),
+        "mirror-timing" => Some(Event::Timing(json.clone())),
         "mirror-stopped" => Some(Event::Stopped {
             reason: text("reason")?,
         }),

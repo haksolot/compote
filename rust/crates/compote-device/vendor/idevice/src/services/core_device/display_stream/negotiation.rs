@@ -113,6 +113,9 @@ pub const SCREEN_FLS: &[u8] = b"FLS;VRAE:0;SW:1;";
 pub const SCREEN_HEVC_FLS: &str =
     "FLS;MS:-1;LF:-1;LTR;CABAC;POS:0;EOD:1;HTS:2;RR:3;AR:16/9,5/8;XR:16/9,5/8;";
 
+/// compote patch (TASK-4ad9): named, to offer another one.
+pub const SCREEN_MAX_BITRATE: u64 = 6_000_000;
+
 pub const NEGOTIATOR_MODE_COREDEVICE_SCREEN: i64 = 5;
 pub const NEGOTIATOR_MODE_COREDEVICE_AUDIO: i64 = 6;
 
@@ -155,10 +158,15 @@ impl CallInfoBlob {
 
 /// Build the CoreDevice screen-sharing media blob
 pub fn build_screen_media_blob(session_id: u32, ntp_time: u64) -> Vec<u8> {
-    build_screen_media_blob_with_fls(session_id, ntp_time, SCREEN_HEVC_FLS)
+    build_screen_media_blob_with_fls(session_id, ntp_time, SCREEN_HEVC_FLS, SCREEN_MAX_BITRATE)
 }
 
-fn build_screen_media_blob_with_fls(session_id: u32, ntp_time: u64, hevc_fls: &str) -> Vec<u8> {
+fn build_screen_media_blob_with_fls(
+    session_id: u32,
+    ntp_time: u64,
+    hevc_fls: &str,
+    max_bitrate: u64,
+) -> Vec<u8> {
     fn format_desc(e: &mut Encoder, variant: u64) {
         e.message_field(2, |m| {
             m.uint_field(1, 1);
@@ -196,7 +204,7 @@ fn build_screen_media_blob_with_fls(session_id: u32, ntp_time: u64, hevc_fls: &s
         m.uint_field(8, 63);
         m.uint_field(12, 1);
     });
-    write_blob_tail(&mut e, ntp_time);
+    write_blob_tail(&mut e, ntp_time, max_bitrate);
     e.into_bytes()
 }
 
@@ -213,14 +221,14 @@ pub fn build_audio_media_blob(session_id: u32, ntp_time: u64) -> Vec<u8> {
         m.uint_field(5, 0);
         m.uint_field(6, 0);
     });
-    write_blob_tail(&mut e, ntp_time);
+    write_blob_tail(&mut e, ntp_time, SCREEN_MAX_BITRATE);
     e.into_bytes()
 }
 
 /// Write the fields shared by the audio and video screen blobs: the UserAgent
 /// (field 6), field 8, the bandwidth/parameter ladder (field 9, repeated), and
 /// the trailing scalars (13 = NTP, 14, 16, 18).
-fn write_blob_tail(e: &mut Encoder, ntp_time: u64) {
+fn write_blob_tail(e: &mut Encoder, ntp_time: u64, max_bitrate: u64) {
     fn param(e: &mut Encoder, id: u64, value: u64, flags: Option<u64>) {
         e.message_field(9, |m| {
             m.uint_field(1, id);
@@ -237,7 +245,7 @@ fn write_blob_tail(e: &mut Encoder, ntp_time: u64) {
     param(e, 0, 60_000_000, Some(0x40000));
     param(e, 0, 40_000_000, Some(0x3000));
     param(e, 16, 4100, None);
-    param(e, 0, 6_000_000, Some(0x20000));
+    param(e, 0, max_bitrate, Some(0x20000));
     param(e, 4, 6500, None);
     param(e, 0, 100_000_000, Some(0x100000));
     param(e, 1, 299, None);
@@ -272,6 +280,19 @@ pub fn build_screen_video_offer(
     ssrc: u32,
 ) -> Result<Vec<u8>, IdeviceError> {
     let blob = build_screen_media_blob(ssrc, ntp_now());
+    build_offer_plist(call_id, call_info, &blob, NEGOTIATOR_MODE_COREDEVICE_SCREEN)
+}
+
+/// [`build_screen_video_offer`] with another HEVC feature list and highest bit rate than
+/// [`SCREEN_HEVC_FLS`] and [`SCREEN_MAX_BITRATE`]. compote patch (TASK-4ad9).
+pub fn build_screen_video_offer_with(
+    call_id: &str,
+    call_info: &CallInfoBlob,
+    ssrc: u32,
+    hevc_fls: &str,
+    max_bitrate: u64,
+) -> Result<Vec<u8>, IdeviceError> {
+    let blob = build_screen_media_blob_with_fls(ssrc, ntp_now(), hevc_fls, max_bitrate);
     build_offer_plist(call_id, call_info, &blob, NEGOTIATOR_MODE_COREDEVICE_SCREEN)
 }
 

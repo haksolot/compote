@@ -1,7 +1,7 @@
 //! `--latency-probe`: touches a point again and again and times, for each touch, how
 //! long the change takes to reach the window, stage by stage.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::detect;
 use crate::geometry::Size;
@@ -16,9 +16,13 @@ pub const TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sample {
     pub sent: Instant,
+    /// When the first picture that differs at all began to arrive.
+    pub sign: Option<Instant>,
     pub received: Option<Instant>,
     pub decoded: Instant,
     pub presented: Instant,
+    /// The wall clock when it was presented, in microseconds.
+    pub wall: u64,
 }
 
 /// What the window must do for the probe.
@@ -61,16 +65,12 @@ pub fn summary(ms: &[f64]) -> Option<Summary> {
 /// The probe's report: each stage's median, 90th percentile, min and max in ms.
 pub fn report(samples: &[Sample], misses: usize) -> String {
     let ms = |from: Instant, to: Instant| to.saturating_duration_since(from).as_secs_f64() * 1000.0;
-    let mut out = format!(
+    let out = format!(
         "Latency over {} touches ({misses} missed), in ms:\n",
         samples.len()
     );
-    out += &format!(
-        "  {:26}{:>7}{:>7}{:>7}{:>7}\n",
-        "", "median", "p90", "min", "max"
-    );
     let received: Vec<&Sample> = samples.iter().filter(|s| s.received.is_some()).collect();
-    let stages: [(&str, Vec<f64>); 4] = [
+    out + &table(&[
         (
             "click to screen",
             samples.iter().map(|s| ms(s.sent, s.presented)).collect(),
@@ -93,9 +93,17 @@ pub fn report(samples: &[Sample], misses: usize) -> String {
             "decoded to presented",
             samples.iter().map(|s| ms(s.decoded, s.presented)).collect(),
         ),
-    ];
+    ])
+}
+
+/// One line for each stage that has values, in ms: median, 90th percentile, min and max.
+pub fn table(stages: &[(&str, Vec<f64>)]) -> String {
+    let mut out = format!(
+        "  {:26}{:>7}{:>7}{:>7}{:>7}\n",
+        "", "median", "p90", "min", "max"
+    );
     for (label, values) in stages {
-        if let Some(s) = summary(&values) {
+        if let Some(s) = summary(values) {
             out += &format!(
                 "  {label:26}{:>7.1}{:>7.1}{:>7.1}{:>7.1}\n",
                 s.median, s.p90, s.min, s.max
@@ -105,10 +113,16 @@ pub fn report(samples: &[Sample], misses: usize) -> String {
     out
 }
 
+fn wall() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.unwrap_or_default().as_micros() as u64
+}
+
 enum State {
     Settling,
     Pressed {
         sent: Instant,
+        sign: Option<Instant>,
         baseline: Vec<u32>,
         size: Size,
     },
@@ -158,7 +172,7 @@ impl Probe {
     ) -> Vec<Act> {
         let at = self.point(size);
         let mut acts = Vec::new();
-        match &self.state {
+        match &mut self.state {
             State::Settling => {
                 if let Some((last, last_size)) = &self.last
                     && (*last_size != size || detect::changed(last, pixels, size, at))
@@ -168,15 +182,22 @@ impl Probe {
             }
             State::Pressed {
                 sent,
+                sign,
                 baseline,
                 size: base_size,
             } => {
-                if *base_size == size && detect::changed(baseline, pixels, size, at) {
+                let same = *base_size == size;
+                if sign.is_none() && same && detect::stirred(baseline, pixels, size, at) {
+                    *sign = received;
+                }
+                if same && detect::changed(baseline, pixels, size, at) {
                     self.samples.push(Sample {
                         sent: *sent,
+                        sign: *sign,
                         received,
                         decoded,
                         presented,
+                        wall: wall(),
                     });
                     self.state = State::Settling;
                     self.last_change = presented;
@@ -198,6 +219,7 @@ impl Probe {
                 Some((last, size)) if now >= self.last_change + SETTLE => {
                     self.state = State::Pressed {
                         sent: now,
+                        sign: None,
                         baseline: last.clone(),
                         size: *size,
                     };
@@ -256,6 +278,8 @@ mod tests {
             received: Some(t + ms(r)),
             decoded: t + ms(d),
             presented: t + ms(p),
+            sign: None,
+            wall: 0,
         };
         let report = report(
             &[sample(20, 40, 45), sample(30, 52, 55), sample(25, 45, 48)],
@@ -332,6 +356,12 @@ mod tests {
             ),
             vec![]
         );
+        // The key begins to light up: the first sign, not yet the change.
+        let faint: Vec<u32> = std::iter::zip(grey(), lit())
+            .map(|(a, b)| if a == b { a } else { 0x00989898 })
+            .collect();
+        let acts = p.on_frame(&faint, SIZE, Some(sent + ms(14)), sent, sent);
+        assert_eq!(acts, vec![]);
         let acts = p.on_frame(
             &lit(),
             SIZE,
@@ -344,9 +374,11 @@ mod tests {
             p.samples,
             vec![Sample {
                 sent,
+                sign: Some(sent + ms(14)),
                 received: Some(sent + ms(30)),
                 decoded: sent + ms(50),
-                presented: sent + ms(52)
+                presented: sent + ms(52),
+                wall: p.samples[0].wall,
             }]
         );
     }

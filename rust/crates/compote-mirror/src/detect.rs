@@ -6,6 +6,9 @@ use crate::geometry::Size;
 const REACH: f64 = 0.15;
 /// A pixel has changed when one of its channels moved by more than this.
 const PIXEL: u32 = 40;
+/// The same for the first sign of a change, which may come in gradually: above what the
+/// encoder still refines on a still screen.
+const FAINT: u32 = 12;
 /// The region has changed when this share of its pixels has (and at least `MIN_PIXELS`).
 const SHARE: f64 = 0.002;
 const MIN_PIXELS: usize = 12;
@@ -13,6 +16,15 @@ const MIN_PIXELS: usize = 12;
 /// Whether `frame` differs from `base` (both `size`, 0RGB words) around `at`, a point in
 /// the frame's pixels. Frames of another size never compare as changed.
 pub fn changed(base: &[u32], frame: &[u32], size: Size, at: (f64, f64)) -> bool {
+    moved(base, frame, size, at, PIXEL)
+}
+
+/// Whether it begins to, however faintly.
+pub fn stirred(base: &[u32], frame: &[u32], size: Size, at: (f64, f64)) -> bool {
+    moved(base, frame, size, at, FAINT)
+}
+
+fn moved(base: &[u32], frame: &[u32], size: Size, at: (f64, f64), by: u32) -> bool {
     let (w, h) = (size.w as usize, size.h as usize);
     if base.len() != w * h || frame.len() != w * h || w == 0 || h == 0 {
         return false;
@@ -25,12 +37,12 @@ pub fn changed(base: &[u32], frame: &[u32], size: Size, at: (f64, f64)) -> bool 
     };
     let (xs, ys) = (span(at.0, w), span(at.1, h));
     let area = xs.len() * ys.len();
-    let moved = |a: u32, b: u32| {
-        (0..3).any(|c| ((a >> (8 * c)) & 0xff).abs_diff((b >> (8 * c)) & 0xff) > PIXEL)
+    let differ = |a: u32, b: u32| {
+        (0..3).any(|c| ((a >> (8 * c)) & 0xff).abs_diff((b >> (8 * c)) & 0xff) > by)
     };
     let count = ys
         .flat_map(|y| xs.clone().map(move |x| y * w + x))
-        .filter(|&i| moved(base[i], frame[i]))
+        .filter(|&i| differ(base[i], frame[i]))
         .count();
     count >= MIN_PIXELS && count as f64 >= SHARE * area as f64
 }
