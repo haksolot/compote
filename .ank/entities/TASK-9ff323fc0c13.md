@@ -11,10 +11,10 @@ scope:
   - docs/**
 blocked_by: [TASK-240b5c7411a4]
 done_criteria: |
-  The task log records, from a try on a real iPhone with Sean's team, whether the companion app can be signed with the NFC tag reading entitlement, and if so an NDEF tag read by the iPhone is printed by compote; what is out of reach (payment cards, reading in the background) is documented.
+  Apple's table of capabilities (developer.apple.com/help/account/reference/supported-capabilities-ios, read on 2026-12-22) gives NFC Tag Reading to the paid programs only, not to a free account, which is what Sean has. So the task log records either, once Sean has a paid membership, an NDEF tag read and one written by the iPhone through the companion app and printed by compote; or, without one, tags read and written by compote through a USB NFC reader on the computer, on Linux and Windows. What is out of reach (payment cards, reading in the background) is documented.
 criteria_by: creator
 schema: 4
-version: 1
+version: 2
 ---
 
 Lot 2 of what Sean asked on 2026-12-22.
