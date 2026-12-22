@@ -15,7 +15,7 @@ done_criteria: |
   compote info prints the device's name, model, iOS version, battery level and charging state, storage used and free, and Wi-Fi address, with --json for scripts, over USB and Wi-Fi; a value the device does not give is left out, not an error; unit tests cover both outputs; docs/commands.md describes it; checked once on a real iPhone, recorded in the task log.
 criteria_by: creator
 schema: 4
-version: 1
+version: 3
 ---
 
 compote-device info already prints part of it from lockdown; battery is com.apple.mobile.battery, storage com.apple.disk_usage. Lot 1 of what Sean asked on 2026-12-22.

@@ -158,7 +158,7 @@ fn line(file: &MediaFile) -> String {
 }
 
 /// `bytes` in decimal units, as iOS shows sizes.
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     if bytes < 1000 {
         return format!("{bytes} B");
     }

@@ -10,6 +10,7 @@ pub mod ddi;
 pub mod device_error;
 pub mod devices;
 pub mod discovery;
+pub mod info;
 pub mod install;
 pub mod mirror;
 pub mod photos;
