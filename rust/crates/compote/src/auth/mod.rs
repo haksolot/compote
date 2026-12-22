@@ -167,15 +167,22 @@ pub async fn anisette_headers(config: &Path) -> Result<BTreeMap<String, String>>
         .get("X-Mme-Device-Id")
         .and_then(|id| parse_uuid(id))
         .context("The Anisette data has no device ID")?;
-    for (key, value) in
-        compote_anisette::device_headers(identifier, compote_anisette::SystemInfo::current())
-    {
-        // `X-Mme-Device-Id` is already there, as isideload formats it.
-        if !headers.keys().any(|k| k.eq_ignore_ascii_case(&key)) {
+    merge_device_headers(
+        &mut headers,
+        compote_anisette::device_headers(identifier, compote_anisette::SystemInfo::current()),
+    );
+    Ok(headers)
+}
+
+/// Adds the device headers Swift's `AnisetteData.dictionary` has to the Anisette ones: those
+/// already there (`X-Mme-Device-Id`, as isideload formats it) stay, and the serial number,
+/// which Swift does not list, is left out.
+fn merge_device_headers(headers: &mut BTreeMap<String, String>, device: compote_anisette::Headers) {
+    for (key, value) in device {
+        if key != "X-Apple-I-SRL-NO" && !headers.keys().any(|k| k.eq_ignore_ascii_case(&key)) {
             headers.insert(key, value);
         }
     }
-    Ok(headers)
 }
 
 fn parse_uuid(text: &str) -> Option<[u8; 16]> {
@@ -476,6 +483,35 @@ mod tests {
         assert!(storage.retrieve_data(key).unwrap().is_none());
         assert!(storage.retrieve_data("other").unwrap().is_some());
         assert!(!forget_device(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn anisette_headers_are_swift_s_nine() {
+        let mut headers = BTreeMap::from([
+            ("X-Apple-I-MD".to_owned(), "otp".to_owned()),
+            ("X-Apple-I-MD-M".to_owned(), "m".to_owned()),
+            ("X-Apple-I-MD-RINFO".to_owned(), "1".to_owned()),
+            ("X-Mme-Device-Id".to_owned(), "kept".to_owned()),
+        ]);
+        merge_device_headers(
+            &mut headers,
+            compote_anisette::device_headers([0; 16], compote_anisette::SystemInfo::current()),
+        );
+        assert_eq!(
+            headers.keys().collect::<Vec<_>>(),
+            [
+                "X-Apple-I-Client-Time",
+                "X-Apple-I-MD",
+                "X-Apple-I-MD-LU",
+                "X-Apple-I-MD-M",
+                "X-Apple-I-MD-RINFO",
+                "X-Apple-I-TimeZone",
+                "X-Apple-Locale",
+                "X-MMe-Client-Info",
+                "X-Mme-Device-Id",
+            ]
+        );
+        assert_eq!(headers["X-Mme-Device-Id"], "kept");
     }
 
     #[test]

@@ -10,7 +10,7 @@ Run `compote help <command>` for the full help of any command.
 | `compote setup` | Install compote's Swift toolchain (Linux, Windows), log in and install the SDK, whichever is missing. On Windows it offers to fetch Microsoft's C runtime and Windows SDK pieces from Microsoft; `--accept-msvc-license` confirms without asking. |
 | `compote auth` | Log in to Apple Developer Services (`login` is the default subcommand). |
 | `compote auth status` | Show the logged-in Apple ID, team and token expiry. |
-| `compote auth logout` | Log out. |
+| `compote auth logout` | Log out. `--reset-2fa` (`-r`) also forgets the device compote presents to Apple, so the next login asks for a two-factor code again. |
 | `compote sdk install <Xcode.xip>` | Extract and install the iOS SDK. `--slim` uses less space. |
 | `compote sdk status` | Show the installed SDK. |
 | `compote sdk update` / `remove` | Update or remove the SDK. |
@@ -19,8 +19,11 @@ Run `compote help <command>` for the full help of any command.
 scripts. `--no-devices` skips the device checks. Checking a device that doesn't trust
 this computer yet makes the iPhone ask you to trust it.
 
-`compote auth login` accepts `--username`, `--password` and `--mode key|password` for
-scripted logins. Avoid `--password` on shared machines: it ends up in your shell history.
+`compote auth login` accepts `--username` (`-u`), `--password` (`-p`) and `--mode key|password`
+(`-m`) for scripted logins; without `--mode` it asks which one. Avoid `--password` on shared
+machines: it ends up in your shell history. `--mode key` saves an App Store Connect API key
+(key ID, issuer ID and the `.p8` file); the Rust implementation saves it but signs only with an
+Apple ID login for now.
 
 ## Development
 
@@ -28,7 +31,7 @@ scripted logins. Avoid `--password` on shared machines: it ends up in your shell
 |---|---|
 | `compote new [name]` | Create an app project from a template. See [Creating a project](#creating-a-project). |
 | `compote dev` | Build, sign, install and launch the app, then follow its output, logs and crash report (same as `compote dev run`). See [Running the app](#running-the-app). |
-| `compote dev build` | Build only. `--sign` signs, `--ipa` produces an `.ipa`, `-c release` builds in release mode. |
+| `compote dev build` | Build only. `--sign` (`-s`) signs with your Apple ID for the devices your team has registered, `--ipa` (`-i`) produces `compote/<App>.ipa` (with `Payload/<App>.app`) in place of the `.app`, `-c release` builds in release mode. |
 | `compote dev generate-xcode-project` | Generate an Xcode project for the package. |
 | `compote logs [app]` | Stream an app's logs from the device. See [Logs](#logs). |
 
@@ -223,6 +226,16 @@ Installing to device: iPhone (Wi-Fi, udid: 00008130-0010393A366A001C)
 
 ## Apple Developer Services
 
-`compote ds` talks to Apple's developer services directly: certificates, App IDs,
-devices and provisioning profiles. `compote ds anisette` prints freshly generated
-Anisette headers, which is a quick way to check that local Anisette works.
+`compote ds` talks to Apple's developer services directly, with your saved login. Each
+command only reads:
+
+| Command | Description |
+|---|---|
+| `compote ds teams [list]` | Your development teams, their status and memberships. |
+| `compote ds certificates [list]` | Certificates: type, serial number, expiry, and the name and team in their content. |
+| `compote ds identifiers [list]` | Bundle identifiers (App IDs). |
+| `compote ds devices [list]` | Registered devices: UDID, class, model, status. |
+| `compote ds profiles [list]` | Provisioning profiles, with the teams, certificates, devices and entitlements they hold. |
+| `compote ds anisette` | Freshly generated Anisette headers, a quick way to check that local Anisette works. |
+
+Dates are printed in local time, as `12/22/2026, 3:04 PM`.
