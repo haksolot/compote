@@ -459,6 +459,10 @@ struct Computer {
     steps: usize,
     /// A program that turns the station on again.
     nosy: bool,
+    /// NetworkManager makes a station of each new cell.
+    greedy: bool,
+    /// It does so once more, when the cell is on its channel already.
+    late: bool,
 }
 
 const KILLED: &str = "killed";
@@ -476,6 +480,8 @@ impl Computer {
             left: None,
             steps: 0,
             nosy: false,
+            greedy: false,
+            late: false,
         }
     }
 
@@ -509,6 +515,13 @@ impl Computer {
         state.running = state.up && (has || state.running);
         station.frequency = state.running.then_some(5180);
         self.check();
+    }
+
+    fn steal(&mut self, index: u32) {
+        let (interface, state) = self.find(index).unwrap();
+        (interface.kind, interface.address) = (Kind::Station, OTHER);
+        interface.frequency = None;
+        state.up = true;
     }
 
     fn find(&mut self, index: u32) -> io::Result<&mut (Interface, State)> {
@@ -565,7 +578,18 @@ impl Ops for Computer {
             frequency: None,
         };
         self.interfaces.push((interface, State::default()));
+        if self.greedy && kind == Kind::Cell {
+            self.steal(index);
+        }
         Ok(index)
+    }
+
+    fn make_cell(&mut self, index: u32, address: MacAddr) -> io::Result<()> {
+        self.step()?;
+        let (cell, state) = self.find(index)?;
+        assert!(!state.up, "only while it is down");
+        (cell.kind, cell.address) = (Kind::Cell, address);
+        Ok(())
     }
 
     fn delete(&mut self, index: u32) -> io::Result<()> {
@@ -577,7 +601,11 @@ impl Ops for Computer {
     fn join_cell(&mut self, index: u32) -> io::Result<()> {
         self.step()?;
         assert!(!self.interfaces[0].1.up, "the station is down first");
-        self.find(index)?.0.frequency = Some(CHANNEL_MHZ);
+        let (cell, state) = self.find(index)?;
+        if cell.kind != Kind::Cell || !state.up {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        cell.frequency = Some(CHANNEL_MHZ);
         self.check();
         Ok(())
     }
@@ -607,7 +635,14 @@ impl Ops for Computer {
         Ok(())
     }
 
-    fn wait(&mut self, _: Duration) {}
+    fn wait(&mut self, _: Duration) {
+        let on = |i: &&(Interface, State)| i.0.kind == Kind::Cell && i.0.frequency.is_some();
+        let started = self.interfaces.iter().find(on).map(|i| i.0.index);
+        if let (true, Some(index)) = (self.late, started) {
+            self.late = false;
+            self.steal(index);
+        }
+    }
 }
 
 fn card(computer: &Computer) -> Candidate {
@@ -717,6 +752,9 @@ fn a_step_that_fails_gives_the_card_back_at_once() {
         fn add(&mut self, w: u32, name: &str, kind: Kind, a: MacAddr) -> io::Result<u32> {
             once!(self, self.0.add(w, name, kind, a))
         }
+        fn make_cell(&mut self, index: u32, address: MacAddr) -> io::Result<()> {
+            once!(self, self.0.make_cell(index, address))
+        }
         fn delete(&mut self, index: u32) -> io::Result<()> {
             once!(self, self.0.delete(index))
         }
@@ -741,15 +779,39 @@ fn a_step_that_fails_gives_the_card_back_at_once() {
     let mut failures = 0;
     for step in 0..whole.steps {
         let mut computer = Once(before.clone(), step);
-        // NetworkManager not knowing one of our interfaces is no failure.
+        // What another program can disturb for a moment is tried again.
         if take(&mut computer, &held, &card(&before)).is_err() {
             failures += 1;
             assert!(computer.0.as_before(&before), "step {step}");
             assert_eq!(held.read().unwrap(), None);
+        } else {
+            let on = |i: &(Interface, State)| i.0.frequency == Some(CHANNEL_MHZ) && i.1.up;
+            assert!(on(&computer.0.interfaces[1]), "step {step}");
+            assert!(computer.0.interfaces[2].1.up, "step {step}");
         }
         held.clear().unwrap();
     }
-    assert_eq!(failures, whole.steps - 2);
+    assert!(failures > 5, "{failures}");
+}
+
+/// Seen with NetworkManager 1.58 on simulated cards.
+#[test]
+fn a_cell_that_networkmanager_makes_a_station_is_made_a_cell_again() {
+    let place = tempfile::tempdir().unwrap();
+    let held = Held::open(place.path()).unwrap();
+    let before = Computer {
+        greedy: true,
+        late: true,
+        ..Computer::new(Some(true))
+    };
+    let mut computer = before.clone();
+    let taken = take(&mut computer, &held, &card(&before)).unwrap();
+    let cell = &computer.interfaces[1].0;
+    assert!(!computer.late);
+    assert_eq!((cell.kind, cell.address), (Kind::Cell, taken.address));
+    assert_eq!(cell.frequency, Some(CHANNEL_MHZ));
+    give_back(&mut computer, &held).unwrap();
+    assert!(computer.as_before(&before));
 }
 
 #[test]

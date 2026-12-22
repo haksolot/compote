@@ -25,6 +25,11 @@ pub const MONITOR: &str = "compote-mon";
 const TICK: Duration = Duration::from_millis(50);
 /// To wait for a cell to start, and for interfaces to go: 10 s.
 const SOON: u32 = 200;
+/// NetworkManager says that it let go before wpa_supplicant has, which makes a station of the cell
+/// some 10 ms later: 1 s.
+const SETTLE: u32 = 20;
+/// To start the cell.
+const TRIES: u32 = 10;
 /// For the Wi-Fi to connect by itself, and again once asked to: 20 s each.
 const CONNECT: u32 = 400;
 
@@ -45,6 +50,8 @@ pub trait Ops {
     /// Keeps the kernel from speaking IPv6 of its own on the interface.
     fn silence(&mut self, index: u32) -> io::Result<()>;
     fn add(&mut self, wiphy: u32, name: &str, kind: Kind, address: MacAddr) -> io::Result<u32>;
+    /// Makes a cell of this address of an interface that is down.
+    fn make_cell(&mut self, index: u32, address: MacAddr) -> io::Result<()>;
     fn delete(&mut self, index: u32) -> io::Result<()>;
     fn join_cell(&mut self, index: u32) -> io::Result<()>;
     fn managed(&mut self, name: &str) -> Option<Managed>;
@@ -114,41 +121,92 @@ fn steps(ops: &mut dyn Ops, held: &Held, card: &Candidate) -> Result<Taken, Stri
     let mut add = |name, kind| {
         let index = ops.add(*wiphy, name, kind, address);
         let index = index.map_err(failed(&format!("making {name}")))?;
-        // It may not know the interface yet, or never look at it.
-        let _ = ops.manage(name, false);
         ops.silence(index)
             .map_err(failed(&format!("setting up {name}")))?;
         Ok::<_, String>(index)
     };
     let cell = add(CELL, Kind::Cell)?;
     let monitor = add(MONITOR, Kind::Monitor)?;
-    ops.set_up(cell, true)
-        .map_err(failed("starting the ad-hoc cell"))?;
-    // Something else may have brought it back meanwhile.
-    let now = ops.state(*index).map_err(failed("reading the Wi-Fi"))?;
-    if now.up {
-        return Err(format!("another program keeps turning {name} on"));
-    }
-    ops.join_cell(cell)
-        .map_err(failed("starting the ad-hoc cell on channel 6"))?;
-    let mut started = None;
-    for _ in 0..SOON {
-        let all = ops.interfaces().map_err(failed("reading the cell"))?;
-        started = all
-            .into_iter()
-            .find(|i| i.index == cell && i.frequency == Some(CHANNEL_MHZ));
-        if started.is_some() {
-            break;
+    if managed.is_some() {
+        // It takes any new interface for Wi-Fi of its own, but knows it only after a moment.
+        let mut left = SOON;
+        while let Err(error) = ops.manage(CELL, false) {
+            if left == 0 {
+                return Err(error);
+            }
+            left -= 1;
+            ops.wait(TICK);
         }
-        ops.wait(TICK);
+        // It mostly never looks at this one, and says so.
+        let _ = ops.manage(MONITOR, false);
     }
-    let started = started.ok_or("the ad-hoc cell did not start on channel 6")?;
-    if started.address != address {
-        return Err("another program changed the address of the ad-hoc cell".into());
-    }
+    let settle = if managed.is_some() { SETTLE } else { 0 };
+    start_cell(ops, &card.station, cell, address, settle)?;
     ops.set_up(monitor, true)
         .map_err(failed("starting to listen"))?;
     Ok(Taken { address, monitor })
+}
+
+/// Has the cell on its channel. NetworkManager may have made a station of it, with another
+/// address, and may be doing so still: then it is made a cell again.
+fn start_cell(
+    ops: &mut dyn Ops,
+    station: &Interface,
+    cell: u32,
+    address: MacAddr,
+    settle: u32,
+) -> Result<(), String> {
+    let mut error = "it does not start".to_owned();
+    for _ in 0..TRIES {
+        // Something else may have brought it back meanwhile.
+        let now = ops.state(station.index);
+        if now.map_err(|e| format!("reading the Wi-Fi: {e}"))?.up {
+            return Err(format!("another program keeps turning {} on", station.name));
+        }
+        match begin_cell(ops, cell, address, settle) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(e) => error = e.to_string(),
+        }
+        ops.wait(TICK * 10);
+    }
+    Err(format!("starting the ad-hoc cell on channel 6: {error}"))
+}
+
+/// Whether the cell came to be on its channel, and stayed there while things settled.
+fn begin_cell(ops: &mut dyn Ops, index: u32, address: MacAddr, settle: u32) -> io::Result<bool> {
+    let find = |ops: &mut dyn Ops| {
+        let all = ops.interfaces()?;
+        let cell = all.into_iter().find(|i| i.index == index);
+        cell.ok_or_else(|| io::Error::other("it is gone"))
+    };
+    let is_ours = |cell: &Interface| cell.kind == Kind::Cell && cell.address == address;
+    if !is_ours(&find(ops)?) {
+        ops.set_up(index, false)?;
+        ops.make_cell(index, address)?;
+    }
+    ops.set_up(index, true)?;
+    match ops.join_cell(index) {
+        Err(e) if e.raw_os_error() != Some(libc::EALREADY) => return Err(e),
+        _ => {}
+    }
+    let mut stayed = 0;
+    for _ in 0..SOON {
+        let cell = find(ops)?;
+        if !is_ours(&cell) {
+            break;
+        }
+        if cell.frequency == Some(CHANNEL_MHZ) {
+            if stayed == settle {
+                return Ok(true);
+            }
+            stayed += 1;
+        } else {
+            stayed = 0;
+        }
+        ops.wait(TICK);
+    }
+    Ok(false)
 }
 
 /// Removes compote's interfaces, and puts the Wi-Fi back as the record says it was. It can be
@@ -217,6 +275,7 @@ const NEW_LINK: u16 = 16;
 const GET_LINK: u16 = 18;
 const UP: u32 = 1;
 const RUNNING: u32 = 0x40;
+const ADDRESS: u16 = 1;
 const FAMILIES: u16 = 26;
 const INET6: u16 = 10;
 /// How the kernel makes a link-local address; 1 is not at all.
@@ -285,6 +344,13 @@ impl Ops for System {
 
     fn add(&mut self, wiphy: u32, name: &str, kind: Kind, address: MacAddr) -> io::Result<u32> {
         self.wifi.add(wiphy, name, kind, address)
+    }
+
+    fn make_cell(&mut self, index: u32, address: MacAddr) -> io::Result<()> {
+        self.wifi.make_cell(index)?;
+        let address = Attrs::default().bytes(ADDRESS, &address.0);
+        let asked = link(index, 0, 0, address);
+        self.links.request(NEW_LINK, 0, &asked).map(drop)
     }
 
     fn delete(&mut self, index: u32) -> io::Result<()> {

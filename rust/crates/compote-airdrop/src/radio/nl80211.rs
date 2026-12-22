@@ -7,6 +7,7 @@ use crate::awdl::MacAddr;
 
 const GET_WIPHY: u8 = 1;
 const GET_INTERFACE: u8 = 5;
+const SET_INTERFACE: u8 = 6;
 const NEW_INTERFACE: u8 = 7;
 const DEL_INTERFACE: u8 = 8;
 const JOIN_IBSS: u8 = 43;
@@ -174,6 +175,12 @@ impl Nl80211 {
         let found = self.0.request(NEW_INTERFACE, 0, asked)?;
         let index = found.iter().find_map(|m| attr(m, INDEX).and_then(as_u32));
         index.ok_or_else(|| io::Error::other("the kernel does not say which it made"))
+    }
+
+    /// Makes a cell of an interface that is down.
+    pub fn make_cell(&mut self, index: u32) -> io::Result<()> {
+        let asked = Attrs::default().u32(INDEX, index).u32(TYPE, 1);
+        self.0.request(SET_INTERFACE, 0, asked).map(drop)
     }
 
     pub fn delete(&mut self, index: u32) -> io::Result<()> {
