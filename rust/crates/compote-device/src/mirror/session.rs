@@ -31,6 +31,7 @@ use super::{
     input,
     keyboard::Layout,
     lock::{self, LockGate},
+    order::{Order, Packet},
     orientation::{self, SpringBoard},
     outlet::{Offer, Outlet},
     perform::{self, Hid, Job},
@@ -52,6 +53,9 @@ const OUTPUT_QUEUE: usize = 1024;
 /// and the device sends no other until one is asked for.
 const SECOND_KEYFRAME: Duration = Duration::from_secs(1);
 
+/// How long to wait before asking for another keyframe after a loss: the device ignores
+/// requests that come sooner (TASK-471e).
+const ASK_AGAIN: Duration = Duration::from_millis(400);
 /// How long the gesture under way may take to end once the session has.
 const LAST_GESTURE: Duration = Duration::from_secs(2);
 /// Why the session ended when its stdin did.
@@ -68,7 +72,6 @@ fn event(json: serde_json::Value) {
     eprintln!("@compote {json}");
 }
 
-/// The size the device negotiated for the video, from `startmediastream`'s answer.
 /// An access unit delimiter (NAL type 35). Written after a picture's last packet, it
 /// lets a decoder close the picture at once instead of waiting for the next one's first
 /// unit: a whole frame sooner (17 ms measured at 60 fps, TASK-4ad9).
@@ -83,6 +86,44 @@ pub fn close_picture(mut out: Vec<u8>, marker: bool) -> Vec<u8> {
     out
 }
 
+/// RTP packets to Annex B.
+#[derive(Default)]
+pub struct Pictures {
+    order: Order,
+    depacketizer: HevcDepacketizer,
+    /// The depacketizer is given numbers without a gap: `order` deals with those.
+    seq: u16,
+}
+
+impl Pictures {
+    /// The stream one packet lets out, and whether packets before it were given up.
+    pub fn push(&mut self, packet: Packet) -> (Vec<u8>, bool) {
+        /// An aggregation packet of no unit: it only ends the unit left unfinished.
+        const NOTHING: [u8; 2] = [48 << 1, 1];
+        let through = self.order.push(packet);
+        let mut out = Vec::new();
+        if through.lost
+            && let Some(first) = through.packets.first()
+        {
+            self.feed(first.timestamp, &NOTHING);
+        }
+        for packet in &through.packets {
+            self.feed(packet.timestamp, &packet.payload);
+            out.extend(close_picture(
+                self.depacketizer.take_output(),
+                packet.marker,
+            ));
+        }
+        (out, through.lost)
+    }
+
+    fn feed(&mut self, timestamp: u32, payload: &[u8]) {
+        self.depacketizer.push(self.seq, timestamp, payload);
+        self.seq = self.seq.wrapping_add(1);
+    }
+}
+
+/// The size the device negotiated for the video, from `startmediastream`'s answer.
 pub fn negotiated_size(answer: &plist::Value) -> Option<(u32, u32)> {
     let config = stream_config(answer)?;
     let dimension = |key: &str| {
@@ -364,7 +405,8 @@ async fn pump(
     let mut outlet = Outlet::default();
     let mut second_keyframe_at: Option<Instant> = None;
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-    let mut depacketizer = HevcDepacketizer::new();
+    let mut pictures = Pictures::default();
+    let mut lost_asked: Option<Instant> = None;
     let mut announcer = Announcer::default();
     let mut coded: Option<(u32, u32)> = None;
     let mut device_port: Option<u16> = None;
@@ -401,8 +443,23 @@ async fn pump(
                     last_ts = Some(packet.timestamp);
                     frames = frames.wrapping_add(1);
                 }
-                depacketizer.push(packet.sequence_number, packet.timestamp, packet.payload);
-                let out = close_picture(depacketizer.take_output(), packet.marker);
+                let (out, lost) = pictures.push(Packet {
+                    seq: packet.sequence_number,
+                    timestamp: packet.timestamp,
+                    marker: packet.marker,
+                    payload: packet.payload.to_vec(),
+                });
+                if lost
+                    && lost_asked.is_none_or(|at| at.elapsed() >= ASK_AGAIN)
+                    && let Some(port) = device_port
+                {
+                    // What follows refers to a picture that is not whole.
+                    lost_asked = Some(Instant::now());
+                    eprintln!("The device's video lost a packet: asking for a keyframe.");
+                    fir_seq = fir_seq.wrapping_add(1);
+                    let request = build_keyframe_request(our_ssrc, "compote", media_ssrc, &[], fir_seq);
+                    let _ = video.send_to(port, request).await;
+                }
                 if !out.is_empty() {
                     let scan = sps::scan(&out);
                     if let Some(size) = scan.sps_size {
@@ -563,6 +620,60 @@ mod tests {
             [0, 0, 0, 1, 0x46, 0x01, 0x50]
         );
         assert_eq!(close_picture(Vec::new(), false), Vec::<u8>::new());
+    }
+
+    /// Pushes (number, timestamp, marker, payload) and returns what came out of each.
+    fn pictures(packets: &[(u16, u32, bool, &[u8])]) -> Vec<(Vec<u8>, bool)> {
+        let mut pictures = Pictures::default();
+        let push = |&(seq, timestamp, marker, payload): &(u16, u32, bool, &[u8])| {
+            pictures.push(Packet {
+                seq,
+                timestamp,
+                marker,
+                payload: payload.to_vec(),
+            })
+        };
+        packets.iter().map(push).collect()
+    }
+
+    /// Fragments of a slice (type 1): the first, a middle one, the last.
+    const FIRST: &[u8] = &[0x62, 0x01, 0x81, 0xd0, 0xaa];
+    const MIDDLE: &[u8] = &[0x62, 0x01, 0x01, 0xbb];
+    const LAST: &[u8] = &[0x62, 0x01, 0x41, 0xcc];
+
+    #[test]
+    fn a_picture_comes_out_with_its_last_packet() {
+        let out = pictures(&[
+            (9, 1, false, FIRST),
+            (10, 1, false, MIDDLE),
+            (11, 1, true, LAST),
+        ]);
+        assert!(out[0].0.is_empty() && out[1].0.is_empty());
+        let slice = [0, 0, 0, 1, 0x02, 0x01, 0xd0, 0xaa, 0xbb, 0xcc];
+        assert_eq!(out[2], ([&slice[..], &AUD].concat(), false));
+    }
+
+    #[test]
+    fn a_lost_packet_costs_its_picture_and_two_at_most_of_waiting() {
+        let whole: &[u8] = &[0x02, 0x01, 0xd0, 0xee];
+        let out = pictures(&[
+            (9, 1, false, FIRST),
+            // 10 is lost.
+            (11, 1, true, LAST),
+            (12, 2, true, whole),
+            (13, 3, true, whole),
+        ]);
+        assert!(out[1].0.is_empty());
+        let (video, lost) = &out[2];
+        assert!(lost);
+        // Nothing of the broken slice, and the next picture whole.
+        let next = [&[0, 0, 0, 1][..], whole, &AUD].concat();
+        assert!(video.ends_with(&next), "{video:x?}");
+        assert!(
+            !video.contains(&0xaa) && !video.contains(&0xcc),
+            "{video:x?}"
+        );
+        assert!(!out[3].1 && out[3].0.ends_with(&next));
     }
 
     fn answer(width: i64, height: i64) -> plist::Value {

@@ -6,6 +6,7 @@ pub mod geometry;
 pub mod input;
 pub mod keyboard;
 pub mod lock;
+pub mod order;
 pub mod orientation;
 pub mod outlet;
 pub mod perform;
