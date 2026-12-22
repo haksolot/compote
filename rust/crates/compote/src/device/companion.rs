@@ -73,7 +73,7 @@ pub fn companion(args: CompanionArgs) -> Result<()> {
         let arguments = companion::launch_arguments(&token, args.port);
         link.launch(&app.bundle_id, &arguments, true, no_events)
             .await?;
-        let stream = companion::connect(&link, args.port).await?;
+        let connected = companion::connect(&link, args.port, &token).await?;
 
         let request = Request {
             camera: args.camera.map(|c| match c {
@@ -95,8 +95,7 @@ pub fn companion(args: CompanionArgs) -> Result<()> {
                 _ = tokio::signal::ctrl_c() => {}
             }
         };
-        let result =
-            session::run(stream, &token, request, stop, |report| output.take(report)).await;
+        let result = session::run(connected, request, stop, |report| output.take(report)).await;
         // The end of the connection goes out on another thread: leave it the time to, since it
         // is what stops the capture. The app stops by itself after 5 s otherwise.
         tokio::time::sleep(Duration::from_millis(200)).await;

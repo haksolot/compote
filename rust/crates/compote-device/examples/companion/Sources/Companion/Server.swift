@@ -57,9 +57,14 @@ final class Server: @unchecked Sendable {
         while true {
             var ready = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
             let count = poll(&ready, 1, 500)
-            // iOS takes the sockets of a suspended app away, so a new one is made after.
-            if lock.withLock({ let was = renew; renew = false; return was }) { return }
-            if count == 0 || (count < 0 && errno == EINTR) { continue }
+            if count < 0 && errno == EINTR { continue }
+            if count == 0 {
+                // iOS takes the sockets of a suspended app away, so a new one is made after. Not
+                // while a connection waits: closing the listener would drop it. If the listener
+                // is dead, accept fails below and a new one is made too.
+                if lock.withLock({ let was = renew; renew = false; return was }) { return }
+                continue
+            }
             var peer = sockaddr_in()
             var size = socklen_t(MemoryLayout<sockaddr_in>.size)
             let socket = withUnsafeMutablePointer(to: &peer) {

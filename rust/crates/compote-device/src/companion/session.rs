@@ -18,6 +18,9 @@ use super::{
     wire::{self, KEYFRAME, Kind, Message, PROTOCOL, Side},
 };
 
+/// How long the app gets to listen and prove itself once launched.
+const START_TIMEOUT: Duration = Duration::from_secs(10);
+const RETRY_EVERY: Duration = Duration::from_millis(200);
 /// How long the app gets to say who it is.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// The app stops capturing when it hears nothing for 5 s.
@@ -123,6 +126,59 @@ pub struct Summary {
     pub unsent: usize,
 }
 
+/// A connection to the app that proved itself.
+pub struct Connected<S> {
+    stream: S,
+    hello: Value,
+}
+
+/// The connection ended before the app proved itself: it may not be the app just launched.
+#[derive(Debug)]
+struct Broken;
+
+impl std::fmt::Display for Broken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the companion app closed the connection before it said who it is")
+    }
+}
+
+/// Connects with `connect` until the app proves that it holds `token`. A connection dropped
+/// before that is tried again, as a port where nothing listens yet: the app makes its listener
+/// again when it comes to the foreground, and one launched before may still be ending. A wrong
+/// answer is an error at once.
+pub async fn open<S>(
+    token: &str,
+    mut connect: impl AsyncFnMut() -> Result<S>,
+) -> Result<Connected<S>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        let error = match connect().await {
+            Ok(mut stream) => {
+                let hello = timeout(HELLO_TIMEOUT, shake_hands(&mut stream, token))
+                    .await
+                    .context("the companion app doesn't answer")?;
+                match hello {
+                    Ok(hello) => return Ok(Connected { stream, hello }),
+                    Err(error) if error.is::<Broken>() => {
+                        // Said, since it should be rare: it tells a slow start from a fault.
+                        eprintln!("Trying again: {error:#}.");
+                        error
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) => error,
+        };
+        if Instant::now() >= deadline {
+            return Err(error);
+        }
+        tokio::time::sleep(RETRY_EVERY).await;
+    }
+}
+
 /// Proves to each side that the other holds `token`, and returns the app's Hello.
 async fn shake_hands<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
@@ -130,10 +186,15 @@ async fn shake_hands<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<Value> {
     let ours = uuid::Uuid::new_v4().simple().to_string();
     let hello = json!({ "protocol": PROTOCOL, "nonce": ours });
-    Message::json(Kind::Hello, 0, hello).write(stream).await?;
-    let answer = Message::read(stream)
-        .await?
-        .context("the companion app closed the connection at once: another computer may use it")?;
+    Message::json(Kind::Hello, 0, hello)
+        .write(stream)
+        .await
+        .context(Broken)?;
+    let answer = match Message::read(stream).await {
+        Ok(answer) => answer.context(Broken)?,
+        Err(error) if error.is::<std::io::Error>() => return Err(error.context(Broken)),
+        Err(error) => return Err(error),
+    };
     if answer.kind != Kind::Hello {
         bail!("the companion app didn't say who it is");
     }
@@ -237,8 +298,7 @@ impl Player {
 /// Runs the session until `stop` finishes, the app leaves, or the only thing asked for, a
 /// sound, was played. `report` is told everything as it happens.
 pub async fn run<S>(
-    mut stream: S,
-    token: &str,
+    connected: Connected<S>,
     request: Request,
     stop: impl Future<Output = ()>,
     mut report: impl FnMut(Report) -> Result<()>,
@@ -247,9 +307,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let clock = Local::new();
-    let hello = timeout(HELLO_TIMEOUT, shake_hands(&mut stream, token))
-        .await
-        .context("the companion app doesn't answer")??;
+    let Connected { stream, hello } = connected;
     report(Report::Connected(&hello))?;
 
     // Reading and writing each have a task: a suspended app takes nothing, and a write that
@@ -401,6 +459,19 @@ mod tests {
     const AHEAD: u64 = 5_000_000_000_000;
     const MS: u64 = 1_000_000;
 
+    /// `run` on the only connection there is.
+    async fn run(
+        stream: DuplexStream,
+        token: &str,
+        request: Request,
+        stop: impl Future<Output = ()>,
+        report: impl FnMut(Report) -> Result<()>,
+    ) -> Result<Summary> {
+        let mut stream = Some(stream);
+        let connected = open(token, async || stream.take().context("a second connection")).await?;
+        super::run(connected, request, stop, report).await
+    }
+
     fn both() -> Request {
         Request {
             camera: Some(Camera::Front),
@@ -518,6 +589,49 @@ mod tests {
         assert!(error.to_string().contains("another app"), "{error}");
         // Neither the token nor a proof made with it was sent.
         assert!(!device.await.unwrap());
+    }
+
+    /// The app's listener was closed with our connection waiting, or the app is ending.
+    #[tokio::test]
+    async fn a_connection_dropped_before_the_proof_is_made_again() {
+        let mut attempts = 0;
+        let connected = open(TOKEN, async || {
+            attempts += 1;
+            let attempt = attempts;
+            let (ours, mut app) = FakeApp::new();
+            tokio::spawn(async move {
+                match attempt {
+                    // Hangs up at once, so that our Hello can't be written.
+                    1 => {}
+                    // Hangs up after our Hello.
+                    2 => drop(Message::read(&mut app.stream).await),
+                    // Hangs up in the middle of its own.
+                    3 => {
+                        use tokio::io::AsyncWriteExt;
+                        let _ = Message::read(&mut app.stream).await;
+                        app.stream.write_all(&[1, 0, 0]).await.unwrap();
+                    }
+                    _ => assert!(app.greet(TOKEN).await),
+                }
+            });
+            Ok(ours)
+        })
+        .await
+        .unwrap();
+        assert_eq!(connected.hello["nonce"], "n");
+        assert_eq!(attempts, 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_app_that_always_hangs_up_is_given_up() {
+        let began = Instant::now();
+        let error = open(TOKEN, async || Ok(duplex(64).0)).await.err().unwrap();
+        assert!(
+            error.to_string().contains("closed the connection"),
+            "{error}"
+        );
+        assert!(began.elapsed() >= START_TIMEOUT);
+        assert!(began.elapsed() < START_TIMEOUT * 2);
     }
 
     #[tokio::test]
