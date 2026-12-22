@@ -9,6 +9,7 @@
 //!   802.11 frames.
 //! - [`net`] is what runs over the link, inside the program: IPv6, TCP and mDNS. Its
 //!   [`Finder`](net::Finder) finds the receivers near, and its streams carry a transfer.
+//! - `radio`, on Linux, is the computer's own Wi-Fi card for the link, taken and given back.
 //!
 //! Anyone near can send these, before any authentication. Whatever comes from the other
 //! device is refused with an [`Error`] when it is malformed: nothing panics, no size it
@@ -30,6 +31,8 @@ mod http;
 mod messages;
 mod names;
 pub mod net;
+#[cfg(target_os = "linux")]
+pub mod radio;
 mod receive;
 mod receiver;
 mod sender;
