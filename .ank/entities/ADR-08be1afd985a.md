@@ -12,7 +12,7 @@ scope:
 constraint: |
   The companion iOS app's source lives in companion/; compote's binary carries it built unsigned by CI, and signs and installs it with the user's Apple ID; the app listens only on the device's loopback, only when compote launched it with a one-time token that both sides prove, and captures only while a connected compote asks, showing it on screen.
 schema: 4
-version: 2
+version: 3
 ---
 
 ## Context
@@ -55,19 +55,24 @@ Ways to bring it:
 
 ## Consequences
 
-- With a free Apple ID the app takes one of the 3 places for sideloaded apps, one App ID, and
-  has to be signed again every 7 days.
+- With a free Apple ID the app takes one of the 3 places for sideloaded apps and has to be
+  signed again every 7 days.
+- Its App ID counts in the 10 a free account may register in 7 days. It happened during the
+  prototype's test: none was left, and the app had to be installed under the App ID of another
+  one. compote has to say so when it can't install the app, and `compote companion --app` lets
+  the user name the app that carries it.
 - The launch needs the developer disk image and Developer Mode, as `compote dev` does.
 - USB only: the port is on loopback, which the Wi-Fi tunnel does not reach.
 - NFC (TASK-9ff3) would need an entitlement in the same app, and other permissions.
 
 ## Open points
 
-Not measured when this was proposed; the results go to TASK-240b's log.
+Answered by the first runs on an iPhone (iOS 27.3, USB, 2026-12-22): the connection arrives from
+127.0.0.1 and the port is refused from the network; median delay 46 ms for the camera, 9 ms for
+the microphone, about 163 ms to the loudspeaker, 60 of them being what compote sends ahead.
 
-- OPEN: that a connection through usbmux arrives on 127.0.0.1 with compote's own USB as well as
-  with Apple's service, and that the port is refused from the network.
-- OPEN: latency of the three streams on a real iPhone.
+- OPEN: the same through the other way to USB: compote's own usbmux and Apple's service were not
+  told apart in those runs.
 - OPEN: what stops in the background and when the phone locks, without and with the `audio`
   background mode; so, whether the shipped app declares that mode.
 - OPEN: where CI builds the app. A macOS runner has the SDK; a Linux one would need Xcode.xip,
