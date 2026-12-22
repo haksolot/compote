@@ -887,7 +887,7 @@ mod tests {
             fs::write(interface.join("bInterfaceProtocol"), format!("{proto}\n")).unwrap();
         }
         fs::write(device.join("idVendor"), "05ac\n").unwrap();
-        fs::write(device.join("serial"), "000081300010393A366A001C\n").unwrap();
+        fs::write(device.join("serial"), "00008030001A2B3C4D5E802E\n").unwrap();
 
         let message = super::missing_in(root.path(), "no device connected", None).to_string();
         assert!(message.starts_with("no device connected: "), "{message}");

@@ -237,8 +237,8 @@ mod tests {
     #[test]
     fn udids_get_their_dash_back() {
         assert_eq!(
-            udid("00008130001039aa366a001c"),
-            "00008130-001039AA366A001C"
+            udid("00008030001a2b3c4d5e802e"),
+            "00008030-001A2B3C4D5E802E"
         );
         let old = "0123456789abcdef0123456789abcdef01234567";
         assert_eq!(udid(old), old);

@@ -115,7 +115,7 @@ fn interfaces(class: &GUID) -> Vec<String> {
 
 /// The USB serial number in the path of an iPhone's, iPad's or iPod's interface. Apple's
 /// filter puts it after the class, in its reference string:
-/// `\\?\usb#vid_05ac&pid_12a8&mi_01#6&...#{...}\usb#vid_05ac&pid_12a8#000081300010393a366a001c#mux1`.
+/// `\\?\usb#vid_05ac&pid_12a8&mi_01#6&...#{...}\usb#vid_05ac&pid_12a8#00008030001a2b3c4d5e802e#mux1`.
 fn serial(path: &str) -> Option<String> {
     let path = path.to_ascii_lowercase();
     let mut parts = path.split('#');
@@ -290,10 +290,10 @@ mod tests {
 
     #[test]
     fn reads_the_serial_number_of_iphones_only() {
-        let mux = r"\\?\usb#vid_05ac&pid_12a8&mi_01#6&18140424&0&0001#{f0b32be3-6678-4879-9230-e43845d805ee}\usb#vid_05ac&pid_12a8#00008130001039aa366a001c#mux1";
-        assert_eq!(serial(mux).as_deref(), Some("00008130001039aa366a001c"));
-        let device = r"\\?\USB#VID_05AC&PID_12A8#00008130001039AA366A001C#{a5dcbf10-6530-11d2-901f-00c04fb951ed}";
-        assert_eq!(serial(device).as_deref(), Some("00008130001039aa366a001c"));
+        let mux = r"\\?\usb#vid_05ac&pid_12a8&mi_01#6&18140424&0&0001#{f0b32be3-6678-4879-9230-e43845d805ee}\usb#vid_05ac&pid_12a8#00008030001a2b3c4d5e802e#mux1";
+        assert_eq!(serial(mux).as_deref(), Some("00008030001a2b3c4d5e802e"));
+        let device = r"\\?\USB#VID_05AC&PID_12A8#00008030001A2B3C4D5E802E#{a5dcbf10-6530-11d2-901f-00c04fb951ed}";
+        assert_eq!(serial(device).as_deref(), Some("00008030001a2b3c4d5e802e"));
         let keyboard =
             r"\\?\usb#vid_05ac&pid_024f#5&1234&0&1#{a5dcbf10-6530-11d2-901f-00c04fb951ed}";
         assert_eq!(serial(keyboard), None);

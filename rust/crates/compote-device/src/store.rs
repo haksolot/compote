@@ -250,12 +250,12 @@ mod tests {
 
     #[test]
     fn device_dir_is_per_udid() {
-        let dir = device_dir(Path::new("/c"), "00008130-0010393A366A001C");
+        let dir = device_dir(Path::new("/c"), "00008030-001A2B3C4D5E802E");
         assert_eq!(
             dir,
             Path::new("/c")
                 .join("devices")
-                .join("00008130-0010393A366A001C")
+                .join("00008030-001A2B3C4D5E802E")
         );
     }
 

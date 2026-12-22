@@ -213,15 +213,15 @@ compote reaches an iPhone over Wi-Fi the way Xcode does, through Remote Pairing 
 
 ```console
 $ compote wifi enable
-00008130-0010393A366A001C is paired for Wi-Fi.
-Record: /home/you/.config/compote/devices/00008130-0010393A366A001C/remote-pairing.plist
+00008030-001A2B3C4D5E802E is paired for Wi-Fi.
+Record: /home/you/.config/compote/devices/00008030-001A2B3C4D5E802E/remote-pairing.plist
 ```
 
 This allows network connections on the device and saves a Remote Pairing record that only you can read. Running it again is harmless: the saved record is checked again and kept.
 
 ```console
 $ compote wifi status
-00008130-0010393A366A001C: paired for Wi-Fi (on USB)
+00008030-001A2B3C4D5E802E: paired for Wi-Fi (on USB)
 ```
 
 `(on USB)` means the device is plugged in right now. A device plugged in but not paired shows `not paired for Wi-Fi`.
@@ -230,10 +230,10 @@ From then on, unplug the cable: `compote dev`, `install`, `launch`, `logs` and `
 
 ```console
 $ compote devices
-iPhone [Wi-Fi 192.168.1.18:49152]: 00008130-0010393A366A001C
+iPhone [Wi-Fi 192.168.1.18:49152]: 00008030-001A2B3C4D5E802E
 $ compote dev
 ...
-Installing to device: iPhone (Wi-Fi, udid: 00008130-0010393A366A001C)
+Installing to device: iPhone (Wi-Fi, udid: 00008030-001A2B3C4D5E802E)
 ```
 
 - The computer and the iPhone must be on the same network, and the iPhone unlocked when compote first looks for it.
