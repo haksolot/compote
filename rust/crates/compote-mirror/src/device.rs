@@ -104,6 +104,13 @@ fn reach(target: &Target) -> Vec<String> {
     args
 }
 
+/// Writes `line` whole: nothing buffers the pipe, and formatting straight into it sent the
+/// end of the line, which compote-device waits for, in a second system call (TASK-4ad9).
+fn write_line(pipe: &mut impl Write, line: &Value) -> std::io::Result<()> {
+    pipe.write_all(format!("{line}\n").as_bytes())?;
+    pipe.flush()
+}
+
 /// mirror-stream's stdin, shared by whoever sends input.
 #[derive(Clone, Default)]
 pub struct Input {
@@ -130,9 +137,7 @@ impl Input {
         }
         let mut stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pipe) = stdin.as_mut()
-            && writeln!(pipe, "{line}")
-                .and_then(|()| pipe.flush())
-                .is_err()
+            && write_line(pipe, line).is_err()
         {
             *stdin = None;
         }
@@ -147,6 +152,26 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_goes_in_one_write() {
+        struct Writes(Vec<Vec<u8>>);
+        impl Write for Writes {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.push(bytes.to_vec());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut writes = Writes(Vec::new());
+        let line = serde_json::json!({"touch": "down", "at": [449, 2252]});
+        write_line(&mut writes, &line).unwrap();
+        // Each write is a system call, and wakes compote-device.
+        assert_eq!(writes.0.len(), 1, "{} writes", writes.0.len());
+        assert!(writes.0[0].ends_with(b"}\n"));
+    }
 
     #[test]
     fn a_usb_session_with_defaults() {
