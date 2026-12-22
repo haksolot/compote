@@ -139,7 +139,7 @@ impl Session {
             _ => {
                 let app = app.clone();
                 let signer = off_runtime(move || {
-                    devsign::prepare(&app, &target.udid, &target.name).map(Arc::new)
+                    devsign::prepare(&app, Some((&target.udid, &target.name))).map(Arc::new)
                 })
                 .await?;
                 self.signer = Some(signer.clone());

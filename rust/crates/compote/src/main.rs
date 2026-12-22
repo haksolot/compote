@@ -9,6 +9,8 @@ mod dev;
 mod device;
 mod devsign;
 mod doctor;
+mod ds;
+mod ipa;
 mod new;
 mod paths;
 mod sdk;
@@ -123,6 +125,73 @@ enum Command {
         #[command(subcommand)]
         command: Option<AuthCommand>,
     },
+    /// Interact with Apple Developer Services
+    Ds {
+        #[command(subcommand)]
+        command: DsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum DsCommand {
+    /// Interact with development teams
+    Teams {
+        #[command(subcommand)]
+        command: Option<DsTeams>,
+    },
+    /// Interact with certificates
+    Certificates {
+        #[command(subcommand)]
+        command: Option<DsCertificates>,
+    },
+    /// Interact with bundle identifiers
+    Identifiers {
+        #[command(subcommand)]
+        command: Option<DsIdentifiers>,
+    },
+    /// Interact with devices
+    Devices {
+        #[command(subcommand)]
+        command: Option<DsDevices>,
+    },
+    /// Interact with profiles
+    Profiles {
+        #[command(subcommand)]
+        command: Option<DsProfiles>,
+    },
+    /// Test out Anisette data
+    Anisette,
+}
+
+// Each `ds` group lists by default, as in Swift, where `list` is its default subcommand.
+#[derive(Subcommand)]
+enum DsTeams {
+    /// List teams
+    List,
+}
+
+#[derive(Subcommand)]
+enum DsCertificates {
+    /// List certificates
+    List,
+}
+
+#[derive(Subcommand)]
+enum DsIdentifiers {
+    /// List bundle identifiers
+    List,
+}
+
+#[derive(Subcommand)]
+enum DsDevices {
+    /// List devices
+    List,
+}
+
+#[derive(Subcommand)]
+enum DsProfiles {
+    /// List profiles
+    List,
 }
 
 #[derive(Args)]
@@ -181,8 +250,14 @@ enum AuthCommand {
     /// Log in with your Apple ID (password, then two-factor code)
     Login {
         /// Apple ID email; asked for when omitted
-        #[arg(short = 'u', long)]
+        #[arg(short = 'u', long, alias = "username")]
         apple_id: Option<String>,
+        /// Apple ID password; asked for when omitted
+        #[arg(short, long)]
+        password: Option<String>,
+        /// Login mode; asked for when omitted
+        #[arg(short, long, value_enum)]
+        mode: Option<AuthMode>,
         /// Log in again even when a login is saved
         #[arg(long)]
         force: bool,
@@ -190,7 +265,36 @@ enum AuthCommand {
     /// Show the saved login
     Status,
     /// Forget the saved login
-    Logout,
+    Logout {
+        /// Reset 2-factor authentication data
+        ///
+        /// This resets the "pseudo-device" that compote presents itself as when authenticating
+        /// with Apple using the password login mode.
+        ///
+        /// Effectively, this means you will be prompted to complete 2-factor authentication
+        /// again the next time you log in.
+        #[arg(short, long = "reset-2fa")]
+        reset_2fa: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum AuthMode {
+    /// API Key (requires paid Apple Developer Program membership)
+    Key,
+    /// Password (works with any Apple ID but uses private APIs)
+    Password,
+}
+
+impl AuthMode {
+    const ALL: [AuthMode; 2] = [AuthMode::Key, AuthMode::Password];
+
+    fn description(self) -> &'static str {
+        match self {
+            AuthMode::Key => "API Key (requires paid Apple Developer Program membership)",
+            AuthMode::Password => "Password (works with any Apple ID but uses private APIs)",
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -246,6 +350,15 @@ struct BuildArgs {
     /// Custom target triple to build for (defaults to 'arm64-apple-ios')
     #[arg(long)]
     triple: Option<String>,
+    /// Codesign the built app
+    ///
+    /// Signs it with your Apple ID's development certificate and the team's profiles, for the
+    /// devices the team has registered.
+    #[arg(short, long)]
+    sign: bool,
+    /// Output a .ipa file instead of a .app
+    #[arg(short, long)]
+    ipa: bool,
 }
 
 fn main() -> ExitCode {
@@ -296,17 +409,7 @@ fn main() -> ExitCode {
         Command::Dev {
             command: Some(DevCommand::Build(args)),
             ..
-        } => {
-            let options = build::BuildOptions {
-                release: matches!(args.configuration, Configuration::Release),
-                verbose: args.verbose,
-                environment: args.environment,
-                triple: args.triple,
-            };
-            build::build(std::path::Path::new("."), &options).map(|result| {
-                println!("Wrote to {}", result.app.display());
-            })
-        }
+        } => dev_build(args),
         Command::Dev {
             command: Some(DevCommand::Sign(args)),
             ..
@@ -329,8 +432,18 @@ fn main() -> ExitCode {
         },
         Command::Auth { command } => auth_command(command.unwrap_or(AuthCommand::Login {
             apple_id: None,
+            password: None,
+            mode: None,
             force: false,
         })),
+        Command::Ds { command } => match command {
+            DsCommand::Teams { .. } => ds::teams(),
+            DsCommand::Certificates { .. } => ds::list(ds::Resource::Certificates),
+            DsCommand::Identifiers { .. } => ds::list(ds::Resource::Identifiers),
+            DsCommand::Devices { .. } => ds::list(ds::Resource::Devices),
+            DsCommand::Profiles { .. } => ds::list(ds::Resource::Profiles),
+            DsCommand::Anisette => ds::anisette(),
+        },
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -339,6 +452,32 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `compote dev build`: builds the app, then signs it with `--sign` and packs it with `--ipa`,
+/// as Swift's `DevBuildCommand`.
+fn dev_build(args: BuildArgs) -> anyhow::Result<()> {
+    if args.sign {
+        // Checked before building, as Swift does.
+        let config = paths::config_directory()?;
+        if matches!(auth::token::load(&config)?, auth::token::Loaded::None) {
+            anyhow::bail!("`build --sign` requires logging in with `compote auth`");
+        }
+        auth::token::saved(&config)?;
+    }
+    let options = build::BuildOptions {
+        release: matches!(args.configuration, Configuration::Release),
+        verbose: args.verbose,
+        environment: args.environment,
+        triple: args.triple,
+    };
+    let app = build::build(std::path::Path::new("."), &options)?.app;
+    if args.sign {
+        devsign::sign_for_team(&app)?;
+    }
+    let output = if args.ipa { ipa::package(&app)? } else { app };
+    println!("Wrote to {}", output.display());
+    Ok(())
 }
 
 fn auth_command(command: AuthCommand) -> anyhow::Result<()> {
@@ -357,15 +496,16 @@ fn auth_command(command: AuthCommand) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        AuthCommand::Logout => {
-            if token::clear(&config)? {
-                println!("Logged out.");
-            } else {
-                println!("Not logged in.");
-            }
+        AuthCommand::Logout { reset_2fa } => {
+            print!("{}", logout(&config, reset_2fa)?);
             Ok(())
         }
-        AuthCommand::Login { apple_id, force } => {
+        AuthCommand::Login {
+            apple_id,
+            password,
+            mode,
+            force,
+        } => {
             if !force
                 && let Loaded::Xcode(t) = token::load(&config)?
                 && !t.is_expired()
@@ -374,27 +514,153 @@ fn auth_command(command: AuthCommand) -> anyhow::Result<()> {
                 print_login(&t);
                 return Ok(());
             }
-            login(&config, apple_id)
+            login(
+                &config,
+                LoginOptions {
+                    apple_id,
+                    password,
+                    mode,
+                },
+            )
         }
     }
 }
 
-/// Logs in with an Apple ID (asked for when `apple_id` is None) and saves the login.
-fn login(config: &std::path::Path, apple_id: Option<String>) -> anyhow::Result<()> {
+/// `compote auth logout`: forgets the login and, with `reset_2fa`, the Anisette device.
+/// Returns what to print.
+fn logout(config: &std::path::Path, reset_2fa: bool) -> anyhow::Result<String> {
+    let mut out = String::from(if auth::token::clear(config)? {
+        "Logged out.\n"
+    } else {
+        "Not logged in.\n"
+    });
+    if reset_2fa {
+        auth::forget_device(config)?;
+        out.push_str("Forgot device.\n");
+    }
+    Ok(out)
+}
+
+/// What `compote auth login` was given; what is missing is asked for.
+#[derive(Default)]
+pub struct LoginOptions {
+    pub apple_id: Option<String>,
+    pub password: Option<String>,
+    pub mode: Option<AuthMode>,
+}
+
+/// Logs in, in the mode given or chosen, and saves the login.
+fn login(config: &std::path::Path, options: LoginOptions) -> anyhow::Result<()> {
+    let mode = match options.mode {
+        Some(mode) => mode,
+        None => choose_mode(&mut |label| prompt(label).map_err(Into::into))?,
+    };
+    match mode {
+        AuthMode::Key => {
+            let key = key_login(&mut |label| prompt(label).map_err(Into::into))?;
+            auth::token::save_app_store_connect(config, &key)?;
+            println!("Logged in.");
+            println!("- ASC key ID: {}", key.id);
+            println!("- Issuer ID: {}", key.issuer_id);
+            Ok(())
+        }
+        AuthMode::Password => password_login(
+            config,
+            options.apple_id,
+            options.password,
+            &mut |label| prompt(label).map_err(Into::into),
+            |apple_id, password| {
+                let runtime = auth::runtime()?;
+                runtime.block_on(auth::login(
+                    config,
+                    apple_id,
+                    password,
+                    two_factor,
+                    choose_team,
+                ))
+            },
+        ),
+    }
+}
+
+type Prompt<'a> = dyn FnMut(&str) -> anyhow::Result<String> + 'a;
+
+/// Asks for the login mode as Swift's `Console.choose`: the modes numbered from 0.
+fn choose_mode(read: &mut Prompt) -> anyhow::Result<AuthMode> {
+    println!("Select login mode");
+    for (index, mode) in AuthMode::ALL.iter().enumerate() {
+        println!("{index}: {}", mode.description());
+    }
+    let last = AuthMode::ALL.len() - 1;
+    loop {
+        if let Ok(choice) = read(&format!("Choice (0-{last}): "))?.parse::<usize>()
+            && let Some(mode) = AuthMode::ALL.get(choice)
+        {
+            return Ok(*mode);
+        }
+    }
+}
+
+/// Asks until the answer is not empty, as Swift's `Console.promptRequired`.
+fn prompt_required(read: &mut Prompt, label: &str) -> anyhow::Result<String> {
+    loop {
+        let answer = read(label)?.trim().to_owned();
+        if !answer.is_empty() {
+            return Ok(answer);
+        }
+    }
+}
+
+/// `--mode key`: an App Store Connect API key, checked to be a P-256 private key.
+fn key_login(read: &mut Prompt) -> anyhow::Result<auth::token::AscKey> {
+    let id = prompt_required(read, "Key ID: ")?;
+    let issuer_id = prompt_required(read, "Issuer ID: ")?;
+    let path = prompt_required(read, "Key path: ")?;
+    let pem = std::fs::read_to_string(&path)
+        .map_err(|e| anyhow::anyhow!("Could not read the key {path}: {e}"))?;
+    check_p256_key(&pem).map_err(|e| anyhow::anyhow!("Key is invalid: {e}"))?;
+    Ok(auth::token::AscKey { id, issuer_id, pem })
+}
+
+/// Accepts a PKCS#8 (`.p8`, as App Store Connect gives) or SEC1 P-256 private key.
+fn check_p256_key(pem: &str) -> Result<(), String> {
+    use p256::pkcs8::DecodePrivateKey;
+    if p256::SecretKey::from_pkcs8_pem(pem).is_ok() {
+        return Ok(());
+    }
+    p256::SecretKey::from_sec1_pem(pem)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// `--mode password`: the Apple ID and password, given or asked for, sent to Apple by `apple`;
+/// the login it returns is saved.
+fn password_login(
+    config: &std::path::Path,
+    apple_id: Option<String>,
+    password: Option<String>,
+    read: &mut Prompt,
+    apple: impl FnOnce(
+        &str,
+        &str,
+    ) -> anyhow::Result<(
+        auth::XcodeToken,
+        isideload::dev::developer_session::DeveloperTeam,
+    )>,
+) -> anyhow::Result<()> {
     let apple_id = match apple_id {
         Some(id) => id,
-        None => prompt("Apple ID: ")?,
+        None => prompt_required(read, "Apple ID: ")?,
     };
-    let password = rpassword::prompt_password("Password: ")?;
+    let password = match password {
+        Some(password) => password,
+        None => rpassword::prompt_password("Password: ")?,
+    };
+    if password.is_empty() {
+        anyhow::bail!("Password cannot be empty.");
+    }
     println!("Your password goes only to Apple. Anisette is generated on this machine.");
-    let runtime = auth::runtime()?;
-    let (login, team) = runtime.block_on(auth::login(
-        config,
-        &apple_id,
-        &password,
-        two_factor,
-        choose_team,
-    ))?;
+    let (login, team) = apple(&apple_id, &password)?;
     auth::token::save(config, &login)?;
     println!(
         "Logged in. Team: {} ({})",
@@ -465,4 +731,243 @@ async fn two_factor(
     }
     let id = prompt("Trusted phone number id: ")?;
     Ok(TwoFactorCallbackResponse::SendSms(id.parse().unwrap_or(1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_from(args).unwrap_or_else(|e| panic!("{args:?}: {e}"))
+    }
+
+    #[test]
+    fn login_takes_swift_s_options() {
+        for args in [
+            &[
+                "compote", "auth", "login", "-u", "a@b.c", "-p", "pw", "-m", "password",
+            ][..],
+            &[
+                "compote",
+                "auth",
+                "login",
+                "--username",
+                "a@b.c",
+                "--password",
+                "pw",
+                "--mode",
+                "password",
+            ],
+        ] {
+            let Command::Auth {
+                command:
+                    Some(AuthCommand::Login {
+                        apple_id,
+                        password,
+                        mode,
+                        ..
+                    }),
+            } = parse(args).command
+            else {
+                panic!("not auth login");
+            };
+            assert_eq!(apple_id.as_deref(), Some("a@b.c"));
+            assert_eq!(password.as_deref(), Some("pw"));
+            assert_eq!(mode, Some(AuthMode::Password));
+        }
+        let Command::Auth {
+            command: Some(AuthCommand::Login { mode, .. }),
+        } = parse(&["compote", "auth", "login", "-m", "key"]).command
+        else {
+            panic!("not auth login");
+        };
+        assert_eq!(mode, Some(AuthMode::Key));
+        assert!(Cli::try_parse_from(["compote", "auth", "login", "-m", "token"]).is_err());
+    }
+
+    #[test]
+    fn logout_takes_reset_2fa() {
+        for flag in ["-r", "--reset-2fa"] {
+            assert!(matches!(
+                parse(&["compote", "auth", "logout", flag]).command,
+                Command::Auth {
+                    command: Some(AuthCommand::Logout { reset_2fa: true })
+                }
+            ));
+        }
+        assert!(matches!(
+            parse(&["compote", "auth", "logout"]).command,
+            Command::Auth {
+                command: Some(AuthCommand::Logout { reset_2fa: false })
+            }
+        ));
+    }
+
+    #[test]
+    fn build_takes_sign_and_ipa() {
+        for args in [
+            &["compote", "dev", "build", "-s", "-i"][..],
+            &["compote", "dev", "build", "--sign", "--ipa"],
+        ] {
+            let Command::Dev {
+                command: Some(DevCommand::Build(build)),
+                ..
+            } = parse(args).command
+            else {
+                panic!("not dev build");
+            };
+            assert!(build.sign && build.ipa);
+        }
+    }
+
+    #[test]
+    fn ds_groups_list_by_default() {
+        for args in [
+            &["compote", "ds", "teams"][..],
+            &["compote", "ds", "teams", "list"],
+            &["compote", "ds", "certificates"],
+            &["compote", "ds", "certificates", "list"],
+            &["compote", "ds", "identifiers", "list"],
+            &["compote", "ds", "devices", "list"],
+            &["compote", "ds", "profiles", "list"],
+            &["compote", "ds", "anisette"],
+        ] {
+            assert!(matches!(parse(args).command, Command::Ds { .. }));
+        }
+        assert!(Cli::try_parse_from(["compote", "ds", "devices", "add"]).is_err());
+    }
+
+    /// Answers prompts from a list, recording the labels.
+    fn answers<'a>(
+        answers: &'a [&'a str],
+        labels: &'a mut Vec<String>,
+    ) -> impl FnMut(&str) -> anyhow::Result<String> + 'a {
+        let mut next = answers.iter();
+        move |label| {
+            labels.push(label.to_owned());
+            Ok(next.next().expect("no more answers").to_string())
+        }
+    }
+
+    fn team() -> isideload::dev::developer_session::DeveloperTeam {
+        isideload::dev::developer_session::DeveloperTeam {
+            name: Some("Test".into()),
+            team_id: "3F3S2CJARV".into(),
+            r#type: None,
+            status: None,
+        }
+    }
+
+    #[test]
+    fn a_given_password_is_used_without_asking() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut labels = vec![];
+        let mut sent = None;
+        password_login(
+            dir.path(),
+            Some("a@b.c".into()),
+            Some("pw".into()),
+            &mut answers(&[], &mut labels),
+            |id, pw| {
+                sent = Some((id.to_owned(), pw.to_owned()));
+                Ok((
+                    auth::XcodeToken::new(id, "ad", "tok", 4_102_444_800_000, "3F3S2CJARV"),
+                    team(),
+                ))
+            },
+        )
+        .unwrap();
+        assert!(labels.is_empty());
+        assert_eq!(sent, Some(("a@b.c".into(), "pw".into())));
+        assert!(matches!(
+            auth::token::load(dir.path()).unwrap(),
+            auth::token::Loaded::Xcode(t) if t.apple_id == "a@b.c"
+        ));
+    }
+
+    #[test]
+    fn the_apple_id_is_asked_for_and_an_empty_password_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut labels = vec![];
+        let error = password_login(
+            dir.path(),
+            None,
+            Some(String::new()),
+            &mut answers(&["", "a@b.c"], &mut labels),
+            |_, _| panic!("an empty password reached Apple"),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "Password cannot be empty.");
+        assert_eq!(labels, ["Apple ID: ", "Apple ID: "]);
+        assert!(matches!(
+            auth::token::load(dir.path()).unwrap(),
+            auth::token::Loaded::None
+        ));
+    }
+
+    #[test]
+    fn the_mode_is_chosen_by_number_from_zero() {
+        let mut labels = vec![];
+        let mode = choose_mode(&mut answers(&["2", "x", "1"], &mut labels)).unwrap();
+        assert_eq!(mode, AuthMode::Password);
+        assert_eq!(labels, ["Choice (0-1): "; 3]);
+        assert_eq!(
+            choose_mode(&mut answers(&["0"], &mut vec![])).unwrap(),
+            AuthMode::Key
+        );
+    }
+
+    /// A throwaway P-256 key made from a fixed scalar: not anyone's key.
+    fn test_key_pem() -> String {
+        use p256::pkcs8::EncodePrivateKey;
+        p256::SecretKey::from_slice(&[7u8; 32])
+            .unwrap()
+            .to_pkcs8_pem(p256::pkcs8::LineEnding::LF)
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn key_mode_reads_and_checks_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("AuthKey.p8");
+        std::fs::write(&path, test_key_pem()).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let mut labels = vec![];
+        let key = key_login(&mut answers(&["KEY ", "ISSUER", &path], &mut labels)).unwrap();
+        assert_eq!(labels, ["Key ID: ", "Issuer ID: ", "Key path: "]);
+        assert_eq!((key.id.as_str(), key.issuer_id.as_str()), ("KEY", "ISSUER"));
+        assert_eq!(key.pem, test_key_pem());
+
+        let bad = dir.path().join("bad.p8");
+        std::fs::write(
+            &bad,
+            "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        let bad = bad.to_string_lossy().into_owned();
+        let error = key_login(&mut answers(&["K", "I", &bad], &mut vec![])).unwrap_err();
+        assert!(error.to_string().starts_with("Key is invalid: "), "{error}");
+    }
+
+    #[test]
+    fn logout_with_reset_forgets_the_device_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = auth::XcodeToken::new("a@b.c", "ad", "tok", 4_102_444_800_000, "T");
+        auth::token::save(dir.path(), &token).unwrap();
+        let state = dir
+            .path()
+            .join("isideload")
+            .join(isideload::anisette::remote_v3::ANISETTE_STATE_KEY);
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        std::fs::write(&state, b"state").unwrap();
+
+        assert_eq!(logout(dir.path(), false).unwrap(), "Logged out.\n");
+        assert!(state.exists());
+        assert_eq!(
+            logout(dir.path(), true).unwrap(),
+            "Not logged in.\nForgot device.\n"
+        );
+        assert!(!state.exists());
+    }
 }
