@@ -1,10 +1,12 @@
-//! AirDrop over any stream, with no radio (ADR-2653).
+//! AirDrop over any stream, and the AWDL link that carries it, over any radio (ADR-2653).
 //!
 //! - [`Sender`] and [`Receiver`] make a transfer, each over the streams it is given.
 //! - [`DiscoverRequest`], [`DiscoverResponse`], [`AskRequest`] and [`AskResponse`] are the
 //!   binary plists of `POST /Discover` and `POST /Ask`.
 //! - [`Upload`] unpacks the body of `POST /Upload` as it arrives, [`ArchiveWriter`] makes one:
 //!   an odc cpio archive inside gzip or DVZip.
+//! - [`awdl`] is the link: frames, election and schedule, behind a trait that sends and receives
+//!   802.11 frames.
 //!
 //! Anyone near can send these, before any authentication. Whatever comes from the other
 //! device is refused with an [`Error`] when it is malformed: nothing panics, no size it
@@ -14,10 +16,11 @@
 //!
 //! The formats were learned from owly's specification (MIT, <https://github.com/t4t5/owly>,
 //! `docs/SPEC.md`), itself drawn from the CISPA paper "Protocol Prying" (arXiv 2606.26967).
-//! No field here has been checked by compote against a real device yet. What owly itself
-//! leaves open, or was assumed, is marked "Unverified".
+//! Only the frames of [`awdl`] were checked against a real device's, in owly's captures. What
+//! owly itself leaves open, or was assumed, is marked "Unverified".
 
 mod archive;
+pub mod awdl;
 mod bplist;
 mod compression;
 mod cpio;
