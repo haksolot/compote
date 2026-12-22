@@ -61,7 +61,8 @@ fn ensure_msvc(quiet: bool, accept: bool) -> Result<()> {
     Ok(())
 }
 
-/// What compote needs beside it and does not install: usbmuxd (TASK-a8cd), and Swift where
+/// What compote needs beside it and does not install: usbmuxd (TASK-a8cd), or Apple's USB driver on
+/// Windows, and Swift where
 /// compote downloads none (macOS, or a Linux distribution swift.org does not build for).
 fn prerequisites(quiet: bool) {
     let mut checks = vec![doctor::usbmuxd_check()];

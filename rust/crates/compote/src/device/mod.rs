@@ -199,7 +199,7 @@ pub async fn connect(target: &Target, config: &Path) -> Result<Link> {
     if target.wifi {
         Link::wifi(config, Some(&target.udid), None).await
     } else {
-        Link::usb(Some(&target.udid)).await
+        Link::usb(config, Some(&target.udid)).await
     }
 }
 

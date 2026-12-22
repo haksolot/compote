@@ -16,7 +16,7 @@ use compote_device::{
     apps, block_on, ddi_mounted, ddi_mounted_rsd, default_config_dir, describe_error, device_name,
     devices, discovery, ensure_ddi, ensure_ddi_rsd, flush_reports_rsd, launch, launch_through,
     list_crashes, list_devices, lockdown_session, mirror, parse_host, pull_reports, remote_tunnel,
-    select_reports, usbmuxd_provider, watches, wifi,
+    select_reports, usb_provider, watches, wifi,
     wifi::{WIFI_DOMAIN, WIFI_KEY},
     wifi_target,
 };
@@ -241,7 +241,7 @@ async fn run(cli: Cli) -> Result<()> {
     if let Command::RsdServices = &cli.command {
         bail!("rsd-services needs --wifi");
     }
-    let provider = usbmuxd_provider(cli.udid.as_deref()).await?;
+    let provider = usb_provider(&config, cli.udid.as_deref()).await?;
     let provider = &provider as &dyn IdeviceProvider;
     match cli.command {
         Command::Info => {

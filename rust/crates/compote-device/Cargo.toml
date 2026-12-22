@@ -39,6 +39,7 @@ sha2 = "0.10"
 # Downloads the pinned developer disk image.
 ureq = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "io-std", "signal", "time"] }
+tracing = "0.1"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
 [dev-dependencies]
@@ -47,3 +48,13 @@ tempfile = "3.27.0"
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }

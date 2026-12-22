@@ -7,10 +7,9 @@ use anyhow::{Context, Result};
 use idevice::{
     IdeviceService,
     remote_pairing::{RemotePairingLockdownService, RpPairingFile},
-    usbmuxd::{UsbmuxdAddr, UsbmuxdConnection},
 };
 
-use crate::{HOST_NAME, lockdown_session, store, usbmuxd_provider};
+use crate::{HOST_NAME, lockdown_session, store, usb, usb_provider};
 
 /// The lockdown domain and key of the device's "network connections" setting.
 pub const WIFI_DOMAIN: &str = "com.apple.mobile.wireless_lockdown";
@@ -20,7 +19,7 @@ pub const WIFI_KEY: &str = "EnableWifiConnections";
 /// and saves a Remote Pairing record in `config`. Running it again is harmless. Returns the
 /// device's UDID and the record's path.
 pub async fn enable(udid: Option<&str>, config: &Path) -> Result<(String, PathBuf)> {
-    let provider = usbmuxd_provider(udid)
+    let provider = usb_provider(config, udid)
         .await
         .context("plug the device in with a USB cable to pair it for Wi-Fi")?;
     let mut lockdown = lockdown_session(&provider).await?;
@@ -59,17 +58,11 @@ pub async fn enable(udid: Option<&str>, config: &Path) -> Result<(String, PathBu
 pub async fn statuses(config: &Path) -> Vec<store::WifiStatus> {
     let paired = store::paired_devices(config);
     let mut attached: Vec<(String, Option<bool>)> = Vec::new();
-    // No usbmuxd (or no device) just means nothing is on USB.
-    if let Ok(mut usbmuxd) = UsbmuxdConnection::default().await
-        && let Ok(devices) = usbmuxd.get_devices().await
-    {
+    // Failing to look just means nothing is on USB.
+    if let Ok(devices) = usb::attached(config).await {
         for device in devices {
-            if attached.iter().any(|(udid, _)| *udid == device.udid) {
-                continue;
-            }
-            let provider = device.to_provider(UsbmuxdAddr::default(), "compote-device");
             let setting = async {
-                let mut lockdown = lockdown_session(&provider).await?;
+                let mut lockdown = lockdown_session(&device.provider).await?;
                 anyhow::Ok(
                     lockdown
                         .get_value(Some(WIFI_KEY), Some(WIFI_DOMAIN))

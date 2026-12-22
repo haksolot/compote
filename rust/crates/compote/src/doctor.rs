@@ -338,36 +338,24 @@ pub fn swift_check() -> Check {
     }
 }
 
-/// usbmuxd: the socket of the system's daemon on Linux and macOS, Apple Mobile Device
-/// Service (installed with Apple Devices) on 127.0.0.1:27015 on Windows. Both honour
-/// `USBMUXD_SOCKET_ADDRESS`, as compote-device does.
+/// The way to devices on USB. Linux and macOS: the socket of the system's usbmuxd, or the one
+/// `USBMUXD_SOCKET_ADDRESS` names. Windows: compote speaks to the device itself through
+/// Apple's USB driver, which Windows Update installs.
 pub fn usbmuxd_check() -> Check {
-    let configured = std::env::var("USBMUXD_SOCKET_ADDRESS").ok();
     #[cfg(windows)]
     {
-        let address = configured
-            .filter(|a| !a.starts_with("UNIX:"))
-            .unwrap_or_else(|| "127.0.0.1:27015".to_owned());
-        let reachable = std::net::ToSocketAddrs::to_socket_addrs(address.as_str())
-            .ok()
-            .and_then(|mut addrs| addrs.next())
-            .is_some_and(|addr| {
-                std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok()
-            });
-        if reachable {
-            Check::ok("usbmuxd is running")
-                .detail(format!("Apple Mobile Device Service on {address}"))
-        } else {
-            Check::warn("usbmuxd is not running")
-                .detail(format!(
-                    "Nothing answers on {address}: on Windows, usbmuxd is Apple Mobile Device Service, installed with Apple Devices."
-                ))
-                .fix("Install Apple Devices from the Microsoft Store (or iTunes), then plug in your iPhone")
+        match compote_device::usb::apple_driver() {
+            Some(driver) => Check::ok("Apple's USB driver installed")
+                .detail(driver.display().to_string()),
+            None => Check::warn("Apple's USB driver is not installed")
+                .detail("compote reaches the iPhone through it. Windows Update installs it when an iPhone is plugged in.")
+                .fix("Plug in your iPhone, then look in Settings > Windows Update > Advanced options > Optional updates"),
         }
     }
     #[cfg(not(windows))]
     {
-        let path = configured
+        let path = std::env::var("USBMUXD_SOCKET_ADDRESS")
+            .ok()
             .and_then(|a| a.strip_prefix("UNIX:").map(str::to_owned))
             .unwrap_or_else(|| "/var/run/usbmuxd".to_owned());
         if Path::new(&path).exists() {
@@ -672,7 +660,7 @@ fn device_checks(timeout: f64, sdk_version: Option<&str>) -> Vec<Check> {
 fn no_device_fix() -> &'static str {
     if cfg!(windows) {
         "Connect your iPhone with a USB cable and unlock it. \
-         If Apple Devices does not show it either, replug it or restart Apple Mobile Device Service"
+         If it still does not show, replug it, and check that Windows Update installed Apple's USB driver"
     } else {
         "Connect your iPhone with a USB cable and unlock it. \
          If `lsusb` lists it but `idevice_id -l` doesn't, usbmuxd may have dropped it \

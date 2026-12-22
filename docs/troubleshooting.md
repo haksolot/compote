@@ -4,6 +4,19 @@ Start with `compote doctor`: it checks your setup and connected devices and sugg
 fix for each problem. Run any command with `XTL_DEBUG_ERRORS=1` for more detailed
 errors.
 
+## Windows: the iPhone isn't found, or is busy
+
+compote talks to the iPhone itself, without Apple Devices.
+
+- `compote doctor` says whether Apple's USB driver is installed. Windows Update delivers it: look
+  in Settings > Windows Update > Advanced options > Optional updates with the iPhone plugged in.
+- The first command after a while takes up to 5 seconds longer: Apple's driver only checks now
+  and then whether a program wants the iPhone.
+- "another compote command is using this device over USB": one command at a time can use the
+  cable. Stop the other one (`compote dev --watch`, `compote logs`), or use `--network`.
+- compote's pairing record is `%APPDATA%\compote\devices\<UDID>\usb-pairing.plist`. Delete it to
+  be asked to trust this computer again.
+
 ## Installation
 
 ### `Fatal error: unable to find bundle named swift-anisette_Anisette`
