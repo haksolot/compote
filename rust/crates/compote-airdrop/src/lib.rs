@@ -1,5 +1,6 @@
-//! AirDrop's messages and archives, with no network and no radio (ADR-2653).
+//! AirDrop over any stream, with no radio (ADR-2653).
 //!
+//! - [`Sender`] and [`Receiver`] make a transfer, each over the streams it is given.
 //! - [`DiscoverRequest`], [`DiscoverResponse`], [`AskRequest`] and [`AskResponse`] are the
 //!   binary plists of `POST /Discover` and `POST /Ask`.
 //! - [`Upload`] unpacks the body of `POST /Upload` as it arrives, [`ArchiveWriter`] makes one:
@@ -20,9 +21,14 @@ mod archive;
 mod bplist;
 mod compression;
 mod cpio;
+mod http;
 mod messages;
 mod names;
 mod receive;
+mod receiver;
+mod sender;
+mod tls;
+mod transfer;
 
 pub use archive::ArchiveWriter;
 pub use compression::Compression;
@@ -30,6 +36,9 @@ pub use messages::{
     AskFile, AskForm, AskRequest, AskResponse, DiscoverRequest, DiscoverResponse, Offer,
 };
 pub use receive::{Limits, Upload};
+pub use receiver::{Answer, Received, Receiver};
+pub use sender::{Sender, UploadBody};
+pub use transfer::{Device, TransferError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

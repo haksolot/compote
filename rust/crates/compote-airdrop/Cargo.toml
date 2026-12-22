@@ -1,14 +1,27 @@
 [package]
 name = "compote-airdrop"
-description = "AirDrop's messages and archives: what is said and what is carried, with no network and no radio"
+description = "AirDrop's sender and receiver, over any stream: messages, archives, TLS and HTTP, with no radio"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+bytes = "1"
 flate2 = "1"
+httparse = "1"
 plist = "1"
+# The self-signed certificate of a receiver.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 # The directory an upload is unpacked in, removed when it is refused.
 tempfile = "3"
 thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+sha2 = "0.10"
+# The tests of delays run on a paused clock.
+tokio = { version = "1", features = ["net", "rt-multi-thread", "test-util"] }

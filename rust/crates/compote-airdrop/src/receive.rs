@@ -18,7 +18,7 @@ use crate::{
 
 /// What an upload may take. The sender announces sizes in the `/Ask`, but nothing binds it to
 /// them: allow what the user accepted and the disk has room for.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Uncompressed, all files together.
     pub bytes: u64,
