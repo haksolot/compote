@@ -1,6 +1,7 @@
 //! Each stdin line as the HID actions that perform it.
 
 use super::{
+    events::Orientation,
     geometry::Geometry,
     input::{Button, Input, Key, Phase},
     keyboard::Layout,
@@ -43,11 +44,21 @@ pub fn uses_keyboard(input: &Input) -> bool {
     matches!(input, Input::Text(_) | Input::Key(_))
 }
 
-/// The actions that perform `input` on a screen of `geometry`, typing with `layout`.
-/// The error is the `reason` of a `mirror-input-error` event.
-pub fn plan(input: &Input, geometry: Geometry, layout: Layout) -> Result<Vec<Action>, String> {
+/// The actions that perform `input` on a picture of `geometry` with the interface in
+/// `orientation`, typing with `layout`. The error is the `reason` of a
+/// `mirror-input-error` event.
+pub fn plan(
+    input: &Input,
+    geometry: Geometry,
+    orientation: Orientation,
+    layout: Layout,
+) -> Result<Vec<Action>, String> {
+    let to_hid = |point| {
+        let (panel, point) = geometry.on_panel(orientation, point);
+        panel.to_hid(point)
+    };
     let touch = |state, point| {
-        let (x, y) = geometry.to_hid(point);
+        let (x, y) = to_hid(point);
         Action::Touch { state, x, y }
     };
     let press = |usage: u8| {
@@ -63,8 +74,8 @@ pub fn plan(input: &Input, geometry: Geometry, layout: Layout) -> Result<Vec<Act
             touch(RELEASE, *at),
         ],
         Input::Drag { from, to, ms } => {
-            let (x1, y1) = geometry.to_hid(*from);
-            let (x2, y2) = geometry.to_hid(*to);
+            let (x1, y1) = to_hid(*from);
+            let (x2, y2) = to_hid(*to);
             let steps = (ms / 16).max(1);
             let mut actions = Vec::new();
             for i in 0..steps {
@@ -160,7 +171,7 @@ mod tests {
     };
 
     fn run(input: Input) -> Result<Vec<Action>, String> {
-        plan(&input, PHONE, Layout::Fr)
+        plan(&input, PHONE, Orientation::Portrait, Layout::Fr)
     }
 
     fn p(x: f64, y: f64) -> Point {
@@ -185,6 +196,37 @@ mod tests {
                 },
             ])
         );
+    }
+
+    #[test]
+    fn touches_land_on_the_panel_whether_the_device_turned_the_video_or_not() {
+        let turned = Geometry {
+            width: 2560,
+            height: 1184,
+        };
+        // The upright picture's top left corner, in the panel's video and in a turned one.
+        for (geometry, at, orientation, x, y) in [
+            (PHONE, p(1184.0, 0.0), Orientation::LandscapeRight, 65535, 0),
+            (turned, p(0.0, 0.0), Orientation::LandscapeRight, 65535, 0),
+            (PHONE, p(0.0, 2560.0), Orientation::LandscapeLeft, 0, 65535),
+            (turned, p(0.0, 0.0), Orientation::LandscapeLeft, 0, 65535),
+        ] {
+            let phase = Phase::Down;
+            assert_eq!(
+                plan(
+                    &Input::Touch { phase, at },
+                    geometry,
+                    orientation,
+                    Layout::Fr
+                ),
+                Ok(vec![A::Touch {
+                    state: CONTACT,
+                    x,
+                    y
+                }]),
+                "{geometry:?} {orientation:?}"
+            );
+        }
     }
 
     #[test]

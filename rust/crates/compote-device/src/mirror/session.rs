@@ -14,7 +14,6 @@ use idevice::{
     lockdown::LockdownClient,
     notification_proxy::NotificationProxyClient,
     rsd::RsdHandshake,
-    springboardservices::{InterfaceOrientation, SpringBoardServicesClient},
     tcp::handle::AdapterHandle,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -25,6 +24,7 @@ use super::{
     input,
     keyboard::Layout,
     lock::{self, LockGate},
+    orientation::{self, SpringBoard},
     outlet::{Offer, Outlet},
     plan::{self, Action},
     sps,
@@ -238,6 +238,12 @@ async fn stream(
     watching_lock: bool,
     lock_rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> String {
+    // Started first, to have answered by the first keyframe.
+    let (answers, mut asked) = tokio::sync::watch::channel(None);
+    tokio::spawn(orientation::follow(
+        SpringBoard::new(handle.clone(), handshake.clone()),
+        answers,
+    ));
     // dtuhidd needs a moment to accept the HID surfaces once the stream is up (TASK-ba08).
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut touch = match UniversalHidServiceClient::connect_rsd(handle, handshake).await {
@@ -248,9 +254,6 @@ async fn stream(
         Ok(c) => c,
         Err(e) => return format!("error: connecting to the button and keyboard service: {e}"),
     };
-    let mut springboard = SpringBoardServicesClient::connect_rsd(handle, handshake)
-        .await
-        .ok();
 
     let start = Instant::now();
     let mut gate = LockGate::default();
@@ -270,7 +273,6 @@ async fn stream(
     let mut depacketizer = HevcDepacketizer::new();
     let mut announcer = Announcer::default();
     let mut coded: Option<(u32, u32)> = None;
-    let mut orientation = Orientation::Portrait;
     let mut device_port: Option<u16> = None;
     let mut media_ssrc = 0u32;
     let mut base_seq: Option<u16> = None;
@@ -310,9 +312,6 @@ async fn stream(
                 if !out.is_empty() {
                     let scan = sps::scan(&out);
                     if let Some(size) = scan.sps_size {
-                        if coded != Some(size) {
-                            orientation = interface_orientation(&mut springboard, size).await;
-                        }
                         coded = Some(size);
                     }
                     if video_tx.is_closed() || writer.is_finished() {
@@ -325,6 +324,7 @@ async fn stream(
                             }
                             if scan.keyframe && let Some(size) = coded {
                                 let geometry = Geometry::displayed(size, negotiated);
+                                let orientation = known_or_guessed(*asked.borrow(), size);
                                 if let Some(e) = announcer.on_keyframe(geometry, orientation) {
                                     if e["event"] == "mirror-started" {
                                         second_keyframe_at = Some(Instant::now() + SECOND_KEYFRAME);
@@ -370,6 +370,12 @@ async fn stream(
                     }
                 }
             }
+            Ok(()) = asked.changed() => {
+                let answer = *asked.borrow_and_update();
+                if let Some(e) = answer.and_then(|now| announcer.on_orientation(now)) {
+                    event(e);
+                }
+            }
             Some(name) = lock_rx.recv() => {
                 gate.on_notification(&name, start.elapsed().as_secs_f64());
             }
@@ -381,10 +387,10 @@ async fn stream(
                 if line.trim().is_empty() {
                     continue;
                 }
-                let geometry = announcer
-                    .current()
-                    .map(|(g, _)| g)
-                    .unwrap_or_else(|| Geometry::displayed(coded.unwrap_or(negotiated), negotiated));
+                let (geometry, orientation) = announcer.current().unwrap_or_else(|| {
+                    let size = coded.unwrap_or(negotiated);
+                    (Geometry::displayed(size, negotiated), known_or_guessed(*asked.borrow(), size))
+                });
                 let planned = input::parse(&line).and_then(|input| {
                     if plan::uses_keyboard(&input) && !allow_keyboard {
                         if !watching_lock {
@@ -395,7 +401,7 @@ async fn stream(
                     if geometry.width == 0 || geometry.height == 0 {
                         return Err("no picture yet".into());
                     }
-                    plan::plan(&input, geometry, layout)
+                    plan::plan(&input, geometry, orientation, layout)
                 });
                 let actions = match planned {
                     Ok(actions) => actions,
@@ -442,25 +448,13 @@ fn state(down: bool) -> ButtonState {
     }
 }
 
-/// SpringBoard's interface orientation, or one guessed from the picture's shape.
-async fn interface_orientation(
-    springboard: &mut Option<SpringBoardServicesClient>,
-    coded: (u32, u32),
-) -> Orientation {
-    if let Some(client) = springboard {
-        match client.get_interface_orientation().await {
-            Ok(InterfaceOrientation::Portrait) => return Orientation::Portrait,
-            Ok(InterfaceOrientation::PortraitUpsideDown) => return Orientation::PortraitUpsideDown,
-            Ok(InterfaceOrientation::LandscapeLeft) => return Orientation::LandscapeLeft,
-            Ok(InterfaceOrientation::LandscapeRight) => return Orientation::LandscapeRight,
-            _ => {}
-        }
-    }
-    if coded.0 > coded.1 {
+/// SpringBoard's last answer or, before any, a guess from the picture's shape.
+fn known_or_guessed(answer: Option<Orientation>, coded: (u32, u32)) -> Orientation {
+    answer.unwrap_or(if coded.0 > coded.1 {
         Orientation::LandscapeLeft
     } else {
         Orientation::Portrait
-    }
+    })
 }
 
 async fn device_locale(handle: &mut AdapterHandle, handshake: &mut RsdHandshake) -> Option<String> {

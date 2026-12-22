@@ -47,6 +47,13 @@ impl Announcer {
         }))
     }
 
+    /// Called when the interface turned: the same picture, which needs no keyframe to be
+    /// announced with its new orientation. Nothing before the mirror has started.
+    pub fn on_orientation(&mut self, orientation: Orientation) -> Option<Value> {
+        let (geometry, _) = self.last?;
+        self.on_keyframe(geometry, orientation)
+    }
+
     /// The geometry announced last, if any.
     pub fn current(&self) -> Option<(Geometry, Orientation)> {
         self.last
@@ -118,6 +125,22 @@ mod tests {
             a.current(),
             Some((PORTRAIT, Orientation::PortraitUpsideDown))
         );
+    }
+
+    #[test]
+    fn a_turn_is_announced_without_a_keyframe() {
+        let mut a = Announcer::default();
+        assert_eq!(a.on_orientation(Orientation::LandscapeRight), None);
+        a.on_keyframe(PORTRAIT, Orientation::Portrait);
+        assert_eq!(a.on_orientation(Orientation::Portrait), None);
+        assert_eq!(
+            a.on_orientation(Orientation::LandscapeRight),
+            Some(
+                json!({"event":"mirror-geometry","width":1184,"height":2560,"orientation":"landscape-right"})
+            )
+        );
+        assert_eq!(a.on_keyframe(PORTRAIT, Orientation::LandscapeRight), None);
+        assert_eq!(a.current(), Some((PORTRAIT, Orientation::LandscapeRight)));
     }
 
     #[test]
