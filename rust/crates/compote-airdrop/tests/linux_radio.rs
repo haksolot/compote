@@ -25,6 +25,7 @@ use std::{
     collections::BTreeSet,
     env, fs,
     io::{BufRead, BufReader, Write},
+    os::unix::fs::MetadataExt,
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
@@ -165,6 +166,10 @@ fn world(test: &str) {
     const NEW_RADIO: u8 = 4;
     hide();
     install();
+    // The kernel ends an access point or a connection when a socket of the same number closes in
+    // any network namespace. The number comes from the process's: another run has others.
+    let run = fs::metadata("/proc/self/ns/net").unwrap().ino() % 200;
+    fs::write("/proc/sys/kernel/ns_last_pid", (run * 20_000).to_string()).unwrap();
     let mut simulator = netlink::Generic::open("MAC80211_HWSIM").unwrap();
     for _ in 0..3 {
         let asked = netlink::Attrs::default();
@@ -244,7 +249,10 @@ fn network_manager(interface: &str) -> Vec<Child> {
         <allow receive_type="method_return"/><allow receive_type="error"/>
         </policy></busconfig>"#;
     const SETTINGS: &str = "[main]\nplugins=keyfile\ndns=none\nrc-manager=unmanaged\n";
+    // It loads only plugins that are root's, and the computer's root is nobody here.
     sh("mount -t tmpfs none /etc/NetworkManager
+        cp -r /usr/lib/NetworkManager /run/plugins
+        mount --bind /run/plugins /usr/lib/NetworkManager
         mkdir -p /run/dbus /var/lib/NetworkManager /etc/NetworkManager/system-connections");
     fs::write("/run/bus.conf", BUS).unwrap();
     fs::write("/etc/NetworkManager/NetworkManager.conf", SETTINGS).unwrap();
@@ -262,15 +270,16 @@ fn network_manager(interface: &str) -> Vec<Child> {
     sh(&format!("chmod 600 {profile}"));
     let start = |program: &str, arguments: &[&str]| {
         let mut command = Command::new(program);
-        let command = command.args(arguments).stdout(Stdio::null());
-        command.stderr(Stdio::null()).spawn().unwrap()
+        let log = fs::File::create(format!("/run/{program}.log")).unwrap();
+        let command = command.args(arguments).stdout(log.try_clone().unwrap());
+        command.stderr(log).spawn().unwrap()
     };
     let bus = start("dbus-daemon", &["--config-file=/run/bus.conf", "--nofork"]);
     until("the bus", 5, || {
         Path::new("/run/dbus/system_bus_socket").exists()
     });
     let supplicant = start("wpa_supplicant", &["-u"]);
-    let manager = start("NetworkManager", &["--no-daemon"]);
+    let manager = start("NetworkManager", &["--debug"]);
     vec![bus, supplicant, manager]
 }
 
@@ -321,7 +330,16 @@ fn computer(role: &str) {
         "managed" => network_manager(&wifi),
         _ => vec![supplicant(&wifi, &settings)],
     };
-    until("the Wi-Fi to connect", 40, || is_connected(&wifi));
+    // What they say is lost with the namespace.
+    let said = std::panic::catch_unwind(|| {
+        until("the Wi-Fi to connect", 40, || is_connected(&wifi));
+    });
+    if said.is_err() {
+        panic!(
+            "{}",
+            sh("nmcli device; nmcli device show; tail -n 60 /run/*.log; true")
+        );
+    }
 
     // At every moment: never a channel for the station and for the cell.
     let is_over = Arc::new(AtomicBool::new(false));
@@ -392,7 +410,9 @@ fn computer(role: &str) {
     });
     back("the caller gone", &wifi);
     until("the record", 10, || {
-        fs::read_dir("/var/lib/compote-awdl").unwrap().count() == 1
+        // The two computers share the directory: each has the file of its network.
+        let network = fs::metadata("/proc/self/ns/net").unwrap().ino();
+        !Path::new(&format!("/var/lib/compote-awdl/{network}")).exists()
     });
 
     // Both die, and compote is started again.
