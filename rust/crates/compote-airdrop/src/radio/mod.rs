@@ -239,7 +239,8 @@ impl Card {
                     let message = Message::read(&buffer[..length]);
                     return message.map(Some).ok_or(io::ErrorKind::InvalidData.into());
                 }
-                Err(rustix::io::Errno::INTR) => {}
+                // It ended with frames of ours unread, which is said once and before its last words.
+                Err(rustix::io::Errno::INTR | rustix::io::Errno::CONNRESET) => {}
                 Err(rustix::io::Errno::AGAIN) => return Ok(None),
                 Err(error) => return Err(error.into()),
             }
