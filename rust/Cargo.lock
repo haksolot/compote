@@ -1091,6 +1091,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "compote-airdrop"
+version = "0.0.1"
+dependencies = [
+ "flate2",
+ "plist",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "compote-anisette"
 version = "0.0.1"
 dependencies = [

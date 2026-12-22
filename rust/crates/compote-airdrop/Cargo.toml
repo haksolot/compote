@@ -1,0 +1,14 @@
+[package]
+name = "compote-airdrop"
+description = "AirDrop's messages and archives: what is said and what is carried, with no network and no radio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+flate2 = "1"
+plist = "1"
+# The directory an upload is unpacked in, removed when it is refused.
+tempfile = "3"
+thiserror = "2"
