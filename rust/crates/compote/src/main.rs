@@ -16,6 +16,8 @@ mod paths;
 mod sdk;
 mod setup;
 mod toolchain;
+#[cfg(target_os = "linux")]
+mod udev;
 mod watch;
 
 use std::process::ExitCode;

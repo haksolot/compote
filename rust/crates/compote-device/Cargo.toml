@@ -38,7 +38,7 @@ serde_json = "1"
 sha2 = "0.10"
 # Downloads the pinned developer disk image.
 ureq = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "io-std", "signal", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "io-std", "signal", "time", "net"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
@@ -48,6 +48,9 @@ tempfile = "3.27.0"
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
+
+[target."cfg(target_os = \"linux\")".dependencies]
+nusb = "0.2.9"
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61.2", features = [

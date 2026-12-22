@@ -6,7 +6,7 @@ Run `compote help <command>` for the full help of any command.
 
 | Command | Description |
 |---|---|
-| `compote doctor` | Check the toolchain, usbmuxd, login, SDK and connected devices, and explain how to fix problems. |
+| `compote doctor` | Check the toolchain, USB access to devices, login, SDK and connected devices, and explain how to fix problems. |
 | `compote setup` | Install compote's Swift toolchain (Linux, Windows), log in and install the SDK, whichever is missing. On Windows it offers to fetch Microsoft's C runtime and Windows SDK pieces from Microsoft; `--accept-msvc-license` confirms without asking. |
 | `compote auth` | Log in to Apple Developer Services (`login` is the default subcommand). |
 | `compote auth status` | Show the logged-in Apple ID, team and token expiry. |

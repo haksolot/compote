@@ -17,7 +17,7 @@ use idevice::{
     provider::IdeviceProvider,
 };
 
-use super::{Attached, UsbProvider, mux::Mux, windows};
+use super::{Attached, UsbProvider, mux::Mux, platform};
 use crate::{HOST_NAME, store};
 
 const LABEL: &str = "compote-device";
@@ -29,13 +29,17 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the user has to unlock the iPhone and to answer it.
 const TRUST_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Whether a usbmuxd answers where every tool looks for it: Apple's service, or the one
-/// USBMUXD_SOCKET_ADDRESS names.
+/// Whether a usbmuxd answers where every tool looks for it: the system's or Apple's service, or
+/// the one USBMUXD_SOCKET_ADDRESS names.
 pub async fn usbmuxd_runs() -> bool {
     if std::env::var_os("USBMUXD_SOCKET_ADDRESS").is_some() {
         return true;
     }
+    #[cfg(windows)]
     let connecting = tokio::net::TcpStream::connect(("127.0.0.1", 27015));
+    // A socket left by a stopped usbmuxd refuses the connection.
+    #[cfg(not(windows))]
+    let connecting = tokio::net::UnixStream::connect("/var/run/usbmuxd");
     matches!(
         tokio::time::timeout(Duration::from_millis(500), connecting).await,
         Ok(Ok(_))
@@ -43,7 +47,7 @@ pub async fn usbmuxd_runs() -> bool {
 }
 
 pub fn attached(config: &Path) -> Result<Vec<Attached>> {
-    Ok(windows::plugged_in()
+    Ok(platform::plugged_in()
         .into_iter()
         .map(|serial| Attached {
             udid: udid(&serial),
@@ -74,7 +78,7 @@ struct Session {
 
 fn session(serial: &str, udid: &str, config: &Path) -> io::Result<Arc<Session>> {
     static SESSIONS: OnceLock<Mutex<HashMap<String, Arc<Session>>>> = OnceLock::new();
-    static READY: OnceLock<windows::MuxReady> = OnceLock::new();
+    static READY: OnceLock<platform::MuxReady> = OnceLock::new();
 
     let mut sessions = SESSIONS
         .get_or_init(Mutex::default)
@@ -87,14 +91,19 @@ fn session(serial: &str, udid: &str, config: &Path) -> io::Result<Arc<Session>> 
     sessions.remove(serial);
     let lock = lock(config, udid)?;
     if READY.get().is_none() {
-        let _ = READY.set(windows::MuxReady::hold()?);
+        let _ = READY.set(platform::MuxReady::hold()?);
     }
     let start = Instant::now();
     let mux = loop {
-        let started = windows::open(serial).and_then(|pipes| Mux::start(Arc::new(pipes)));
+        let started = platform::open(serial).and_then(|pipes| Mux::start(Arc::new(pipes)));
         match started {
             Ok(mux) => break mux,
-            Err(error) if start.elapsed() > START_TIMEOUT => return Err(error),
+            Err(error)
+                if start.elapsed() > START_TIMEOUT
+                    || error.kind() == io::ErrorKind::PermissionDenied =>
+            {
+                return Err(error);
+            }
             Err(error) => {
                 tracing::debug!("starting usbmux: {error}");
                 std::thread::sleep(Duration::from_millis(200));

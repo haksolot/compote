@@ -13,6 +13,9 @@ use crate::toolchain;
 /// `quiet` is how `compote new` runs it: silent about what is already done.
 /// `accept_msvc_license` is `--accept-msvc-license`.
 pub fn run(quiet: bool, accept_msvc_license: bool) -> Result<()> {
+    // First: it may ask for a password, and what follows takes minutes.
+    #[cfg(target_os = "linux")]
+    ensure_usb(quiet)?;
     ensure_swift(quiet)?;
     ensure_msvc(quiet, accept_msvc_license)?;
     prerequisites(quiet);
@@ -61,7 +64,16 @@ fn ensure_msvc(quiet: bool, accept: bool) -> Result<()> {
     Ok(())
 }
 
-/// What compote needs beside it and does not install: usbmuxd (TASK-a8cd), or Apple's USB driver on
+/// The permission to use iPhones over USB, unless usbmuxd runs: it holds them already.
+#[cfg(target_os = "linux")]
+fn ensure_usb(quiet: bool) -> Result<()> {
+    if doctor::usbmuxd_socket().exists() {
+        return Ok(());
+    }
+    crate::udev::ensure(quiet)
+}
+
+/// What compote needs beside it and does not install: usbmuxd on macOS, or Apple's USB driver on
 /// Windows, and Swift where
 /// compote downloads none (macOS, or a Linux distribution swift.org does not build for).
 fn prerequisites(quiet: bool) {

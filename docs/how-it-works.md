@@ -10,7 +10,7 @@
 | Asset catalogs | Compiles `.xcassets` (app icon, colour sets, image sets) into `Assets.car`, the app icon PNGs and the `CFBundleIcons` keys, in place of Xcode's `actool`, which only runs on macOS. SVG images need `rsvg-convert` (librsvg). | [AssetKit](https://github.com/xtool-org/AssetKit), pinned to a commit |
 | Provision | Registers the device, an App ID, a development certificate and a provisioning profile with your Apple account. | Apple Developer Services |
 | Sign | Signs the app bundle with the certificate and entitlements. | rcodesign |
-| Install | Uploads the app to the device over USB, or over Wi-Fi through a Remote Pairing tunnel, and installs it, through `compote-device`. | usbmuxd (on Windows, compote's own usbmux over Apple's USB driver), [idevice](https://github.com/jkcoxson/idevice) (Rust) |
+| Install | Uploads the app to the device over USB, or over Wi-Fi through a Remote Pairing tunnel, and installs it, through `compote-device`. | compote's own usbmux (usbmuxd on macOS), [idevice](https://github.com/jkcoxson/idevice) (Rust) |
 | Launch | Launches the app and streams its output, logs and crash report. | [idevice](https://github.com/jkcoxson/idevice) (Rust) |
 
 AssetKit doesn't yet read a colour set entry without a colour, like the empty

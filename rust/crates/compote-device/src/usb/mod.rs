@@ -1,16 +1,20 @@
 //! Devices plugged in with a cable, and the connections to their ports.
 //!
-//! On Windows compote speaks usbmux to the iPhone itself ([`mux`], [`windows`]) and keeps its
-//! own pairing records, so nothing has to be installed beside it (ADR-4d50). Apple's service,
-//! when it runs, already holds the iPhone: two programs can't speak usbmux to it at once, so
-//! compote goes through that service then. On macOS usbmuxd belongs to the system; on Linux
-//! compote still uses usbmuxd (TASK-26e3).
+//! On Windows and Linux compote speaks usbmux to the iPhone itself ([`mux`]) and keeps its own
+//! pairing records, so nothing has to be installed beside it (ADR-4d50). When usbmuxd or
+//! Apple's service runs, it already holds the iPhone: two programs can't speak usbmux to it at
+//! once, so compote goes through that one then. On macOS usbmuxd belongs to the system.
+
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod platform;
 
 pub mod mux;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod own;
-#[cfg(windows)]
-mod windows;
 
 use std::{future::Future, path::Path, pin::Pin};
 
@@ -23,7 +27,7 @@ use idevice::{
 };
 
 #[cfg(windows)]
-pub use windows::apple_driver;
+pub use platform::apple_driver;
 
 /// A device on USB.
 pub struct Attached {
@@ -37,7 +41,7 @@ pub enum UsbProvider {
     /// Through the usbmuxd that runs on this computer.
     Usbmuxd(UsbmuxdProvider),
     /// Through compote's own usbmux.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     Own(own::OwnProvider),
 }
 
@@ -45,7 +49,7 @@ impl UsbProvider {
     fn inner(&self) -> &dyn IdeviceProvider {
         match self {
             UsbProvider::Usbmuxd(provider) => provider,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             UsbProvider::Own(provider) => provider,
         }
     }
@@ -55,7 +59,7 @@ impl UsbProvider {
     pub async fn ensure_paired(&self) -> Result<()> {
         match self {
             UsbProvider::Usbmuxd(_) => Ok(()),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             UsbProvider::Own(provider) => provider.ensure_paired().await,
         }
     }
@@ -82,9 +86,9 @@ impl IdeviceProvider for UsbProvider {
 
 /// The devices on USB, each once.
 pub async fn attached(
-    #[cfg_attr(not(windows), allow(unused))] config: &Path,
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(unused))] config: &Path,
 ) -> Result<Vec<Attached>> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if !own::usbmuxd_runs().await {
         return own::attached(config);
     }
