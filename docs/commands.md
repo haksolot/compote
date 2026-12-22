@@ -185,10 +185,27 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote launch <app> [-- args…]` | Launch an installed app. `--console` follows it like `compote dev`. |
 | `compote crashes [app]` | List the app's crash reports and show the latest one. |
 | `compote uninstall <bundle-id>` | Uninstall an app. |
+| `compote reboot` | Restart the device. See [Restarting and switching off](#restarting-and-switching-off). |
+| `compote shutdown` | Switch off the device, after asking for confirmation. |
 | `compote wifi enable` | Pair the device on USB for Wi-Fi. See [Wi-Fi](#wi-fi). |
 | `compote wifi status` | Show which devices are paired for Wi-Fi. |
 
-`compote install`, `launch` and `crashes` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
+`compote install`, `launch`, `crashes`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
+
+### Restarting and switching off
+
+`compote reboot` restarts the device and `compote shutdown` switches it off, over USB or [Wi-Fi](#wi-fi):
+
+```console
+$ compote shutdown
+Shut down iPhone (USB, udid: 00008130-0010393A366A001C)? compote can't switch it on again. [y/N] y
+Shutting down iPhone (USB, udid: 00008130-0010393A366A001C).
+```
+
+- `compote shutdown` asks first. `-y, --yes` skips the question; without a terminal to ask on, such as in a script, `--yes` is required. `compote reboot` doesn't ask.
+- Both return once the device has accepted, without waiting for it to go down or come back.
+- Unlike the other commands, they don't wait for a device: if none is reachable they fail and say where they looked.
+- These commands are only in the Rust compote.
 
 ### Wi-Fi
 
