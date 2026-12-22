@@ -6,6 +6,7 @@
 //! compote ignores or turns into its own messages.
 
 pub mod apps;
+pub mod companion;
 pub mod ddi;
 pub mod device_error;
 pub mod devices;

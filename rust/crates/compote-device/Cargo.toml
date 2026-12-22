@@ -32,6 +32,8 @@ idevice = { version = "0.1.68", default-features = false, features = [
     "diagnostics_relay",
 ] }
 uuid = { version = "1", features = ["v4"] }
+# The companion app and compote prove to each other that they hold the same token.
+hmac = "0.12"
 mdns-sd = "0.23.1"
 plist = "1"
 serde = { version = "1.0.230", features = ["derive"] }
