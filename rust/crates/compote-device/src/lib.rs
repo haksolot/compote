@@ -5,7 +5,10 @@
 //! events take an `on_event` callback with the event's JSON, which the helper prints and
 //! compote ignores or turns into its own messages.
 
+mod afc;
 pub mod apps;
+pub mod bundle;
+pub mod container;
 pub mod ddi;
 pub mod device_error;
 pub mod devices;
@@ -430,6 +433,12 @@ pub async fn launch(
     detach: bool,
     on_event: OnEvent,
 ) -> Result<Launched> {
+    let (handle, handshake) = usb_tunnel(provider).await?;
+    launch_through(handle, handshake, bundle_id, args, detach, on_event).await
+}
+
+/// Opens the CoreDevice tunnel through lockdown, for the services USB only offers there.
+pub async fn usb_tunnel(provider: &dyn IdeviceProvider) -> Result<(AdapterHandle, RsdHandshake)> {
     let proxy = CoreDeviceProxy::connect(provider)
         .await
         .context("can't open a CoreDevice tunnel (needs iOS 17.4 or later)")?;
@@ -438,7 +447,7 @@ pub async fn launch(
     let mut handle = adapter.to_async_handle();
     let rsd = handle.connect_to_service_port(rsd_port).await?;
     let handshake = RsdHandshake::new(rsd).await?;
-    launch_through(handle, handshake, bundle_id, args, detach, on_event).await
+    Ok((handle, handshake))
 }
 
 pub async fn launch_through(

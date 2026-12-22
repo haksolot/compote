@@ -30,6 +30,8 @@ idevice = { version = "0.1.68", default-features = false, features = [
     "notification_proxy",
     "springboardservices",
     "diagnostics_relay",
+    "house_arrest",
+    "debug_proxy",
 ] }
 uuid = { version = "1", features = ["v4"] }
 mdns-sd = "0.23.1"

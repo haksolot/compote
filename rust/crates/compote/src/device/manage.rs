@@ -19,6 +19,12 @@ pub struct InstallArgs {
     connection: ConnectionArgs,
     /// The path to a custom app/ipa to install
     path: PathBuf,
+    /// Also leave the signed app, as an .ipa, in the installed app's data, for `compote fetch` to get back from any computer. It takes that much more space on the device.
+    #[arg(long)]
+    keep_ipa: bool,
+    /// With --keep-ipa, also leave these debug symbols: a .dSYM, or another file.
+    #[arg(long, value_name = "path", requires = "keep_ipa")]
+    symbols: Option<PathBuf>,
 }
 
 /// Signs a copy of the `.app` or `.ipa` for the device with the saved Apple ID and installs
@@ -29,6 +35,9 @@ pub fn install(args: InstallArgs) -> Result<bool> {
     let source = args.path.clone();
     if !source.exists() {
         bail!("{} does not exist", source.display());
+    }
+    if let Some(symbols) = args.symbols.as_ref().filter(|s| !s.exists()) {
+        bail!("{} does not exist", symbols.display());
     }
     // Fails early, before a device is looked for, when nobody is logged in.
     crate::auth::token::saved(&crate::paths::config_directory()?)?;
@@ -44,13 +53,20 @@ pub fn install(args: InstallArgs) -> Result<bool> {
     let app = staging.app_from(&source)?;
     devsign::sign(&app, &device.udid, &device.name)?;
 
-    let result = run(move || async move {
-        let mut link = connect(&device, &config).await?;
-        link.install(&app, progress).await
-    });
+    let result = {
+        let (device, config, app) = (device.clone(), config.clone(), app.clone());
+        run(move || async move {
+            let mut link = connect(&device, &config).await?;
+            link.install(&app, progress).await
+        })
+    };
     match result {
         Ok(()) => {
             println!("\nSuccessfully installed!");
+            if args.keep_ipa {
+                super::fetch::keep(&app, args.symbols.as_deref(), device, config)
+                    .context("The app is installed, but its .ipa was not kept on the device")?;
+            }
             Ok(true)
         }
         Err(error) => {

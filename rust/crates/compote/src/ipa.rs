@@ -11,18 +11,29 @@ use zip::write::{SimpleFileOptions, ZipWriter};
 
 /// Packs `app` into `<app without .app>.ipa`, removes `app` and returns the .ipa's path.
 pub fn package(app: &Path) -> Result<PathBuf> {
-    let name = app
-        .file_name()
-        .and_then(|n| n.to_str())
-        .with_context(|| format!("{} has no file name", app.display()))?;
     if !app.is_dir() {
         bail!("{} is not an app bundle", app.display());
     }
     let ipa = app.with_extension("ipa");
-    let partial = app.with_extension("ipa.partial");
+    archive(app, "Payload", &ipa)?;
+    std::fs::remove_dir_all(app).with_context(|| format!("Could not remove {}", app.display()))?;
+    Ok(ipa)
+}
 
+/// Zips the directory `source` into `to`, under its own name in the folder `parent` of the
+/// archive ("" for none).
+pub fn archive(source: &Path, parent: &str, to: &Path) -> Result<()> {
+    let name = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .with_context(|| format!("{} has no file name", source.display()))?;
+    let partial = to.with_added_extension("partial");
+    let prefix = match parent {
+        "" => name.to_owned(),
+        parent => format!("{parent}/{name}"),
+    };
     let mut entries = Vec::new();
-    walk(app, &format!("Payload/{name}"), &mut entries)?;
+    walk(source, &prefix, &mut entries)?;
     let total: u64 = entries.iter().map(|e| e.size).sum();
 
     let mut zip = ZipWriter::new(
@@ -30,7 +41,9 @@ pub fn package(app: &Path) -> Result<PathBuf> {
             .with_context(|| format!("Could not create {}", partial.display()))?,
     );
     let directory = SimpleFileOptions::default().unix_permissions(0o755);
-    zip.add_directory("Payload/", directory)?;
+    if !parent.is_empty() {
+        zip.add_directory(format!("{parent}/"), directory)?;
+    }
     let mut done = 0u64;
     let mut buffer = Vec::new();
     for entry in &entries {
@@ -62,14 +75,10 @@ pub fn package(app: &Path) -> Result<PathBuf> {
     zip.finish()?;
     println!();
 
-    if ipa.exists() {
-        std::fs::remove_file(&ipa)
-            .with_context(|| format!("Could not replace {}", ipa.display()))?;
+    if to.exists() {
+        std::fs::remove_file(to).with_context(|| format!("Could not replace {}", to.display()))?;
     }
-    std::fs::rename(&partial, &ipa)
-        .with_context(|| format!("Could not write {}", ipa.display()))?;
-    std::fs::remove_dir_all(app).with_context(|| format!("Could not remove {}", app.display()))?;
-    Ok(ipa)
+    std::fs::rename(&partial, to).with_context(|| format!("Could not write {}", to.display()))
 }
 
 enum Kind {

@@ -181,7 +181,8 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | Command | Description |
 |---|---|
 | `compote devices` | List the devices plugged in, and those paired for Wi-Fi that answer on the network. Waits for one unless `--no-wait`. |
-| `compote install <path>` | Install an `.app` or `.ipa`. |
+| `compote install <path>` | Install an `.app` or `.ipa`. `--keep-ipa` leaves a copy of it on the device. See [Getting an app back](#getting-an-app-back). |
+| `compote fetch <app> [directory]` | Copy back the `.ipa` left by `compote install --keep-ipa`. |
 | `compote launch <app> [-- args…]` | Launch an installed app. `--console` follows it like `compote dev`. |
 | `compote crashes [app]` | List the app's crash reports and show the latest one. |
 | `compote uninstall <bundle-id>` | Uninstall an app. |
@@ -193,7 +194,7 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote wifi enable` | Pair the device on USB for Wi-Fi. See [Wi-Fi](#wi-fi). |
 | `compote wifi status` | Show which devices are paired for Wi-Fi. |
 
-`compote install`, `launch`, `crashes`, `info`, `photos`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
+`compote install`, `fetch`, `launch`, `crashes`, `info`, `photos`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
 
 ### Device information
 
@@ -238,6 +239,31 @@ $ compote info --json
 - Like `reboot`, it doesn't wait for a device: if none is reachable it fails and says where it looked. With several devices, `--json` needs `--udid`.
 - The developer disk image isn't needed.
 - This command is only in the Rust compote.
+
+### Getting an app back
+
+An app you build on one computer can be analysed on another that has only the iPhone, if you ask for it when you install:
+
+```console
+$ compote install --keep-ipa --symbols Hello.app.dSYM compote/Hello.app
+```
+
+After the install, compote leaves the signed app, as an `.ipa`, and the symbols, in the app's own data on the device. From any computer the device trusts, over USB or Wi-Fi:
+
+```console
+$ compote fetch com.you.Hello hello
+Copied to /home/you/hello:
+  Hello.ipa (4.1 MB), SHA-256 ...
+  Hello.app.dSYM.zip (6.3 MB), SHA-256 ...
+```
+
+- The `.ipa` is a zip: the files in its `Payload/Hello.app` are those that were installed, code signature included.
+- compote checks each file against the SHA-256 kept with it, and replaces no file.
+- The files are in `Library/compote` in the app's data. They take that much more space on the device and in its backups, the app can read and delete them, and uninstalling the app removes them.
+- If the app was installed again since, `fetch` warns that the files may be those of an earlier build. `--keep-ipa` replaces the files kept before.
+- `--symbols` takes a `.dSYM` or any file. compote doesn't make the `.dSYM`: run `dsymutil` on the built app's executable, on the computer that built it. Without it, the `.ipa` still has the names in the executable's own symbol table, if it wasn't stripped.
+- It works for apps signed for development, as compote signs them. iOS doesn't give access to the data of other apps, and App Store apps are encrypted.
+- These options are only in the Rust compote.
 
 ### Photos and videos
 

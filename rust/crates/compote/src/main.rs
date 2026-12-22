@@ -101,6 +101,12 @@ enum Command {
     ///
     /// Signs a copy of the .app or .ipa for the device with your Apple ID, then installs it.
     Install(device::manage::InstallArgs),
+    /// Get back the .ipa of an app installed with --keep-ipa
+    ///
+    /// Copies the signed .ipa, and the debug symbols if they were given, that `compote install
+    /// --keep-ipa` left in the app's data to a directory, checking them. Works from any
+    /// computer the device trusts. No file is replaced, and the device is only read.
+    Fetch(device::fetch::FetchArgs),
     /// Uninstall an installed app
     Uninstall(device::manage::UninstallArgs),
     /// Show a device's name, model, iOS version, battery and storage
@@ -432,6 +438,7 @@ fn main() -> ExitCode {
             Ok(false) => return ExitCode::FAILURE,
             Err(error) => Err(error),
         },
+        Command::Fetch(args) => device::fetch::fetch(args),
         Command::Uninstall(args) => device::manage::uninstall(args),
         Command::Info(args) => device::info::info(args),
         Command::Photos { command } => device::photos::photos(command),
