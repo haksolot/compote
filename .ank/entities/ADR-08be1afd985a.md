@@ -10,9 +10,9 @@ scope:
   - rust/crates/compote/**
   - rust/crates/compote-device/**
 constraint: |
-  The companion iOS app's source lives in companion/; compote's binary carries it built unsigned by CI, and signs and installs it with the user's Apple ID; the app listens only on the device's loopback, only when compote launched it with a one-time token that both sides prove, and captures only while a connected compote asks, showing it on screen.
+  The companion iOS app's source lives in companion/; compote's binary carries it built unsigned by CI, and signs and installs it with the user's Apple ID; the app listens only on the device's loopback, only when compote launched it with a one-time token that both sides prove, and captures only while a connected compote asks, showing it on screen; it keeps the microphone in the background or locked only when the user asked for that with an option.
 schema: 4
-version: 3
+version: 5
 ---
 
 ## Context
@@ -52,6 +52,9 @@ Ways to bring it:
   companion's permission; it is mutual because another app could listen on the port first.
 - Capture starts when a connected compote asks, ends with the connection or after 5 s of
   silence, and is shown on the app's screen.
+- The app declares the `audio` background mode, but goes on listening to the microphone in the
+  background or behind the lock screen only when that was asked for with an option of
+  `compote companion`. Without it, the app itself stops the microphone when it leaves the screen.
 
 ## Consequences
 
@@ -70,11 +73,13 @@ Ways to bring it:
 Answered by the first runs on an iPhone (iOS 27.3, USB, 2026-12-22): the connection arrives from
 127.0.0.1 and the port is refused from the network; median delay 46 ms for the camera, 9 ms for
 the microphone, about 163 ms to the loudspeaker, 60 of them being what compote sends ahead.
+In the background (1 run each): with nothing declared, camera and microphone stop at once and iOS
+closes the connection; with the `audio` mode, the microphone has no gap for 20 s on the home
+screen and 19 s locked, and the camera stops and comes back with the app. No option can keep the
+camera: iOS gives it to the app on screen only.
 
 - OPEN: the same through the other way to USB: compote's own usbmux and Apple's service were not
   told apart in those runs.
-- OPEN: what stops in the background and when the phone locks, without and with the `audio`
-  background mode; so, whether the shipped app declares that mode.
 - OPEN: where CI builds the app. A macOS runner has the SDK; a Linux one would need Xcode.xip,
   which its licence keeps us from hosting.
 - OPEN: whether the app is a part of every compote binary, or only of those that ask for it
