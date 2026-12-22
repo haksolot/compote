@@ -12,6 +12,7 @@ pub mod devices;
 pub mod discovery;
 pub mod install;
 pub mod mirror;
+pub mod power;
 pub mod store;
 pub mod usb;
 mod usb_stall;

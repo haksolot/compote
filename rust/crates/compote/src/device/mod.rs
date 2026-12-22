@@ -5,6 +5,7 @@
 
 pub mod crash;
 pub mod manage;
+pub mod power;
 pub mod syslog;
 
 use std::io::{BufRead, Write};
@@ -96,6 +97,14 @@ impl ConnectionArgs {
         }
         Ok(())
     }
+
+    /// Where to look for the device: an address given means Wi-Fi.
+    fn transport(&self) -> Transport {
+        match self.host {
+            Some(_) => Transport::Network,
+            None => self.transport.transport(),
+        }
+    }
 }
 
 /// The device a command runs on, and how compote reaches it.
@@ -138,33 +147,34 @@ pub fn matching(devices: Vec<Device>, udid: Option<&str>) -> Vec<Device> {
     }
 }
 
+/// The devices `connection` designates that answer now.
+async fn reachable(connection: &ConnectionArgs, config: &Path) -> Vec<Target> {
+    let listed = compote_device::list_devices(
+        config,
+        connection.transport().library(),
+        MDNS_TIMEOUT,
+        None,
+        connection.host,
+    )
+    .await;
+    matching(listed, connection.udid.as_deref())
+        .iter()
+        .map(Target::from)
+        .collect()
+}
+
 /// The device to use, over USB or Wi-Fi. Waits until one is reachable, and asks which one
 /// when several are.
 pub async fn target(connection: &ConnectionArgs, config: &Path) -> Result<Target> {
     connection.validate()?;
-    let transport = match connection.host {
-        Some(_) => Transport::Network,
-        None => connection.transport.transport(),
-    };
     let mut waiting = false;
     loop {
-        let listed = compote_device::list_devices(
-            config,
-            transport.library(),
-            MDNS_TIMEOUT,
-            None,
-            connection.host,
-        )
-        .await;
-        let devices: Vec<Target> = matching(listed, connection.udid.as_deref())
-            .iter()
-            .map(Target::from)
-            .collect();
+        let devices = reachable(connection, config).await;
         if !devices.is_empty() {
             return choose(devices);
         }
         if !waiting {
-            println!("{}", transport.waiting_message());
+            println!("{}", connection.transport().waiting_message());
             waiting = true;
         }
         tokio::time::sleep(RETRY_DELAY).await;
