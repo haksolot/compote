@@ -84,6 +84,12 @@ mod tests {
     }
 
     #[test]
+    fn stdout_takes_whole_writes() {
+        let text = b"video_out: a line\nand more\n";
+        assert_eq!(stdout().unwrap().write(text).unwrap(), text.len());
+    }
+
+    #[test]
     fn a_closed_output_ends_it() {
         struct Closed;
         impl Write for Closed {

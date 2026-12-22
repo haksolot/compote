@@ -150,8 +150,10 @@ impl Timing {
                 continue;
             };
             let sent = wall(sample.sent);
-            // Within a millisecond: two readings of the clock.
-            let Some(line) = self.lines.iter().find(|l| l.read as f64 >= sent - 1000.0) else {
+            // The nearest: the clock is read twice, and may be set right in between.
+            let apart = |line: &&Line| (line.read as i64).abs_diff(sent as i64);
+            let nearest = self.lines.iter().min_by_key(apart);
+            let Some(line) = nearest.filter(|line| apart(line) < 500_000) else {
                 continue;
             };
             let gone = line.usb.unwrap_or(line.sent);
@@ -208,10 +210,9 @@ mod tests {
         let mut timing = Timing::default();
         for (seconds, way) in [(0, 9_000), (1, 500), (10, 3_000)] {
             let clock = wall(seconds * 1_000_000) + 5_000_000;
-            timing.event(
-                &json!({"clock": clock, "rtp": u64::from(u32::MAX) - 999 + 24_000 * seconds
-                & 0xffff_ffff, "arrived": clock - 5_000_000 + way}),
-            );
+            let rtp = (u64::from(u32::MAX) - 999 + 24_000 * seconds) & 0xffff_ffff;
+            let arrived = clock - 5_000_000 + way;
+            timing.event(&json!({"clock": clock, "rtp": rtp, "arrived": arrived}));
         }
         timing.event(
             &json!({"input": r#"{"touch":"up","at":[1,2]}"#, "read": wall(2_000_100),
@@ -220,6 +221,11 @@ mod tests {
         timing.event(
             &json!({"input": r#"{"touch":"down","at":[1,2]}"#, "read": wall(2_001_000),
             "sent": wall(2_001_500), "usb": wall(2_002_000)}),
+        );
+        // The next touch.
+        timing.event(
+            &json!({"input": r#"{"touch":"down","at":[1,2]}"#, "read": wall(3_001_000),
+            "sent": wall(3_001_500), "usb": wall(3_002_000)}),
         );
         // Captured 2.08 s after the start.
         let rtp = (u64::from(u32::MAX) - 999 + 49_920) & 0xffff_ffff;
@@ -248,6 +254,37 @@ mod tests {
             "{report}"
         );
         assert!(report.contains("4000 bytes in 4 packets"), "{report}");
+    }
+
+    #[test]
+    fn a_line_read_before_it_was_sent_is_still_that_touch() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut timing = Timing::default();
+        for read in [990_000u64, 2_000_000] {
+            timing.event(
+                &json!({"input": r#"{"touch":"down"}"#, "read": read, "sent": read,
+                "usb": null}),
+            );
+        }
+        timing.event(
+            &json!({"picture": 0, "rtp": 1, "first": 1_050_000, "last": 1_050_000,
+            "written": 1_050_000, "packets": 1, "bytes": 1}),
+        );
+        timing.received(1, at(50));
+        let sample = Sample {
+            sent: at(0),
+            sign: None,
+            received: Some(at(50)),
+            decoded: at(60),
+            presented: at(60),
+            wall: 1_060_000,
+        };
+        let report = timing.report(&[sample]);
+        assert!(
+            report.contains("  line sent to read           -10.0"),
+            "{report}"
+        );
     }
 
     #[test]
