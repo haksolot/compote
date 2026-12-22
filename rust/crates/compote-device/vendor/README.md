@@ -23,6 +23,9 @@ The patch (TASK-273d):
 - `src/usbmuxd/mod.rs` (TASK-4ad9): the TCP connection to usbmuxd (Apple's service on
   Windows) sends small packets at once, instead of holding a touch until the packet before
   it is acknowledged.
+- `src/services/core_device/display_stream/negotiation.rs` (TASK-4ad9):
+  `build_screen_video_offer_with` offers another feature list and highest bit rate, for
+  `mirror-stream --try`.
 - `Cargo.toml`: `deprecated` is allowed, since a path dependency's warnings are not capped as
   a registry crate's are, and upstream calls deprecated rustls builders.
 

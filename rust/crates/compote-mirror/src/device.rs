@@ -33,6 +33,9 @@ pub struct Target {
     /// Have compote-device say where time goes.
     #[arg(skip)]
     pub timing: bool,
+    /// Passed on to compote-device: what to ask of the device's encoder.
+    #[arg(long = "try", hide = true, value_name = "NAME=VALUE")]
+    pub tries: Vec<String>,
 }
 
 /// The device to mirror, as compote-device found it.
@@ -87,6 +90,9 @@ pub fn args(target: &Target) -> Vec<String> {
     }
     if target.timing {
         push("--timing", None);
+    }
+    for one in &target.tries {
+        push("--try", Some(one.clone()));
     }
     args
 }
@@ -194,10 +200,11 @@ mod tests {
             keyboard_layout: Some("fr".into()),
             allow_keyboard: true,
             timing: true,
+            tries: vec!["ack=off".into()],
         };
         assert_eq!(
             args(&target).join(" "),
-            "--udid 00008130-X --wifi --host 192.168.1.18 mirror-stream --ddi /ddi --keyboard-layout fr --allow-keyboard --timing"
+            "--udid 00008130-X --wifi --host 192.168.1.18 mirror-stream --ddi /ddi --keyboard-layout fr --allow-keyboard --timing --try ack=off"
         );
     }
 }

@@ -14,13 +14,14 @@ use idevice::{
     core_device::{
         ButtonState, CallInfoBlob, DisplayServiceClient, HevcDepacketizer, IndigoHidClient,
         RtpPacket, UniversalHidServiceClient, build_frame_ack, build_keyframe_request,
-        build_liveness, build_rctl, build_screen_audio_offer, build_screen_video_offer,
-        build_start_audio_parameters, build_start_video_parameters, is_rtcp,
+        build_liveness, build_rctl, build_screen_audio_offer, build_start_audio_parameters,
+        build_start_video_parameters, is_rtcp, negotiation::build_screen_video_offer_with,
     },
     lockdown::LockdownClient,
     notification_proxy::NotificationProxyClient,
     rsd::RsdHandshake,
     tcp::handle::AdapterHandle,
+    xpc::{Dictionary, XPCObject},
 };
 use tokio::io::AsyncBufReadExt;
 
@@ -37,13 +38,12 @@ use super::{
     perform::{self, Hid, Job},
     plan::{self, Action},
     sps,
+    tuning::{self, Tuning},
     video_out::{self, Chunk},
 };
 
 use crate::timing;
 
-/// What the controller supports; Device Hub sends 140 for screen sharing (TASK-1d2a).
-const CLIENT_SUPPORTED_FEATURES: u64 = 140;
 /// How long the device may send nothing before the session is considered over.
 const SILENCE: Duration = Duration::from_secs(10);
 /// How often the receiver control report is due, as Device Hub sends it (TASK-1d2a).
@@ -68,6 +68,7 @@ pub struct Options {
     pub layout: Option<Layout>,
     /// Send keyboard input without knowing that the device is unlocked.
     pub allow_keyboard: bool,
+    pub tuning: Tuning,
 }
 
 fn event(json: serde_json::Value) {
@@ -146,6 +147,18 @@ pub fn feedback_ssrc(answer: &plist::Value) -> Option<u32> {
     u32::try_from(ssrc).ok()
 }
 
+/// `params` with another access network type.
+fn on_network(network: i64, mut params: Dictionary) -> Dictionary {
+    if let Some(XPCObject::Dictionary(options)) = params.get_mut("options") {
+        let int = Dictionary::from_iter([("int".to_owned(), XPCObject::Int64(network))]);
+        options.insert(
+            "AVCMediaStreamNegotiatorAccessNetworkType".into(),
+            XPCObject::Dictionary(int),
+        );
+    }
+    params
+}
+
 fn stream_config(answer: &plist::Value) -> Option<&plist::Dictionary> {
     answer
         .as_dictionary()?
@@ -216,6 +229,7 @@ pub async fn run(
         }
     }
 
+    let tuning = options.tuning;
     let mut display = DisplayServiceClient::connect_rsd(handle, handshake)
         .await
         .context("connecting to the display service; is the developer disk image mounted?")?;
@@ -241,26 +255,41 @@ pub async fn run(
             &sender_ip,
             50000,
             build_screen_audio_offer(&call_id(), &call_info)?,
-            CLIENT_SUPPORTED_FEATURES,
+            tuning.client,
             session,
         ))
         .await
         .context("starting the screen-sharing session")?;
     let our_ssrc = uuid::Uuid::new_v4().as_u128() as u32;
     let answer = display
-        .start_media_stream(build_start_video_parameters(
-            &receiver_ip,
-            video_udp.local_port(),
-            &sender_ip,
-            50001,
-            build_screen_video_offer(&call_id(), &call_info, our_ssrc)?,
-            CLIENT_SUPPORTED_FEATURES,
-            1,
-            session,
+        .start_media_stream(on_network(
+            tuning.network,
+            build_start_video_parameters(
+                &receiver_ip,
+                video_udp.local_port(),
+                &sender_ip,
+                50001,
+                build_screen_video_offer_with(
+                    &call_id(),
+                    &call_info,
+                    our_ssrc,
+                    &tuning.features,
+                    tuning.bitrate,
+                )?,
+                tuning.client,
+                1,
+                session,
+            ),
         ))
         .await
         .context("starting the video stream")?;
     let negotiated = negotiated_size(&answer).unwrap_or((0, 0));
+    if timing::stamp().is_some()
+        && let Some(config) = stream_config(&answer)
+    {
+        eprintln!("Asked: {tuning:?}");
+        eprintln!("Negotiated: {}", tuning::describe(config));
+    }
     // RTCP feedback is only honoured from the SSRC the device assigned us.
     let our_ssrc = feedback_ssrc(&answer).unwrap_or(our_ssrc);
 
@@ -274,6 +303,7 @@ pub async fn run(
         options.allow_keyboard,
         watching_lock,
         &mut lock_rx,
+        &tuning,
     )
     .await;
     if let Err(e) = display.stop_media_stream().await {
@@ -296,6 +326,7 @@ async fn stream(
     allow_keyboard: bool,
     watching_lock: bool,
     lock_rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    tuning: &Tuning,
 ) -> String {
     // Started first, to have answered by the first keyframe.
     let (answers, mut asked) = tokio::sync::watch::channel(None);
@@ -347,6 +378,7 @@ async fn stream(
         lock_rx,
         &mut asked,
         &jobs,
+        tuning,
     )
     .await;
     // At the end of input, what was asked is done first. Otherwise only the gesture under
@@ -401,6 +433,7 @@ async fn pump(
     lock_rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
     asked: &mut tokio::sync::watch::Receiver<Option<Orientation>>,
     jobs: &tokio::sync::mpsc::UnboundedSender<Job>,
+    tuning: &Tuning,
 ) -> String {
     let start = Instant::now();
     let mut gate = LockGate::default();
@@ -432,7 +465,7 @@ async fn pump(
     let mut frames = 0u16;
     let mut last_ts: Option<u32> = None;
     let mut fir_seq = 0u8;
-    let mut control = Every::new(TICK, TICK, start);
+    let mut control = tuning.control.map(|period| Every::new(period, TICK, start));
     let mut liveness = Every::new(Duration::from_secs(1), TICK, start);
     let mut last_packet = Instant::now();
     let mut tick = tokio::time::interval(TICK);
@@ -518,7 +551,7 @@ async fn pump(
                         }
                     }
                 }
-                if packet.marker && let Some(port) = device_port {
+                if packet.marker && tuning.ack && let Some(port) = device_port {
                     let _ = video.send_to(port, build_frame_ack(our_ssrc, packet.timestamp)).await;
                 }
             }
@@ -534,7 +567,7 @@ async fn pump(
                         let request = build_keyframe_request(our_ssrc, "compote", media_ssrc, &[], fir_seq);
                         let _ = video.send_to(port, request).await;
                     }
-                    if control.due(Instant::now()) {
+                    if control.as_mut().is_some_and(|c| c.due(Instant::now())) {
                         let clock = start.elapsed().as_millis() as u16;
                         let _ = video.send_to(port, build_rctl(our_ssrc, clock, frames, highest_seq)).await;
                     }

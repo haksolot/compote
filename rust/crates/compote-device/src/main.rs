@@ -162,6 +162,10 @@ enum Command {
         /// Print where the time goes, as `mirror-timing` events: for the latency probe.
         #[arg(long, hide = true)]
         timing: bool,
+        /// Ask the device's encoder for something else, NAME=VALUE: bitrate, features,
+        /// network, client, ack (on or off), control (ms, 0 for never).
+        #[arg(long = "try", hide = true, value_name = "NAME=VALUE")]
+        tries: Vec<mirror::tuning::Try>,
     },
     /// Copy crash reports from the device.
     PullCrash {
@@ -340,6 +344,7 @@ async fn run(cli: Cli) -> Result<()> {
             keyboard_layout,
             allow_keyboard,
             timing,
+            tries,
         } => {
             refuse_watch(watch.as_deref())?;
             if timing {
@@ -357,6 +362,7 @@ async fn run(cli: Cli) -> Result<()> {
             let options = mirror::session::Options {
                 layout: keyboard_layout,
                 allow_keyboard,
+                tuning: tries.into_iter().collect(),
             };
             mirror::session::run(&mut handle, &mut handshake, options).await?;
         }
@@ -469,6 +475,7 @@ async fn run_wifi(
             keyboard_layout,
             allow_keyboard,
             timing,
+            tries,
         } => {
             refuse_watch(watch.as_deref())?;
             if timing {
@@ -479,6 +486,7 @@ async fn run_wifi(
             let options = mirror::session::Options {
                 layout: keyboard_layout,
                 allow_keyboard,
+                tuning: tries.into_iter().collect(),
             };
             mirror::session::run(&mut handle, &mut handshake, options).await?;
         }

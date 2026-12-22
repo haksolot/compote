@@ -13,4 +13,5 @@ pub mod perform;
 pub mod plan;
 pub mod session;
 pub mod sps;
+pub mod tuning;
 pub mod video_out;
