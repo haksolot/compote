@@ -105,6 +105,32 @@ device restarts.
 App output comes from the CoreDevice stdio service, log messages from the device's system
 log, and crash reports from the device's crash report service, all read by `compote-device`.
 
+## AirDrop and the Wi-Fi card (Linux)
+
+In progress: compote has no AirDrop command yet, and no card is known to work.
+
+AirDrop runs over AWDL, Apple's own Wi-Fi link, which an ordinary Wi-Fi connection cannot carry.
+compote takes the computer's Wi-Fi card for the time of a transfer, through the kernel's own
+driver: no other driver, no firmware.
+
+- **The Wi-Fi is off meanwhile**, for half an hour at most. compote takes it down first, and only
+  then uses channel 6, and no other: some cards lock up when they change band while connected.
+- **A small helper does it**, `compote-awdl`, which `compote setup --airdrop` installs once with
+  `sudo`. It has two rights, `CAP_NET_ADMIN` and `CAP_NET_RAW`, serves only the user who installed
+  it, takes no name, path or command, and sends only AWDL frames. compote itself needs no right.
+- **The Wi-Fi comes back** when the transfer ends, when it fails, and when compote or the helper is
+  killed. If both are killed at once, the next use of AirDrop gives it back first; until then
+  `nmcli device set <interface> managed yes` does, or a restart.
+- **Only cards that AirDrop was tried on are taken.** The list is empty: a card is added after files
+  went both ways with a real iPhone. Cards with no ad-hoc mode are left out.
+
+The open risk is a crash of the whole computer. A user of [owly](https://github.com/t4t5/owly), which
+does the same, reports that the kernel panics
+[about one start in four](https://github.com/t4t5/owly/issues/123) on an Intel AX201. No cause is
+known, and nothing compote does can give the card back from a panic: save your work first.
+
+To remove the helper: `sudo rm -r /usr/local/libexec/compote-awdl /var/lib/compote-awdl`.
+
 ## What compote stores
 
 | Path | Content |

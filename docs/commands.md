@@ -8,6 +8,7 @@ Run `compote help <command>` for the full help of any command.
 |---|---|
 | `compote doctor` | Check the toolchain, USB access to devices, login, SDK and connected devices, and explain how to fix problems. |
 | `compote setup` | Install compote's Swift toolchain (Linux, Windows), log in and install the SDK, whichever is missing. On Windows it offers to fetch Microsoft's C runtime and Windows SDK pieces from Microsoft; `--accept-msvc-license` confirms without asking. |
+| `compote setup --airdrop` | Linux, Rust version: install the helper that lends the Wi-Fi card to AirDrop, after asking. No card is known to work yet, so for now it says why and installs nothing. See [how it works](how-it-works.md#airdrop-and-the-wi-fi-card-linux). |
 | `compote auth` | Log in to Apple Developer Services (`login` is the default subcommand). |
 | `compote auth status` | Show the logged-in Apple ID, team and token expiry. |
 | `compote auth logout` | Log out. `--reset-2fa` (`-r`) also forgets the device compote presents to Apple, so the next login asks for a two-factor code again. |

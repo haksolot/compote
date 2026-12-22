@@ -3,6 +3,8 @@
 //! The working implementation lives in `swift/`. This crate replaces it subcommand
 //! by subcommand; see ROADMAP.md (Phase 2).
 
+#[cfg(target_os = "linux")]
+mod airdrop;
 mod auth;
 mod build;
 mod dev;
@@ -13,6 +15,8 @@ mod ds;
 mod ipa;
 mod new;
 mod paths;
+#[cfg(target_os = "linux")]
+mod root;
 mod sdk;
 mod setup;
 mod toolchain;
@@ -49,6 +53,12 @@ enum Command {
         /// Studio Build Tools and of the Windows SDK, without being asked (Windows).
         #[arg(long)]
         accept_msvc_license: bool,
+        /// Only install the helper that lends this computer's Wi-Fi card to AirDrop (Linux).
+        ///
+        /// It asks first, then sudo asks for your password. compote takes only cards that
+        /// AirDrop was tried on: there is none yet, so it says why and installs nothing.
+        #[arg(long, conflicts_with = "accept_msvc_license")]
+        airdrop: bool,
     },
     /// Check that everything compote needs is ready
     ///
@@ -430,7 +440,14 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Command::Setup {
             accept_msvc_license,
+            airdrop: false,
         } => setup::run(false, accept_msvc_license),
+        #[cfg(target_os = "linux")]
+        Command::Setup { airdrop: true, .. } => airdrop::setup(),
+        #[cfg(not(target_os = "linux"))]
+        Command::Setup { airdrop: true, .. } => Err(anyhow::anyhow!(
+            "compote uses the Wi-Fi card for AirDrop on Linux only"
+        )),
         Command::Doctor {
             devices,
             device_timeout,

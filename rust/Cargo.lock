@@ -1062,6 +1062,7 @@ dependencies = [
  "cab",
  "chrono",
  "clap",
+ "compote-airdrop",
  "compote-anisette",
  "compote-device",
  "compote-sign",
