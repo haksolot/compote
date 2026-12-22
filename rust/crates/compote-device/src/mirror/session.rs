@@ -40,6 +40,8 @@ use super::{
     video_out::{self, Chunk},
 };
 
+use crate::timing;
+
 /// What the controller supports; Device Hub sends 140 for screen sharing (TASK-1d2a).
 const CLIENT_SUPPORTED_FEATURES: u64 = 140;
 /// How long the device may send nothing before the session is considered over.
@@ -323,6 +325,13 @@ async fn stream(
                 if let Err(e) = result {
                     let reason = format!("the device refused it: {e}");
                     event(events::input_error(&job.line, &reason));
+                } else if let (Some(read), Some(sent)) = (job.read, timing::stamp()) {
+                    let line = job.line.clone();
+                    // Later, once the USB pipe has taken it.
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        event(timing::input(&line, read, sent));
+                    });
                 }
             })
             .await;
@@ -396,16 +405,23 @@ async fn pump(
     let start = Instant::now();
     let mut gate = LockGate::default();
     // stdout is written by its own thread, so a viewer that stops reading can't stall input.
-    let (video_tx, video_rx) = tokio::sync::mpsc::channel::<Chunk<()>>(OUTPUT_QUEUE);
+    let (video_tx, video_rx) = tokio::sync::mpsc::channel::<Chunk<timing::Picture>>(OUTPUT_QUEUE);
     let stdout = match video_out::stdout() {
         Ok(stdout) => stdout,
         Err(e) => return format!("error: opening the output: {e}"),
     };
-    std::thread::spawn(move || video_out::write(video_rx, stdout, |()| ()));
+    std::thread::spawn(move || {
+        video_out::write(video_rx, stdout, |picture: timing::Picture| {
+            if let Some(written) = timing::stamp() {
+                event(picture.event(written));
+            }
+        })
+    });
     let mut outlet = Outlet::default();
     let mut second_keyframe_at: Option<Instant> = None;
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
     let mut pictures = Pictures::default();
+    let mut timed = timing::Pictures::default();
     let mut lost_asked: Option<Instant> = None;
     let mut announcer = Announcer::default();
     let mut coded: Option<(u32, u32)> = None;
@@ -431,7 +447,11 @@ async fn pump(
                     return "the tunnel closed".into();
                 };
                 last_packet = Instant::now();
+                let arrived = timing::stamp();
                 if is_rtcp(&datagram.data) {
+                    if let Some(report) = arrived.and_then(|at| timing::report(&datagram.data, at)) {
+                        event(report);
+                    }
                     continue;
                 }
                 let Some(packet) = RtpPacket::parse(&datagram.data) else { continue };
@@ -442,6 +462,9 @@ async fn pump(
                 if last_ts != Some(packet.timestamp) {
                     last_ts = Some(packet.timestamp);
                     frames = frames.wrapping_add(1);
+                }
+                if let Some(at) = arrived {
+                    timed.packet(packet.timestamp, datagram.data.len(), at);
                 }
                 let (out, lost) = pictures.push(Packet {
                     seq: packet.sequence_number,
@@ -470,7 +493,8 @@ async fn pump(
                     }
                     match outlet.offer(scan.vps, video_tx.capacity() > 0) {
                         Offer::Send => {
-                            if video_tx.try_send(Chunk { bytes: out, note: None }).is_err() {
+                            let note = arrived.and_then(|_| timed.picture(&out));
+                            if video_tx.try_send(Chunk { bytes: out, note }).is_err() {
                                 return "output closed".into();
                             }
                             if scan.keyframe && let Some(size) = coded {
@@ -529,6 +553,7 @@ async fn pump(
                 gate.on_notification(&name, start.elapsed().as_secs_f64());
             }
             line = lines.next_line() => {
+                let read = timing::stamp();
                 let line = match line {
                     Ok(Some(line)) => line,
                     Ok(None) | Err(_) => return END_OF_INPUT.into(),
@@ -567,7 +592,7 @@ async fn pump(
                     }
                     continue;
                 }
-                let _ = jobs.send(Job { line, actions, read: None });
+                let _ = jobs.send(Job { line, actions, read });
             }
         }
     }

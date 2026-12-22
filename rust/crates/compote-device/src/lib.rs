@@ -22,6 +22,7 @@ pub mod photos;
 pub mod power;
 pub mod store;
 pub mod text;
+pub mod timing;
 pub mod usb;
 mod usb_stall;
 pub mod watches;

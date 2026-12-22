@@ -16,6 +16,8 @@ use std::{
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use crate::timing;
+
 /// The pair of bulk pipes of the usbmux interface. Both calls block, from two threads.
 pub trait Pipes: Send + Sync + 'static {
     /// One transfer from the device; 0 bytes for an empty one.
@@ -62,7 +64,8 @@ pub struct Mux {
 }
 
 struct State {
-    out: mpsc::Sender<Vec<u8>>,
+    /// Packets, with when they were queued if that is timed.
+    out: mpsc::Sender<(Vec<u8>, Option<u64>)>,
     /// Packets sent and last packet received, which every header carries.
     sent: u16,
     received: u16,
@@ -135,7 +138,7 @@ impl State {
         packet.extend(payload);
         self.sent = self.sent.wrapping_add(1);
         // The writer thread only stops after marking the session dead.
-        let _ = self.out.send(packet);
+        let _ = self.out.send((packet, timing::stamp()));
     }
 
     /// Sends a segment of the connection `local`, with our window as it is now.
@@ -322,7 +325,7 @@ fn write_transfer(pipes: &dyn Pipes, packet: &[u8]) -> io::Result<()> {
 impl Mux {
     /// Agrees on version 2 with the device and starts the session. Blocks for the exchange.
     pub fn start(pipes: Arc<dyn Pipes>) -> io::Result<Self> {
-        let (out, outgoing) = mpsc::channel::<Vec<u8>>();
+        let (out, outgoing) = mpsc::channel();
         let state = Arc::new(Mutex::new(State {
             out,
             sent: 0,
@@ -368,11 +371,12 @@ impl Mux {
         std::thread::Builder::new()
             .name("usbmux write".into())
             .spawn(move || {
-                for packet in outgoing {
+                for (packet, queued) in outgoing {
                     if let Err(error) = write_transfer(&*pipes, &packet) {
                         lock(&writing).fail(&error);
                         return;
                     }
+                    timing::usb_written(queued);
                 }
             })?;
         lock(&state).send(SETUP, &[0x07]);
