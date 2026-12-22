@@ -188,12 +188,13 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote info` | Show the device's name, model, iOS version, battery and storage. See [Device information](#device-information). |
 | `compote photos list` | List the photos and videos on the device. See [Photos and videos](#photos-and-videos). |
 | `compote photos pull <directory>` | Copy the photos and videos to a directory. |
+| `compote capture network <file>` | Record the device's network packets for Wireshark. See [Network captures](#network-captures). |
 | `compote reboot` | Restart the device. See [Restarting and switching off](#restarting-and-switching-off). |
 | `compote shutdown` | Switch off the device, after asking for confirmation. |
 | `compote wifi enable` | Pair the device on USB for Wi-Fi. See [Wi-Fi](#wi-fi). |
 | `compote wifi status` | Show which devices are paired for Wi-Fi. |
 
-`compote install`, `launch`, `crashes`, `info`, `photos`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
+`compote install`, `launch`, `crashes`, `info`, `photos`, `capture`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
 
 ### Device information
 
@@ -263,6 +264,36 @@ Copied 118 files (1.2 GB) to /home/you/Pictures/iPhone. Already there: 2040 file
 - A file the device refuses to give doesn't stop the others; they are listed at the end, and the command fails.
 - Both work over USB and [Wi-Fi](#wi-fi). Prefer the cable for a whole library: listing asks the device about each file, and videos are large.
 - These commands are only in the Rust compote.
+
+### Network captures
+
+`compote capture network` records the packets the device sends and receives, on Wi-Fi, cellular and VPNs, until you press Ctrl-C:
+
+```console
+$ compote capture network hello.pcapng --app com.example.Hello
+Capturing the packets of Hello of iPhone to hello.pcapng. Press Ctrl-C to stop.
+Captured 214 packets (163.0 kB) to hello.pcapng. Left out, from other processes: 1872.
+```
+
+Open the file with [Wireshark](https://www.wireshark.org) or `tshark -r hello.pcapng`; compote itself doesn't need them. To watch the packets as they come, write to the standard output with `-`:
+
+```console
+$ compote capture network - | wireshark -k -i -
+```
+
+- **A capture holds private data of the device's owner**: the servers and sites every app talks to, addresses, and the content of what isn't encrypted. Look at what is in it before you share it or attach it to a bug report. On Linux and macOS the file is readable by you only; on Windows it has the permissions of its folder. compote itself prints only counts.
+- **HTTPS stays encrypted.** You see which servers an app talks to, when and how much, not the requests or the answers. compote doesn't decrypt anything.
+- `--duration 30s` (or `5m`, `1h`) and `--count N` stop the capture by themselves, at the first one reached. `--count` counts the packets written, after `--app`.
+- `--app` takes the bundle ID or the executable name of an installed app, or else the name of a process, such as `MobileSafari`: Apple's apps are not in the list of installed apps. It also keeps what a system process does for the app, such as a background download, when iOS says for whom it is. An app extension is a process of its own, with its own name. iOS gives the first 16 bytes of a name, so two processes whose names start with the same 16 are not told apart.
+- Each packet's comment names its process, such as `Hello[512]`, or `nsurlsessiond[98] for Hello[512]`. In Wireshark, filter on it with `frame.comment contains "Hello"`. A packet iOS gives no process for has no comment.
+- The format is pcapng, whatever the file's extension. Wi-Fi packets have their Ethernet header; those of cellular and VPN interfaces start at the IP header. With a VPN on, the same data can appear twice: in clear on `utun`, encrypted on the interface below.
+- Packets are written as they come: if compote is interrupted or the device unplugged, the file is valid and holds everything received until then. When the device goes away, the command fails and says so.
+- An existing file is never replaced.
+- Use the cable: iOS 27 refuses a capture over [Wi-Fi](#wi-fi), and compote says so. Where iOS allows it, the capture includes compote's own connection to the device.
+- In PowerShell, `|` changes binary data before version 7.4: use a newer one, or `cmd`.
+- Like `compote info`, it doesn't wait for a device: if none is reachable it fails and says where it looked. With several devices, `-` needs `--udid`.
+- The developer disk image isn't needed.
+- This command is only in the Rust compote.
 
 ### Restarting and switching off
 

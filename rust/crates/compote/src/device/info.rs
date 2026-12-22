@@ -45,8 +45,8 @@ pub fn info(args: InfoArgs) -> Result<()> {
     })
 }
 
-/// The only device: with --json, a question would end up in the output.
-fn only(mut devices: Vec<Target>) -> Result<Target> {
+/// The only device: a question would end up in the output of --json, or of a capture.
+pub(super) fn only(mut devices: Vec<Target>) -> Result<Target> {
     if devices.len() == 1 {
         return Ok(devices.remove(0));
     }

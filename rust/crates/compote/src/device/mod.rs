@@ -3,6 +3,7 @@
 //! (DevicesCommand, LaunchCommand, AppRunner, LogsCommand, CrashesCommand,
 //! ConnectionOptions in swift/Sources/XToolSupport).
 
+pub mod capture;
 pub mod crash;
 pub mod info;
 pub mod manage;
