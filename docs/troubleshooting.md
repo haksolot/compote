@@ -4,6 +4,22 @@ Start with `compote doctor`: it checks your setup and connected devices and sugg
 fix for each problem. Run any command with `XTL_DEBUG_ERRORS=1` for more detailed
 errors.
 
+## The iPhone isn't found over USB, or is busy
+
+compote talks to the iPhone itself, without usbmuxd or Apple Devices.
+
+- Linux: "you may not use this device over USB" means the udev rule is missing. Run
+  `compote setup`, which installs `/etc/udev/rules.d/70-compote.rules`.
+- Windows: `compote doctor` says whether Apple's USB driver is installed. Windows Update delivers it: look
+  in Settings > Windows Update > Advanced options > Optional updates with the iPhone plugged in.
+- Windows: the first command after a while takes up to 5 seconds longer: Apple's driver only checks now
+  and then whether a program wants the iPhone.
+- "another compote command is using this device over USB": one command at a time can use the
+  cable. Stop the other one (`compote dev --watch`, `compote logs`), or use `--network`.
+- compote's pairing record is `devices/<UDID>/usb-pairing.plist` in its config directory
+  (`~/.config/compote`, `%APPDATA%\compote` on Windows). Delete it to
+  be asked to trust this computer again.
+
 ## Installation
 
 ### `Fatal error: unable to find bundle named swift-anisette_Anisette`
@@ -40,7 +56,7 @@ The login was made with another Anisette provider. Run `compote auth` again.
 Over USB:
 
 - Unlock the iPhone and check the cable (some cables only charge).
-- Check that `usbmuxd` runs: `systemctl status usbmuxd`. It usually starts when a device
+- If you use `usbmuxd`, check that it runs: `systemctl status usbmuxd`. It usually starts when a device
   is plugged in.
 - Check detection outside compote: `idevice_id -l`.
 - If the iPhone asked whether to trust this computer, tap **Trust** and try again.

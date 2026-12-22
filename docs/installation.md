@@ -9,19 +9,30 @@ compote itself, your Apple ID, and the iOS SDK.
 |---|---|---|
 | Swift 6.4 or later | compiles your apps (and compote, if you build it from source) | `swift --version` |
 | Rust (stable), only to build from source | compiles `compote-device`, which talks to the device | `cargo --version` |
-| `usbmuxd` | talks to the iPhone over USB | `usbmuxd --version` |
+| `usbmuxd` (Linux, released versions) | talks to the iPhone over USB; the Rust version of compote does without it | `usbmuxd --version` |
 | An Apple ID | signs your apps (a free account works) | |
 | An iPhone or iPad | runs your apps | |
 | About 10 GB of free disk space | iOS SDK (~7 GB) and build files | `df -h ~` |
 
 Install Swift from <https://swift.org/install/linux>, and Rust from <https://rustup.rs>
-(or your distribution's `rust` package) if you build compote from source. Install `usbmuxd` from your distribution:
+(or your distribution's `rust` package) if you build compote from source.
+
+On Linux, released versions need `usbmuxd`, from your distribution:
 
 ```bash
 sudo pacman -S usbmuxd          # Arch, Manjaro, Omarchy
 sudo apt-get install usbmuxd    # Debian, Ubuntu
 sudo dnf install usbmuxd        # Fedora
 ```
+
+The Rust version of compote needs nothing installed for USB: it talks to the iPhone itself, and
+its first command asks you to trust this computer on the iPhone.
+
+- On Linux, `compote setup` installs a udev rule that lets you open the iPhone (it asks for your
+  password through `sudo`). If `usbmuxd` runs, compote goes through it instead.
+- On Windows it goes through Apple's USB driver, which Windows Update installs when you plug an
+  iPhone in. Apple Devices and iTunes are not needed; when Apple's service runs, compote goes
+  through it.
 
 `libimobiledevice` tools (`idevice_id`, `ideviceinfo`) are optional but useful to check
 that the device is detected.

@@ -90,7 +90,7 @@ mod tests {
         let device = devices.join("1-3");
         fs::create_dir_all(&device).unwrap();
         fs::write(device.join("idVendor"), format!("{vendor}\n")).unwrap();
-        fs::write(device.join("serial"), "000081300010393A366A001C\n").unwrap();
+        fs::write(device.join("serial"), "00008030001A2B3C4D5E802E\n").unwrap();
         for (i, (class, sub, proto)) in interfaces.iter().enumerate() {
             let interface = device.join(format!("1-3:4.{i}"));
             fs::create_dir_all(&interface).unwrap();
@@ -118,7 +118,7 @@ mod tests {
             usb_iphones(&devices),
             vec![UsbIphone {
                 port: "1-3".into(),
-                serial: "000081300010393A366A001C".into()
+                serial: "00008030001A2B3C4D5E802E".into()
             }]
         );
     }
@@ -150,7 +150,7 @@ mod tests {
     fn matches_the_udid_with_its_dash() {
         let (_root, devices) = sysfs("05ac", &IPHONE);
         let on_usb = usb_iphones(&devices);
-        assert!(explain_missing(Some("00008130-0010393A366A001C"), &on_usb).is_some());
+        assert!(explain_missing(Some("00008030-001A2B3C4D5E802E"), &on_usb).is_some());
         assert!(explain_missing(Some("00008110-000000000000001E"), &on_usb).is_none());
     }
 

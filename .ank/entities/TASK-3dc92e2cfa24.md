@@ -15,7 +15,7 @@ done_criteria: |
 criteria_by: creator
 method: diagnose
 schema: 4
-version: 1
+version: 3
 ---
 
 Failed on 2026-12-19 in CI run 50494577624 (branch task/sign-windows) and run 50507813013 (PR #4), on branches that touched no Swift code. Likely a race: the test reads the pid file before the helper has written it.

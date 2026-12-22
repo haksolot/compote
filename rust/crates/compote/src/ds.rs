@@ -675,14 +675,14 @@ mod tests {
         let items = [
             json!({ "id": "D1", "attributes": {
                 "addedDate": "not a date", "name": "iPhone", "platform": "IOS",
-                "udid": "00008130-0010393A366A001C", "deviceClass": "IPHONE",
+                "udid": "00008030-001A2B3C4D5E802E", "deviceClass": "IPHONE",
                 "status": "ENABLED", "model": "iPhone 15"
             }}),
             json!({ "id": "D2" }),
         ];
         assert_eq!(
             Resource::Devices.format(&items),
-            "- id: D1\n  name: iPhone\n  platform: IOS\n  udid: 00008130-0010393A366A001C\n  \
+            "- id: D1\n  name: iPhone\n  platform: IOS\n  udid: 00008030-001A2B3C4D5E802E\n  \
              device class: IPHONE\n  status: ENABLED\n  model: iPhone 15\n  added date: not a date\n\
              - id: D2\n"
         );

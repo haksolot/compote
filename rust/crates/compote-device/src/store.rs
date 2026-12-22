@@ -31,15 +31,42 @@ pub fn device_dir(config: &Path, udid: &str) -> PathBuf {
     config.join("devices").join(udid)
 }
 
+/// File name of the record of a device paired over USB by compote itself ("Trust This
+/// Computer"), where usbmuxd would keep its own.
+pub const USB_PAIRING: &str = "usb-pairing.plist";
+
 /// Writes the device's Remote Pairing record, replacing any previous one, with owner-only permissions.
 pub fn save_remote_pairing(config: &Path, udid: &str, record: &[u8]) -> Result<PathBuf> {
+    save_record(config, udid, REMOTE_PAIRING, record)
+}
+
+/// Writes the device's USB pairing record, as [`save_remote_pairing`] does its own.
+pub fn save_usb_pairing(config: &Path, udid: &str, record: &[u8]) -> Result<PathBuf> {
+    save_record(config, udid, USB_PAIRING, record)
+}
+
+/// Where the device's USB pairing record is, or will be.
+pub fn usb_pairing_path(config: &Path, udid: &str) -> PathBuf {
+    device_dir(config, udid).join(USB_PAIRING)
+}
+
+/// The file whose lock says that a compote process speaks to the device over USB.
+pub fn usb_lock(config: &Path, udid: &str) -> Result<std::fs::File> {
+    let dir = device_dir(config, udid);
+    create_private_dir(&dir)?;
+    let path = dir.join("usb.lock");
+    write_private(&path, &[])?;
+    std::fs::File::open(&path).with_context(|| format!("opening {}", path.display()))
+}
+
+fn save_record(config: &Path, udid: &str, name: &str, record: &[u8]) -> Result<PathBuf> {
     let devices = config.join("devices");
     create_private_dir(&devices)?;
     let dir = device_dir(config, udid);
     create_private_dir(&dir)?;
-    let path = dir.join(REMOTE_PAIRING);
+    let path = dir.join(name);
     // Write next to it, then rename: a crash never leaves a truncated record.
-    let temporary = dir.join(format!(".{REMOTE_PAIRING}.tmp"));
+    let temporary = dir.join(format!(".{name}.tmp"));
     write_private(&temporary, record)?;
     std::fs::rename(&temporary, &path).with_context(|| format!("saving {}", path.display()))?;
     Ok(path)
@@ -223,12 +250,12 @@ mod tests {
 
     #[test]
     fn device_dir_is_per_udid() {
-        let dir = device_dir(Path::new("/c"), "00008130-0010393A366A001C");
+        let dir = device_dir(Path::new("/c"), "00008030-001A2B3C4D5E802E");
         assert_eq!(
             dir,
             Path::new("/c")
                 .join("devices")
-                .join("00008130-0010393A366A001C")
+                .join("00008030-001A2B3C4D5E802E")
         );
     }
 

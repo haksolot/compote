@@ -16,6 +16,8 @@ mod paths;
 mod sdk;
 mod setup;
 mod toolchain;
+#[cfg(target_os = "linux")]
+mod udev;
 mod watch;
 
 use std::process::ExitCode;
@@ -101,6 +103,17 @@ enum Command {
     Install(device::manage::InstallArgs),
     /// Uninstall an installed app
     Uninstall(device::manage::UninstallArgs),
+    /// Restart a device
+    ///
+    /// Restarts the device, over USB or Wi-Fi. Fails when it can't be reached, rather than
+    /// waiting for it.
+    Reboot(device::power::RebootArgs),
+    /// Switch off a device
+    ///
+    /// Switches off the device, over USB or Wi-Fi, after asking for confirmation: compote
+    /// can't switch it on again. Without a terminal to ask on, --yes is required. Fails when
+    /// the device can't be reached, rather than waiting for it.
+    Shutdown(device::power::ShutdownArgs),
     /// Pair devices for Wi-Fi
     ///
     /// Pairing is done once per device, with its USB cable plugged in. Once paired, a device
@@ -406,6 +419,8 @@ fn main() -> ExitCode {
             Err(error) => Err(error),
         },
         Command::Uninstall(args) => device::manage::uninstall(args),
+        Command::Reboot(args) => device::power::reboot(args),
+        Command::Shutdown(args) => device::power::shutdown(args),
         Command::Wifi { command } => device::manage::wifi(command),
         Command::New(args) => new::run(&new::Options {
             name: args.name,

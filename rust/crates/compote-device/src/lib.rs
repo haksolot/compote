@@ -12,7 +12,9 @@ pub mod devices;
 pub mod discovery;
 pub mod install;
 pub mod mirror;
+pub mod power;
 pub mod store;
+pub mod usb;
 mod usb_stall;
 pub mod watches;
 pub mod wifi;
@@ -32,16 +34,16 @@ use idevice::{
     installation_proxy::InstallationProxyClient,
     lockdown::LockdownClient,
     mobile_image_mounter::ImageMounter,
-    provider::{IdeviceProvider, RsdProvider, UsbmuxdProvider},
+    provider::{IdeviceProvider, RsdProvider},
     remote_pairing::{
         RemotePairingClient, RpPairingFile, RpPairingSocket, connect_tls_psk_tunnel_native,
     },
     rsd::RsdHandshake,
     syslog_relay::SyslogRelayClient,
     tcp::{adapter::Adapter, handle::AdapterHandle},
-    usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
 };
 use tokio::io::AsyncWriteExt;
+use usb::UsbProvider;
 
 pub use idevice;
 
@@ -89,12 +91,12 @@ pub fn describe_error(error: &anyhow::Error) -> String {
 
 // MARK: - Reaching a device
 
-/// A device and the way to reach it: through usbmuxd, or through the CoreDevice tunnel
+/// A device and the way to reach it: over USB, or through the CoreDevice tunnel
 /// opened over Wi-Fi. Cloning it shares the Wi-Fi tunnel, so that two services can be used
 /// at once (the app's console and its logs).
 #[derive(Clone)]
 pub enum Link {
-    Usb(UsbmuxdProvider),
+    Usb(UsbProvider),
     Wifi {
         handle: AdapterHandle,
         handshake: RsdHandshake,
@@ -103,8 +105,8 @@ pub enum Link {
 
 impl Link {
     /// `udid` on USB, or the only device on USB.
-    pub async fn usb(udid: Option<&str>) -> Result<Self> {
-        Ok(Link::Usb(usbmuxd_provider(udid).await?))
+    pub async fn usb(config: &Path, udid: Option<&str>) -> Result<Self> {
+        Ok(Link::Usb(usb_provider(config, udid).await?))
     }
 
     /// The paired device `udid` (or the only paired one) over Wi-Fi, at `host` if given.
@@ -245,11 +247,9 @@ pub async fn lockdown_session(provider: &dyn IdeviceProvider) -> Result<Lockdown
     Ok(lockdown)
 }
 
-pub async fn usbmuxd_provider(udid: Option<&str>) -> Result<UsbmuxdProvider> {
-    let mut usbmuxd = UsbmuxdConnection::default()
-        .await
-        .context("can't connect to usbmuxd; is it running?")?;
-    let devices = usbmuxd.get_devices().await?;
+/// `udid` on USB, or the only device on USB, paired: asks to trust this computer if needed.
+pub async fn usb_provider(config: &Path, udid: Option<&str>) -> Result<UsbProvider> {
+    let devices = usb::attached(config).await?;
     let device = match udid {
         Some(udid) => devices
             .into_iter()
@@ -266,7 +266,8 @@ pub async fn usbmuxd_provider(udid: Option<&str>) -> Result<UsbmuxdProvider> {
             first
         }
     };
-    Ok(device.to_provider(UsbmuxdAddr::default(), "compote-device"))
+    device.provider.ensure_paired().await?;
+    Ok(device.provider)
 }
 
 /// usbmuxd lists no such device: say so, and why when the iPhone is on USB all the same.
@@ -640,18 +641,15 @@ pub async fn list_devices(
 ) -> Vec<devices::Device> {
     let mut usb: Vec<(String, String)> = Vec::new();
     if transport.usb()
-        && let Ok(mut usbmuxd) = UsbmuxdConnection::default().await
-        && let Ok(attached) = usbmuxd.get_devices().await
+        && let Ok(attached) = usb::attached(config).await
     {
         for device in attached {
-            if !matches!(device.connection_type, Connection::Usb)
-                || usb.iter().any(|(u, _)| *u == device.udid)
-            {
-                continue;
-            }
-            let provider = device.to_provider(UsbmuxdAddr::default(), "compote-device");
             let name = async {
-                let mut lockdown = lockdown_session(&provider).await?;
+                let mut lockdown = match lockdown_session(&device.provider).await {
+                    Ok(lockdown) => lockdown,
+                    // The name needs no trust.
+                    Err(_) => LockdownClient::connect(&device.provider).await?,
+                };
                 device_name(&mut lockdown).await
             };
             // Not trusted yet: still list it, compote will say what to do when it connects.
@@ -889,7 +887,7 @@ mod tests {
             fs::write(interface.join("bInterfaceProtocol"), format!("{proto}\n")).unwrap();
         }
         fs::write(device.join("idVendor"), "05ac\n").unwrap();
-        fs::write(device.join("serial"), "000081300010393A366A001C\n").unwrap();
+        fs::write(device.join("serial"), "00008030001A2B3C4D5E802E\n").unwrap();
 
         let message = super::missing_in(root.path(), "no device connected", None).to_string();
         assert!(message.starts_with("no device connected: "), "{message}");
