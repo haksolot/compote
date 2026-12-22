@@ -10,9 +10,9 @@ scope:
   - rust/crates/compote/**
   - rust/crates/compote-device/**
 constraint: |
-  The companion iOS app's source lives in companion/; compote's binary carries it built unsigned by CI, and signs and installs it with the user's Apple ID; the app listens only on the device's loopback, only when compote launched it with a one-time token that both sides prove, and captures only while a connected compote asks, showing it on screen; it keeps the microphone in the background or locked only when the user asked for that with an option.
+  The companion iOS app's source lives in companion/; compote's binary carries it unsigned, built with compote on a maintainer's machine and committed with the hash of the sources it was built from, which CI checks; compote signs and installs it with the user's Apple ID; the app listens only on the device's loopback, only when compote launched it with a one-time token that both sides prove, and captures only while a connected compote asks, showing it on screen; it keeps the microphone in the background or locked only when the user asked for that with an option.
 schema: 4
-version: 5
+version: 7
 ---
 
 ## Context
@@ -40,7 +40,10 @@ Ways to bring it:
 
 - The source lives in `companion/` at the root of the repository, a Swift package with its
   compote.yml: it is neither a Rust crate nor part of the Swift implementation (ADR-8f00).
-- compote's CI builds it unsigned, in release, and compote's binary carries it (way 1).
+- compote's binary carries it (way 1), unsigned and in release. It is built with compote on a
+  maintainer's machine and committed with the hash of the sources it was built from. CI builds
+  no iOS app: it compares that hash with the sources, and fails when they changed without a new
+  build.
 - `compote companion` installs it when it is missing or of another version, after saying so:
   signed with the user's Apple ID, through the same path as `compote install`.
 - compote-device holds the protocol and the connection, and decodes nothing (ADR-58e9). What
@@ -66,6 +69,8 @@ Ways to bring it:
   the user name the app that carries it.
 - The launch needs the developer disk image and Developer Mode, as `compote dev` does.
 - USB only: the port is on loopback, which the Wi-Fi tunnel does not reach.
+- The repository holds a built app, and grows by its size at each new build. A reviewer can't
+  read it: CI proves that the sources didn't change since, not that the app comes from them.
 - NFC (TASK-9ff3) would need an entitlement in the same app, and other permissions.
 
 ## Open points
@@ -80,7 +85,9 @@ camera: iOS gives it to the app on screen only.
 
 - OPEN: the same through the other way to USB: compote's own usbmux and Apple's service were not
   told apart in those runs.
-- OPEN: where CI builds the app. A macOS runner has the SDK; a Linux one would need Xcode.xip,
-  which its licence keeps us from hosting.
 - OPEN: whether the app is a part of every compote binary, or only of those that ask for it
   (a cargo feature), if its release build is larger than expected.
+
+Decided by Sean on 2026-12-22: built on a maintainer's machine rather than by CI. A macOS runner
+is paid by the minute and was twice not available that day; a Linux one would need Xcode.xip,
+which its licence keeps us from hosting.
