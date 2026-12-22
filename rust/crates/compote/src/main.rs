@@ -101,8 +101,45 @@ enum Command {
     ///
     /// Signs a copy of the .app or .ipa for the device with your Apple ID, then installs it.
     Install(device::manage::InstallArgs),
+    /// Copy an installed app back from the device
+    ///
+    /// Copies the .app as it is installed, code signature included, to a directory, from any
+    /// computer the device trusts. The app is restarted, made to copy itself, then closed:
+    /// what it hadn't saved is lost. The device must be unlocked, with Developer Mode on.
+    ///
+    /// Only for apps signed for development, as compote signs them: apps from the App Store
+    /// can't be fetched. A file that is already there is never replaced.
+    Fetch(device::fetch::FetchArgs),
     /// Uninstall an installed app
     Uninstall(device::manage::UninstallArgs),
+    /// Show a device's name, model, iOS version, battery and storage
+    ///
+    /// Reads them over USB or Wi-Fi, with the device's Wi-Fi address and UDID. A value the
+    /// device doesn't give is left out. Fails when the device can't be reached, rather than
+    /// waiting for it.
+    Info(device::info::InfoArgs),
+    /// List or copy the photos and videos of a device
+    ///
+    /// Reads the photo library over USB or Wi-Fi, without changing anything on the device.
+    /// Photos kept only in iCloud are not on the device, so they are left out.
+    Photos {
+        #[command(subcommand)]
+        command: device::photos::PhotosCommand,
+    },
+    /// Record what a device sends and receives, for Wireshark
+    ///
+    /// A capture holds private data of the device's owner: look at what is in it before you
+    /// give it to anyone.
+    Capture {
+        #[command(subcommand)]
+        command: device::capture::CaptureCommand,
+    },
+    /// Receive an iPhone's camera and microphone and play sound on it (prototype)
+    ///
+    /// Launches the companion app, installed beforehand, and connects to it over USB. The app
+    /// shows what it sends, and stops when this command does. Nothing is written to a file
+    /// unless you name one.
+    Companion(device::companion::CompanionArgs),
     /// Restart a device
     ///
     /// Restarts the device, over USB or Wi-Fi. Fails when it can't be reached, rather than
@@ -418,7 +455,12 @@ fn main() -> ExitCode {
             Ok(false) => return ExitCode::FAILURE,
             Err(error) => Err(error),
         },
+        Command::Fetch(args) => device::fetch::fetch(args),
         Command::Uninstall(args) => device::manage::uninstall(args),
+        Command::Info(args) => device::info::info(args),
+        Command::Photos { command } => device::photos::photos(command),
+        Command::Capture { command } => device::capture::capture(command),
+        Command::Companion(args) => device::companion::companion(args),
         Command::Reboot(args) => device::power::reboot(args),
         Command::Shutdown(args) => device::power::shutdown(args),
         Command::Wifi { command } => device::manage::wifi(command),

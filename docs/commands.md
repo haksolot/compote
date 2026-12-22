@@ -181,16 +181,208 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | Command | Description |
 |---|---|
 | `compote devices` | List the devices plugged in, and those paired for Wi-Fi that answer on the network. Waits for one unless `--no-wait`. |
-| `compote install <path>` | Install an `.app` or `.ipa`. |
+| `compote install <path>` | Install an `.app` or `.ipa`. `--keep-ipa` also leaves the `.ipa` on the device. See [Getting an app back](#getting-an-app-back). |
+| `compote fetch <app> [directory]` | Copy an installed app back from the device. See [Getting an app back](#getting-an-app-back). |
 | `compote launch <app> [-- args…]` | Launch an installed app. `--console` follows it like `compote dev`. |
 | `compote crashes [app]` | List the app's crash reports and show the latest one. |
 | `compote uninstall <bundle-id>` | Uninstall an app. |
+| `compote info` | Show the device's name, model, iOS version, battery and storage. See [Device information](#device-information). |
+| `compote photos list` | List the photos and videos on the device. See [Photos and videos](#photos-and-videos). |
+| `compote photos pull <directory>` | Copy the photos and videos to a directory. |
+| `compote capture network <file>` | Record the device's network packets for Wireshark. See [Network captures](#network-captures). |
+| `compote capture bluetooth <file>` | Record the device's Bluetooth packets for Wireshark. See [Bluetooth captures](#bluetooth-captures). |
+| `compote companion` | Prototype: receive the iPhone's camera and microphone, play sound on it. See [Camera, microphone and speaker](#camera-microphone-and-speaker). |
 | `compote reboot` | Restart the device. See [Restarting and switching off](#restarting-and-switching-off). |
 | `compote shutdown` | Switch off the device, after asking for confirmation. |
 | `compote wifi enable` | Pair the device on USB for Wi-Fi. See [Wi-Fi](#wi-fi). |
 | `compote wifi status` | Show which devices are paired for Wi-Fi. |
 
-`compote install`, `launch`, `crashes`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
+`compote install`, `fetch`, `launch`, `crashes`, `info`, `photos`, `capture`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
+
+### Device information
+
+`compote info` shows what the device says about itself, over USB or [Wi-Fi](#wi-fi):
+
+```console
+$ compote info
+Name:          iPhone
+Model:         iPhone16,1
+iOS:           27.3
+Battery:       82%, charging
+Storage:       101.3 GB used, 26.7 GB free, 128.0 GB in total
+Wi-Fi address: 02:00:00:00:00:01
+UDID:          00008030-001A2B3C4D5E802E
+```
+
+`--json` prints the same for scripts, with sizes in bytes:
+
+```console
+$ compote info --json
+{
+  "udid": "00008030-001A2B3C4D5E802E",
+  "connection": "usb",
+  "name": "iPhone",
+  "model": "iPhone16,1",
+  "iosVersion": "27.3",
+  "batteryLevel": 82,
+  "batteryState": "charging",
+  "storageUsedBytes": 101300000000,
+  "storageFreeBytes": 26700000000,
+  "storageTotalBytes": 128000000000,
+  "wifiAddress": "02:00:00:00:00:01"
+}
+```
+
+- A value the device doesn't give is left out of both outputs. `udid` and `connection` (`usb` or `wifi`) are always in the JSON.
+- `batteryState` is `charging`, `full`, `not-charging` or `unplugged`.
+- The model is Apple's identifier, not the name the device is sold under.
+- Used storage is everything that isn't free, the system included.
+- The Wi-Fi address is the MAC address of the device itself. A network sees another one when Private Wi-Fi Address is on for it.
+- compote doesn't ask the device for its serial number, IMEI or phone number.
+- Like `reboot`, it doesn't wait for a device: if none is reachable it fails and says where it looked. With several devices, `--json` needs `--udid`.
+- The developer disk image isn't needed.
+- This command is only in the Rust compote.
+
+### Getting an app back
+
+`compote fetch` copies an installed app from the device to a directory, to analyse it on another computer than the one that built it. Nothing has to be prepared at install, and it works over USB or [Wi-Fi](#wi-fi), from any computer the device trusts:
+
+```console
+$ compote fetch com.you.Hello hello
+Restarted Hello.app, to have it copy itself. It will be closed.
+The app copied its bundle. Fetching it...
+Copied 5 files (573 KB) to /home/you/hello/Hello.app
+```
+
+- **The app is restarted, then closed**: what it hadn't saved is lost. iOS lets only the app itself read its files, so compote attaches to it as a debugger does and has it copy them to its temporary directory. compote removes that copy at the end; meanwhile it takes the size of the app on the device.
+- The device must be unlocked, with Developer Mode on.
+- It works for apps signed for development, as compote signs them. **Apps from the App Store can't be fetched**: iOS doesn't let a debugger attach to them, and Apple encrypts them.
+- The files are those installed, frameworks, extensions and code signature included. On Linux and macOS, the executables and libraries are made executable.
+- A file is never replaced: if `Hello.app` is already in the directory, `fetch` stops before it restarts the app.
+- An app that is slow to start gets 30 seconds before it is made to copy. If it crashes, `fetch` fails; `compote crashes` shows why it crashed.
+- The debug symbols of a `.dSYM` are never installed. Without them, the executable still has the names in its own symbol table, if it wasn't stripped.
+
+To have the `.ipa` and the debug symbols too, leave them on the device when you install:
+
+```console
+$ compote install --keep-ipa --symbols Hello.app.dSYM compote/Hello.app
+```
+
+`compote fetch --kept` copies them, without restarting the app, and `--remove-kept` removes them from the device:
+
+```console
+$ compote fetch --kept com.you.Hello hello
+Copied to /home/you/hello:
+  Hello.ipa (4.1 MB), SHA-256 ...
+  Hello.app.dSYM.zip (6.3 MB), SHA-256 ...
+$ compote fetch --remove-kept com.you.Hello
+Removed the files kept on the device.
+```
+
+- `fetch` without `--kept` says when such files are on the device.
+- compote checks each file against the SHA-256 kept with it, and replaces no file.
+- The files are in `Library/compote` in the app's data. They take that much more space on the device and in its backups, the app can read and delete them, and uninstalling the app removes them.
+- If the app was installed again since, `fetch --kept` warns that the files may be those of an earlier build. `--keep-ipa` replaces the files kept before.
+- `--symbols` takes a `.dSYM` or any file. compote doesn't make the `.dSYM`: run `dsymutil` on the built app's executable, on the computer that built it.
+
+These commands are only in the Rust compote.
+
+### Photos and videos
+
+`compote photos list` shows what is in the device's photo library, newest first, and `compote photos pull` copies it:
+
+```console
+$ compote photos list --since 2026-12-01 --limit 3
+2026-12-20 14:03    3.2 MB  101APPLE/IMG_1204.HEIC
+2026-12-20 14:03    4.1 MB  101APPLE/IMG_1204.MOV
+2026-12-18 09:41    2.7 MB  101APPLE/IMG_1203.HEIC
+$ compote photos pull ~/Pictures/iPhone
+...
+Copied 118 files (1.2 GB) to /home/you/Pictures/iPhone. Already there: 2040 files.
+```
+
+- `--since YYYY-MM-DD` keeps the files modified on or after that day, in your time zone, and `--limit N` the N most recent files. Both commands take them. The date is the file's modification date, which for an edited photo is the date of the edit.
+- **Photos kept only in iCloud are not on the device, so compote can neither list nor copy them.** With "Optimize iPhone Storage" on, that can be most of the library. To have the originals on the device, choose "Download and Keep Originals" in Settings > your name > iCloud > Photos.
+- compote only reads: it never writes to the device or deletes from it.
+- Files are copied as they are, with their modification date, into one folder per folder of the device (`100APPLE`, `101APPLE`...), since two of them can hold the same file name. A Live Photo is two files, a HEIC and a MOV, and `--limit` counts both. An edited photo is the original (`IMG_0002.HEIC`), the result (`IMG_E0002.HEIC`) and the edits (`IMG_0002.AAE`); `pull` copies the `.AAE` files of the photos it copies, `list` doesn't show them.
+- A file already in the directory with the same size is skipped, so running the same command again copies only what is new, or the rest of an interrupted copy. An existing file with another size is never replaced: the copy is named `IMG_0002 (2).HEIC`. Use one directory per device.
+- A file gets its name only once it is complete. If compote is killed during a copy, a `.compote-<number>.part` file can stay behind; a later pull into that folder removes it once it is an hour old.
+- Characters Windows doesn't accept in file names are replaced with `_`, on every system.
+- A file the device refuses to give doesn't stop the others; they are listed at the end, and the command fails.
+- Both work over USB and [Wi-Fi](#wi-fi). Prefer the cable for a whole library: listing asks the device about each file, and videos are large.
+- These commands are only in the Rust compote.
+
+### Network captures
+
+`compote capture network` records the packets the device sends and receives, on Wi-Fi, cellular and VPNs, until you press Ctrl-C:
+
+```console
+$ compote capture network hello.pcapng --app com.example.Hello
+Capturing the packets of Hello of iPhone to hello.pcapng. Press Ctrl-C to stop.
+Captured 214 packets (163.0 kB) to hello.pcapng. Left out, from other processes: 1872.
+```
+
+Open the file with [Wireshark](https://www.wireshark.org) or `tshark -r hello.pcapng`; compote itself doesn't need them. To watch the packets as they come, write to the standard output with `-`:
+
+```console
+$ compote capture network - | wireshark -k -i -
+```
+
+- **A capture holds private data of the device's owner**: the servers and sites every app talks to, addresses, and the content of what isn't encrypted. Look at what is in it before you share it or attach it to a bug report. On Linux and macOS the file is readable by you only; on Windows it has the permissions of its folder. compote itself prints only counts.
+- **HTTPS stays encrypted.** You see which servers an app talks to, when and how much, not the requests or the answers. compote doesn't decrypt anything.
+- `--duration 30s` (or `5m`, `1h`) and `--count N` stop the capture by themselves, at the first one reached. `--count` counts the packets written, after `--app`.
+- `--app` takes the bundle ID or the executable name of an installed app, or else the name of a process, such as `MobileSafari`: Apple's apps are not in the list of installed apps. It also keeps what a system process does for the app, such as a background download, when iOS says for whom it is. An app extension is a process of its own, with its own name. iOS gives the first 16 bytes of a name, so two processes whose names start with the same 16 are not told apart.
+- Each packet's comment names its process, such as `Hello[512]`, or `nsurlsessiond[98] for Hello[512]`. In Wireshark, filter on it with `frame.comment contains "Hello"`. A packet iOS gives no process for has no comment.
+- The format is pcapng, whatever the file's extension. Wi-Fi packets have their Ethernet header; those of cellular and VPN interfaces start at the IP header. With a VPN on, the same data can appear twice: in clear on `utun`, encrypted on the interface below.
+- Packets are written as they come: if compote is interrupted or the device unplugged, the file is valid and holds everything received until then. When the device goes away, the command fails and says so.
+- An existing file is never replaced.
+- Use the cable: iOS 27 refuses a capture over [Wi-Fi](#wi-fi), and compote says so. Where iOS allows it, the capture includes compote's own connection to the device.
+- In PowerShell, `|` changes binary data before version 7.4: use a newer one, or `cmd`.
+- Like `compote info`, it doesn't wait for a device: if none is reachable it fails and says where it looked. With several devices, `-` needs `--udid`.
+- The developer disk image isn't needed.
+- This command is only in the Rust compote.
+
+### Bluetooth captures
+
+`compote capture bluetooth` records the packets between iOS and the device's Bluetooth controller (HCI), until you press Ctrl-C:
+
+```console
+$ compote capture bluetooth bluetooth.pcapng
+Capturing the Bluetooth packets of iPhone to bluetooth.pcapng. Press Ctrl-C to stop.
+Captured 342 packets (18.4 kB) to bluetooth.pcapng.
+```
+
+iOS gives these packets only while Apple's Bluetooth logging profile is installed on the device:
+
+1. On the device, open [Apple's Profiles and Logs page](https://developer.apple.com/feedback-assistant/profiles-and-logs/?name=bluetooth) in Safari and download the profile "Bluetooth for iOS/iPadOS". Apple asks you to sign in.
+2. Install it in Settings > General > VPN & Device Management. If no packet comes after that, restart the device.
+3. When you are done, remove it from the same place. If captures come out empty later, check that it is still there.
+
+After 5 seconds without a packet, compote says so on the error output, and goes on waiting: a device whose Bluetooth is quiet gives nothing either. Use Bluetooth on it, for example by connecting headphones.
+
+- **A Bluetooth capture is more sensitive than a network one.** It can hold the keys of paired devices, with which their traffic can be decrypted, the names and addresses of the devices nearby, contacts sent to a car, and what is typed on a Bluetooth keyboard. Don't publish it or attach it to a public bug report. compote itself prints only counts.
+- It shows what goes through this device's controller, before encryption on the air, and not what other devices say to each other.
+- iOS may leave the sound of calls and music out.
+- iOS also puts notes of its own among the packets. They are left out, and counted as not understood.
+- `--duration`, `--count`, `-`, the file and an unplugged device work as for [network captures](#network-captures). There is no `--app`: iOS doesn't say for which app a packet is.
+- It works over the cable and over [Wi-Fi](#wi-fi): unlike network captures, iOS 27.3 allows it there.
+- iOS dates the packets in the device's local time. compote writes them in UTC, as Wireshark expects, from the time zone the device gives. A device whose time zone changes during a capture gives wrong times from there.
+- The developer disk image isn't needed.
+- This command is only in the Rust compote.
+
+### Camera, microphone and speaker
+
+`compote companion` is a prototype. It needs the companion app, whose source is in `rust/crates/compote-device/examples/companion`, installed on the iPhone, and the USB cable:
+
+```console
+$ compote companion --camera --microphone --video camera.h264 --audio microphone.wav
+$ compote companion --speaker sound.wav
+```
+
+- iOS asks for the camera and the microphone the first time each is used. Playing sound asks for nothing.
+- The app captures only while the command runs, and shows what it sends. Ctrl-C, or `--seconds`, stops it.
+- Nothing is written unless you name a file. `--timings file.csv` writes when each frame and piece of sound left and arrived; the delays are summed up at the end.
+- This command is only in the Rust compote.
 
 ### Restarting and switching off
 
@@ -204,7 +396,7 @@ Shutting down iPhone (USB, udid: 00008030-001A2B3C4D5E802E).
 
 - `compote shutdown` asks first. `-y, --yes` skips the question; without a terminal to ask on, such as in a script, `--yes` is required. `compote reboot` doesn't ask.
 - Both return once the device has accepted, without waiting for it to go down or come back.
-- Unlike the other commands, they don't wait for a device: if none is reachable they fail and say where they looked.
+- Like `compote info` and unlike the other commands, they don't wait for a device: if none is reachable they fail and say where they looked.
 - These commands are only in the Rust compote.
 
 ### Wi-Fi

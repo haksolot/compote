@@ -3,8 +3,13 @@
 //! (DevicesCommand, LaunchCommand, AppRunner, LogsCommand, CrashesCommand,
 //! ConnectionOptions in swift/Sources/XToolSupport).
 
+pub mod capture;
+pub mod companion;
 pub mod crash;
+pub mod fetch;
+pub mod info;
 pub mod manage;
+pub mod photos;
 pub mod power;
 pub mod syslog;
 
@@ -178,6 +183,51 @@ pub async fn target(connection: &ConnectionArgs, config: &Path) -> Result<Target
             waiting = true;
         }
         tokio::time::sleep(RETRY_DELAY).await;
+    }
+}
+
+/// How long to look for the device. An address that drops packets would otherwise hold the
+/// command for as long as the system retries the connection.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The devices `connection` designates that answer now, at least one. Unlike `target`, doesn't
+/// wait: a device plugged in an hour later should not go down, and a script should not hang.
+async fn present(connection: &ConnectionArgs, config: &Path) -> Result<Vec<Target>> {
+    connection.validate()?;
+    let devices = tokio::time::timeout(LOOK_TIMEOUT, reachable(connection, config))
+        .await
+        .unwrap_or_default();
+    if devices.is_empty() {
+        bail!("{}", unreachable(connection));
+    }
+    Ok(devices)
+}
+
+fn unreachable(connection: &ConnectionArgs) -> String {
+    let device = match &connection.udid {
+        Some(udid) => format!("Device {udid}"),
+        None => "No device".to_owned(),
+    };
+    let not = if connection.udid.is_some() {
+        " not"
+    } else {
+        ""
+    };
+    if let Some(host) = connection.host {
+        return format!(
+            "{device} was{not} reached at {host}. Check the address, that the device is on and unlocked, and that it is paired (compote wifi status)."
+        );
+    }
+    match connection.transport() {
+        Transport::Usb => {
+            format!("{device} was{not} found on USB. Plug it in, and check that it is on.")
+        }
+        Transport::Network => format!(
+            "{device} was{not} found over Wi-Fi. Check that it is on, unlocked, on the same network, and paired (compote wifi status)."
+        ),
+        Transport::All => format!(
+            "{device} was{not} found on USB or over Wi-Fi. Plug it in, or unlock it on the same network if it is paired for Wi-Fi (compote wifi status)."
+        ),
     }
 }
 
@@ -863,5 +913,26 @@ mod tests {
             }
         }
         assert_eq!(kept, ["20:25:06 Hello[1] notice one", "    two"]);
+    }
+
+    #[test]
+    fn an_unreachable_device_is_named_with_where_it_was_looked_for() {
+        for (args, start) in [
+            (&["--usb"][..], "No device was found on USB."),
+            (&["-u", "A", "--usb"], "Device A was not found on USB."),
+            (&["--network"], "No device was found over Wi-Fi."),
+            (&["-u", "A"], "Device A was not found on USB or over Wi-Fi."),
+            (
+                &["--host", "192.168.1.18"],
+                "No device was reached at 192.168.1.18:49152.",
+            ),
+        ] {
+            let message = unreachable(
+                &Cli::try_parse_from([&["t"], args].concat())
+                    .unwrap()
+                    .connection,
+            );
+            assert!(message.starts_with(start), "{message}");
+        }
     }
 }

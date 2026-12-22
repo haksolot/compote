@@ -30,8 +30,14 @@ idevice = { version = "0.1.68", default-features = false, features = [
     "notification_proxy",
     "springboardservices",
     "diagnostics_relay",
+    "pcapd",
+    "house_arrest",
+    "debug_proxy",
+    "bt_packet_logger",
 ] }
 uuid = { version = "1", features = ["v4"] }
+# The companion app and compote prove to each other that they hold the same token.
+hmac = "0.12"
 mdns-sd = "0.23.1"
 plist = "1"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -45,7 +51,11 @@ tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
 [dev-dependencies]
 base64 = "0.23.1"
+# The hash comparison of examples/verify_photos.rs.
+sha1 = "0.10"
 tempfile = "3.27.0"
+# Tests that wait for a deadline without spending it.
+tokio = { version = "1", features = ["test-util"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
