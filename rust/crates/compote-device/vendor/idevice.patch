@@ -41,6 +41,24 @@ diff -ruN a/idevice/src/services/afc/inner_file.rs b/idevice/src/services/afc/in
          self.as_mut()
              .send_packet(AfcOpcode::FileClose, header_payload, Vec::new())
              .await?;
+diff -ruN a/idevice/src/usbmuxd/mod.rs b/idevice/src/usbmuxd/mod.rs
+--- a/idevice/src/usbmuxd/mod.rs
++++ b/idevice/src/usbmuxd/mod.rs
+@@ -95,7 +95,13 @@
+         Ok(match self {
+             #[cfg(unix)]
+             Self::UnixSocket(addr) => Box::new(tokio::net::UnixStream::connect(addr).await?),
+-            Self::TcpSocket(addr) => Box::new(tokio::net::TcpStream::connect(addr).await?),
++            Self::TcpSocket(addr) => {
++                let stream = tokio::net::TcpStream::connect(addr).await?;
++                // compote patch (TASK-4ad9): a touch must not wait for the packet before it to
++                // be acknowledged.
++                stream.set_nodelay(true)?;
++                Box::new(stream)
++            }
+         })
+     }
+ 
 diff -ruN a/idevice/src/utils/installation/helpers.rs b/idevice/src/utils/installation/helpers.rs
 --- a/idevice/src/utils/installation/helpers.rs
 +++ b/idevice/src/utils/installation/helpers.rs

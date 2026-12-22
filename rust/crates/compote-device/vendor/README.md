@@ -20,6 +20,9 @@ The patch (TASK-273d):
   public, so that compote-device uploads and installs in two steps and reports a failed
   upload as an AFC error (`compote_device::install`). `helpers.rs` derives `Debug` for
   `InstallPackage` now that it is public.
+- `src/usbmuxd/mod.rs` (TASK-4ad9): the TCP connection to usbmuxd (Apple's service on
+  Windows) sends small packets at once, instead of holding a touch until the packet before
+  it is acknowledged.
 - `Cargo.toml`: `deprecated` is allowed, since a path dependency's warnings are not capped as
   a registry crate's are, and upstream calls deprecated rustls builders.
 
