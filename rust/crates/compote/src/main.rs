@@ -103,6 +103,12 @@ enum Command {
     Install(device::manage::InstallArgs),
     /// Uninstall an installed app
     Uninstall(device::manage::UninstallArgs),
+    /// Show a device's name, model, iOS version, battery and storage
+    ///
+    /// Reads them over USB or Wi-Fi, with the device's Wi-Fi address and UDID. A value the
+    /// device doesn't give is left out. Fails when the device can't be reached, rather than
+    /// waiting for it.
+    Info(device::info::InfoArgs),
     /// List or copy the photos and videos of a device
     ///
     /// Reads the photo library over USB or Wi-Fi, without changing anything on the device.
@@ -427,6 +433,7 @@ fn main() -> ExitCode {
             Err(error) => Err(error),
         },
         Command::Uninstall(args) => device::manage::uninstall(args),
+        Command::Info(args) => device::info::info(args),
         Command::Photos { command } => device::photos::photos(command),
         Command::Reboot(args) => device::power::reboot(args),
         Command::Shutdown(args) => device::power::shutdown(args),

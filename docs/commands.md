@@ -185,6 +185,7 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote launch <app> [-- args…]` | Launch an installed app. `--console` follows it like `compote dev`. |
 | `compote crashes [app]` | List the app's crash reports and show the latest one. |
 | `compote uninstall <bundle-id>` | Uninstall an app. |
+| `compote info` | Show the device's name, model, iOS version, battery and storage. See [Device information](#device-information). |
 | `compote photos list` | List the photos and videos on the device. See [Photos and videos](#photos-and-videos). |
 | `compote photos pull <directory>` | Copy the photos and videos to a directory. |
 | `compote reboot` | Restart the device. See [Restarting and switching off](#restarting-and-switching-off). |
@@ -192,7 +193,51 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote wifi enable` | Pair the device on USB for Wi-Fi. See [Wi-Fi](#wi-fi). |
 | `compote wifi status` | Show which devices are paired for Wi-Fi. |
 
-`compote install`, `launch`, `crashes`, `photos`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
+`compote install`, `launch`, `crashes`, `info`, `photos`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
+
+### Device information
+
+`compote info` shows what the device says about itself, over USB or [Wi-Fi](#wi-fi):
+
+```console
+$ compote info
+Name:          iPhone
+Model:         iPhone16,1
+iOS:           27.3
+Battery:       82%, charging
+Storage:       101.3 GB used, 26.7 GB free, 128.0 GB in total
+Wi-Fi address: 02:00:00:00:00:01
+UDID:          00008030-001A2B3C4D5E802E
+```
+
+`--json` prints the same for scripts, with sizes in bytes:
+
+```console
+$ compote info --json
+{
+  "udid": "00008030-001A2B3C4D5E802E",
+  "connection": "usb",
+  "name": "iPhone",
+  "model": "iPhone16,1",
+  "iosVersion": "27.3",
+  "batteryLevel": 82,
+  "batteryState": "charging",
+  "storageUsedBytes": 101300000000,
+  "storageFreeBytes": 26700000000,
+  "storageTotalBytes": 128000000000,
+  "wifiAddress": "02:00:00:00:00:01"
+}
+```
+
+- A value the device doesn't give is left out of both outputs. `udid` and `connection` (`usb` or `wifi`) are always in the JSON.
+- `batteryState` is `charging`, `full`, `not-charging` or `unplugged`.
+- The model is Apple's identifier, not the name the device is sold under.
+- Used storage is everything that isn't free, the system included.
+- The Wi-Fi address is the MAC address of the device itself. A network sees another one when Private Wi-Fi Address is on for it.
+- compote doesn't ask the device for its serial number, IMEI or phone number.
+- Like `reboot`, it doesn't wait for a device: if none is reachable it fails and says where it looked. With several devices, `--json` needs `--udid`.
+- The developer disk image isn't needed.
+- This command is only in the Rust compote.
 
 ### Photos and videos
 
@@ -231,7 +276,7 @@ Shutting down iPhone (USB, udid: 00008130-0010393A366A001C).
 
 - `compote shutdown` asks first. `-y, --yes` skips the question; without a terminal to ask on, such as in a script, `--yes` is required. `compote reboot` doesn't ask.
 - Both return once the device has accepted, without waiting for it to go down or come back.
-- Unlike the other commands, they don't wait for a device: if none is reachable they fail and say where they looked.
+- Like `compote info` and unlike the other commands, they don't wait for a device: if none is reachable they fail and say where they looked.
 - These commands are only in the Rust compote.
 
 ### Wi-Fi
