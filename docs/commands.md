@@ -189,6 +189,7 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote photos list` | List the photos and videos on the device. See [Photos and videos](#photos-and-videos). |
 | `compote photos pull <directory>` | Copy the photos and videos to a directory. |
 | `compote capture network <file>` | Record the device's network packets for Wireshark. See [Network captures](#network-captures). |
+| `compote companion` | Prototype: receive the iPhone's camera and microphone, play sound on it. See [Camera, microphone and speaker](#camera-microphone-and-speaker). |
 | `compote reboot` | Restart the device. See [Restarting and switching off](#restarting-and-switching-off). |
 | `compote shutdown` | Switch off the device, after asking for confirmation. |
 | `compote wifi enable` | Pair the device on USB for Wi-Fi. See [Wi-Fi](#wi-fi). |
@@ -293,6 +294,20 @@ $ compote capture network - | wireshark -k -i -
 - In PowerShell, `|` changes binary data before version 7.4: use a newer one, or `cmd`.
 - Like `compote info`, it doesn't wait for a device: if none is reachable it fails and says where it looked. With several devices, `-` needs `--udid`.
 - The developer disk image isn't needed.
+- This command is only in the Rust compote.
+
+### Camera, microphone and speaker
+
+`compote companion` is a prototype. It needs the companion app, whose source is in `rust/crates/compote-device/examples/companion`, installed on the iPhone, and the USB cable:
+
+```console
+$ compote companion --camera --microphone --video camera.h264 --audio microphone.wav
+$ compote companion --speaker sound.wav
+```
+
+- iOS asks for the camera and the microphone the first time each is used. Playing sound asks for nothing.
+- The app captures only while the command runs, and shows what it sends. Ctrl-C, or `--seconds`, stops it.
+- Nothing is written unless you name a file. `--timings file.csv` writes when each frame and piece of sound left and arrived; the delays are summed up at the end.
 - This command is only in the Rust compote.
 
 ### Restarting and switching off

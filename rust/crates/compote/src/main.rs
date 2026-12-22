@@ -125,6 +125,12 @@ enum Command {
         #[command(subcommand)]
         command: device::capture::CaptureCommand,
     },
+    /// Receive an iPhone's camera and microphone and play sound on it (prototype)
+    ///
+    /// Launches the companion app, installed beforehand, and connects to it over USB. The app
+    /// shows what it sends, and stops when this command does. Nothing is written to a file
+    /// unless you name one.
+    Companion(device::companion::CompanionArgs),
     /// Restart a device
     ///
     /// Restarts the device, over USB or Wi-Fi. Fails when it can't be reached, rather than
@@ -444,6 +450,7 @@ fn main() -> ExitCode {
         Command::Info(args) => device::info::info(args),
         Command::Photos { command } => device::photos::photos(command),
         Command::Capture { command } => device::capture::capture(command),
+        Command::Companion(args) => device::companion::companion(args),
         Command::Reboot(args) => device::power::reboot(args),
         Command::Shutdown(args) => device::power::shutdown(args),
         Command::Wifi { command } => device::manage::wifi(command),

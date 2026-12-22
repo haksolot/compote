@@ -7,6 +7,7 @@
 
 pub mod apps;
 pub mod capture;
+pub mod companion;
 pub mod ddi;
 pub mod device_error;
 pub mod devices;
