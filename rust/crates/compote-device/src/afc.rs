@@ -144,6 +144,9 @@ impl Afc {
                         self.copy(&from, size, None, None, &to)
                             .await
                             .with_context(|| format!("copying {from}"))?;
+                        #[cfg(unix)]
+                        allow_execution(&to)
+                            .with_context(|| format!("writing {}", to.display()))?;
                         files += 1;
                         bytes += size;
                     }
@@ -307,6 +310,25 @@ impl Drop for Part {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+}
+
+/// Makes `path` executable by those who can read it if it is a Mach-O file, as the linker
+/// does: AFC doesn't tell the permissions a file has on the device.
+#[cfg(unix)]
+fn allow_execution(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut file = File::open(path)?;
+    let mut magic = Vec::new();
+    (&mut file).take(4).read_to_end(&mut magic)?;
+    // 64-bit, and universal.
+    if matches!(
+        magic[..],
+        [0xcf, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe]
+    ) {
+        let mode = file.metadata()?.permissions().mode();
+        file.set_permissions(std::fs::Permissions::from_mode(mode | (mode & 0o444) >> 2))?;
+    }
+    Ok(())
 }
 
 /// The name of this process's partial copy, a file or a directory.
@@ -507,14 +529,28 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         let path = out.path().join("Hello.app");
         let tree = fake::tree(&[
-            ("/tmp/copy/Hello", b"binary"),
+            ("/tmp/copy/Hello", b"\xcf\xfa\xed\xfe..."),
             ("/tmp/copy/Frameworks/A.framework/A", b"lib"),
+            ("/tmp/copy/PlugIns/B.appex/Info.plist", b"plist"),
+            ("/tmp/copy/PlugIns/B.appex/B", b"\xca\xfe\xba\xbe"),
             ("/tmp/copy/empty", b""),
         ]);
         let mut afc = fake::afc(tree.clone(), usize::MAX);
         let copied = afc.copy_dir("/tmp/copy", &path).await.unwrap();
-        assert_eq!(copied, (3, 9));
-        assert_eq!(std::fs::read(path.join("Hello")).unwrap(), b"binary");
+        assert_eq!(copied, (5, 19));
+        let main = std::fs::read(path.join("Hello")).unwrap();
+        assert_eq!(main, b"\xcf\xfa\xed\xfe...");
+        #[cfg(unix)]
+        for (file, executable) in [
+            ("Hello", true),
+            ("PlugIns/B.appex/B", true),
+            ("PlugIns/B.appex/Info.plist", false),
+            ("empty", false),
+        ] {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = path.join(file).metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o100 != 0, executable, "{file}");
+        }
         let library = path.join("Frameworks/A.framework/A");
         assert_eq!(std::fs::read(library).unwrap(), b"lib");
 

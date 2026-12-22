@@ -1,5 +1,5 @@
-//! `compote fetch`, and the `--keep-ipa` of `compote install` it depends on: the signed app
-//! and its debug symbols, left in the app's data container for another computer to get back.
+//! `compote fetch`: the installed .app, copied back from the device; and with `--kept`, the
+//! signed .ipa and debug symbols that `compote install --keep-ipa` left in the app's data.
 
 use std::path::{Path, PathBuf};
 
@@ -18,6 +18,12 @@ pub struct FetchArgs {
     /// Directory to copy to, created if needed.
     #[arg(default_value = ".")]
     directory: PathBuf,
+    /// Copy the .ipa and debug symbols that `compote install --keep-ipa` left on the device instead. The app isn't restarted.
+    #[arg(long)]
+    kept: bool,
+    /// Remove those files from the device, and copy nothing.
+    #[arg(long, conflicts_with_all = ["kept", "directory"])]
+    remove_kept: bool,
 }
 
 pub fn fetch(args: FetchArgs) -> Result<()> {
@@ -28,6 +34,32 @@ pub fn fetch(args: FetchArgs) -> Result<()> {
         let mut link = connect(&device, &config).await?;
         let apps = link.apps().await?;
         let app = select(&args.app, &apps)?.bundle_id.clone();
+        if args.remove_kept {
+            println!(
+                "{}",
+                match link.remove_kept(&app).await? {
+                    true => "Removed the files kept on the device.",
+                    false => "No files were kept on the device.",
+                }
+            );
+            return Ok(());
+        }
+        if !args.kept {
+            let copied = link.copy_bundle(&app, &directory).await?;
+            println!(
+                "Copied {} files ({}) to {}",
+                copied.files,
+                size(copied.bytes),
+                copied.path.display()
+            );
+            if !copied.kept.is_empty() {
+                println!(
+                    "Also kept on the device: {}. Copy with --kept, remove with --remove-kept.",
+                    copied.kept.join(", ")
+                );
+            }
+            return Ok(());
+        }
         let fetched = link.fetch_kept(&app, &directory).await?;
         println!("Copied to {}:", directory.display());
         print(&fetched.files);
@@ -49,7 +81,7 @@ pub fn keep(app: &Path, symbols: Option<&Path>, device: Target, config: PathBuf)
         let mut link = connect(&device, &config).await?;
         link.keep(&bundle_id, &files).await
     })?;
-    println!("Kept on the device, for compote fetch:");
+    println!("Kept on the device, for compote fetch --kept:");
     print(&kept);
     Ok(())
 }
@@ -94,6 +126,24 @@ mod tests {
     struct Install {
         #[command(flatten)]
         _args: InstallArgs,
+    }
+
+    #[derive(Parser)]
+    struct Fetch {
+        #[command(flatten)]
+        args: FetchArgs,
+    }
+
+    #[test]
+    fn removing_the_kept_files_copies_nothing() {
+        let parse = |args: &[&str]| Fetch::try_parse_from([&["t", "Hello"], args].concat());
+        let args = parse(&[]).unwrap().args;
+        assert!(!args.kept && !args.remove_kept);
+        assert_eq!(args.directory, Path::new("."));
+        assert!(parse(&["out", "--kept"]).unwrap().args.kept);
+        assert!(parse(&["--remove-kept"]).unwrap().args.remove_kept);
+        assert!(parse(&["--remove-kept", "--kept"]).is_err());
+        assert!(parse(&["out", "--remove-kept"]).is_err());
     }
 
     #[test]

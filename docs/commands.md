@@ -181,8 +181,8 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | Command | Description |
 |---|---|
 | `compote devices` | List the devices plugged in, and those paired for Wi-Fi that answer on the network. Waits for one unless `--no-wait`. |
-| `compote install <path>` | Install an `.app` or `.ipa`. `--keep-ipa` leaves a copy of it on the device. See [Getting an app back](#getting-an-app-back). |
-| `compote fetch <app> [directory]` | Copy back the `.ipa` left by `compote install --keep-ipa`. |
+| `compote install <path>` | Install an `.app` or `.ipa`. `--keep-ipa` also leaves the `.ipa` on the device. See [Getting an app back](#getting-an-app-back). |
+| `compote fetch <app> [directory]` | Copy an installed app back from the device. See [Getting an app back](#getting-an-app-back). |
 | `compote launch <app> [-- args…]` | Launch an installed app. `--console` follows it like `compote dev`. |
 | `compote crashes [app]` | List the app's crash reports and show the latest one. |
 | `compote uninstall <bundle-id>` | Uninstall an app. |
@@ -242,28 +242,47 @@ $ compote info --json
 
 ### Getting an app back
 
-An app you build on one computer can be analysed on another that has only the iPhone, if you ask for it when you install:
+`compote fetch` copies an installed app from the device to a directory, to analyse it on another computer than the one that built it. Nothing has to be prepared at install, and it works over USB or [Wi-Fi](#wi-fi), from any computer the device trusts:
+
+```console
+$ compote fetch com.you.Hello hello
+Restarted Hello.app, to have it copy itself. It will be closed.
+The app copied its bundle. Fetching it...
+Copied 5 files (573 KB) to /home/you/hello/Hello.app
+```
+
+- **The app is restarted, then closed**: what it hadn't saved is lost. iOS lets only the app itself read its files, so compote attaches to it as a debugger does and has it copy them to its temporary directory. compote removes that copy at the end; meanwhile it takes the size of the app on the device.
+- The device must be unlocked, with Developer Mode on.
+- It works for apps signed for development, as compote signs them. **Apps from the App Store can't be fetched**: iOS doesn't let a debugger attach to them, and Apple encrypts them.
+- The files are those installed, frameworks, extensions and code signature included. On Linux and macOS, the executables and libraries are made executable.
+- A file is never replaced: if `Hello.app` is already in the directory, `fetch` stops before it restarts the app.
+- An app that is slow to start gets 30 seconds before it is made to copy. If it crashes, `fetch` fails; `compote crashes` shows why it crashed.
+- The debug symbols of a `.dSYM` are never installed. Without them, the executable still has the names in its own symbol table, if it wasn't stripped.
+
+To have the `.ipa` and the debug symbols too, leave them on the device when you install:
 
 ```console
 $ compote install --keep-ipa --symbols Hello.app.dSYM compote/Hello.app
 ```
 
-After the install, compote leaves the signed app, as an `.ipa`, and the symbols, in the app's own data on the device. From any computer the device trusts, over USB or Wi-Fi:
+`compote fetch --kept` copies them, without restarting the app, and `--remove-kept` removes them from the device:
 
 ```console
-$ compote fetch com.you.Hello hello
+$ compote fetch --kept com.you.Hello hello
 Copied to /home/you/hello:
   Hello.ipa (4.1 MB), SHA-256 ...
   Hello.app.dSYM.zip (6.3 MB), SHA-256 ...
+$ compote fetch --remove-kept com.you.Hello
+Removed the files kept on the device.
 ```
 
-- The `.ipa` is a zip: the files in its `Payload/Hello.app` are those that were installed, code signature included.
+- `fetch` without `--kept` says when such files are on the device.
 - compote checks each file against the SHA-256 kept with it, and replaces no file.
 - The files are in `Library/compote` in the app's data. They take that much more space on the device and in its backups, the app can read and delete them, and uninstalling the app removes them.
-- If the app was installed again since, `fetch` warns that the files may be those of an earlier build. `--keep-ipa` replaces the files kept before.
-- `--symbols` takes a `.dSYM` or any file. compote doesn't make the `.dSYM`: run `dsymutil` on the built app's executable, on the computer that built it. Without it, the `.ipa` still has the names in the executable's own symbol table, if it wasn't stripped.
-- It works for apps signed for development, as compote signs them. iOS doesn't give access to the data of other apps, and App Store apps are encrypted.
-- These options are only in the Rust compote.
+- If the app was installed again since, `fetch --kept` warns that the files may be those of an earlier build. `--keep-ipa` replaces the files kept before.
+- `--symbols` takes a `.dSYM` or any file. compote doesn't make the `.dSYM`: run `dsymutil` on the built app's executable, on the computer that built it.
+
+These commands are only in the Rust compote.
 
 ### Photos and videos
 

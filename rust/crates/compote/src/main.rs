@@ -101,11 +101,14 @@ enum Command {
     ///
     /// Signs a copy of the .app or .ipa for the device with your Apple ID, then installs it.
     Install(device::manage::InstallArgs),
-    /// Get back the .ipa of an app installed with --keep-ipa
+    /// Copy an installed app back from the device
     ///
-    /// Copies the signed .ipa, and the debug symbols if they were given, that `compote install
-    /// --keep-ipa` left in the app's data to a directory, checking them. Works from any
-    /// computer the device trusts. No file is replaced, and the device is only read.
+    /// Copies the .app as it is installed, code signature included, to a directory, from any
+    /// computer the device trusts. The app is restarted, made to copy itself, then closed:
+    /// what it hadn't saved is lost. The device must be unlocked, with Developer Mode on.
+    ///
+    /// Only for apps signed for development, as compote signs them: apps from the App Store
+    /// can't be fetched. A file that is already there is never replaced.
     Fetch(device::fetch::FetchArgs),
     /// Uninstall an installed app
     Uninstall(device::manage::UninstallArgs),

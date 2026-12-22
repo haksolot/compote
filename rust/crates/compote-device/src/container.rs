@@ -99,7 +99,7 @@ impl Link {
             .unwrap_or(Err(IdeviceError::Timeout))
             .with_context(|| {
                 format!(
-                    "can't reach the data of {bundle_id} (iOS gives access to it only for an app installed with a development signature)"
+                    "can't reach the data of {bundle_id} (iOS gives access to it only for an app installed with a development signature, never one from the App Store)"
                 )
             })?;
         Ok(Afc(afc))
@@ -111,6 +111,12 @@ impl Link {
         let installed = self.installed(bundle_id).await?;
         let mut afc = self.container(bundle_id).await?;
         keep(&mut afc, installed.bundle, files).await
+    }
+
+    /// Removes the files kept for `bundle_id` from the device. Returns whether there were any.
+    pub async fn remove_kept(&mut self, bundle_id: &str) -> Result<bool> {
+        let mut afc = self.container(bundle_id).await?;
+        remove(&mut afc).await
     }
 
     /// Copies the files kept for `bundle_id` to the directory `out`, checking their hashes.
@@ -160,11 +166,25 @@ async fn keep(afc: &mut Afc, bundle_path: String, files: &[PathBuf]) -> Result<V
     kept
 }
 
-async fn fetch(afc: &mut Afc, bundle_path: &str, out: &Path) -> Result<Fetched> {
+async fn remove(afc: &mut Afc) -> Result<bool> {
+    let kept = afc.attributes(KEPT).await?.is_some();
+    afc.remove_dir(KEPT).await?;
+    Ok(kept)
+}
+
+/// The names of the kept files; none when what is there can't be read, which `fetch` says.
+pub(crate) async fn kept_names(afc: &mut Afc) -> Vec<String> {
+    let manifest = manifest(afc).await.ok().flatten();
+    let files = manifest.into_iter().flat_map(|m| m.files);
+    files.map(|f| f.name).collect()
+}
+
+/// None when nothing was kept.
+async fn manifest(afc: &mut Afc) -> Result<Option<Manifest>> {
     let path = format!("{KEPT}/{MANIFEST}");
-    let details = afc.attributes(&path).await?.context(
-        "nothing was kept for this app: it has to be installed with compote install --keep-ipa",
-    )?;
+    let Some(details) = afc.attributes(&path).await? else {
+        return Ok(None);
+    };
     let size = attribute(&details, "st_size")
         .and_then(|s| s.parse().ok())
         .filter(|size| *size <= MANIFEST_LIMIT)
@@ -175,8 +195,15 @@ async fn fetch(afc: &mut Afc, bundle_path: &str, out: &Path) -> Result<Fetched> 
         Ok(())
     })
     .await?;
-    let manifest: Manifest = serde_json::from_slice(&manifest)
+    let manifest = serde_json::from_slice(&manifest)
         .with_context(|| format!("{path} is not one compote wrote"))?;
+    Ok(Some(manifest))
+}
+
+async fn fetch(afc: &mut Afc, bundle_path: &str, out: &Path) -> Result<Fetched> {
+    let manifest = manifest(afc).await?.context(
+        "nothing was kept for this app: it has to be installed with compote install --keep-ipa",
+    )?;
 
     for file in &manifest.files {
         // The manifest comes from the device: a name must not lead out of `out`.
@@ -253,6 +280,14 @@ mod tests {
         let path = BUNDLE.replace("/A/", "/B/");
         let fetched = fetch(&mut afc, &path, other.path()).await.unwrap();
         assert!(fetched.outdated);
+
+        // Only the kept files are removed.
+        assert_eq!(kept_names(&mut afc).await, ["Hello.ipa", "Hello.dSYM.zip"]);
+        assert!(remove(&mut afc).await.unwrap());
+        assert!(kept_names(&mut afc).await.is_empty());
+        assert!(!remove(&mut afc).await.unwrap());
+        assert!(tree.lock().unwrap().contains_key("/Documents/mine"));
+        assert!(!tree.lock().unwrap().contains_key(KEPT));
     }
 
     #[tokio::test]

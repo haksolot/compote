@@ -19,7 +19,7 @@ pub struct InstallArgs {
     connection: ConnectionArgs,
     /// The path to a custom app/ipa to install
     path: PathBuf,
-    /// Also leave the signed app, as an .ipa, in the installed app's data, for `compote fetch` to get back from any computer. It takes that much more space on the device.
+    /// Also leave the signed app, as an .ipa, in the installed app's data, for `compote fetch --kept` to get back from any computer. It takes that much more space on the device.
     #[arg(long)]
     keep_ipa: bool,
     /// With --keep-ipa, also leave these debug symbols: a .dSYM, or another file.
