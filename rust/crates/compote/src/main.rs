@@ -117,6 +117,14 @@ enum Command {
         #[command(subcommand)]
         command: device::photos::PhotosCommand,
     },
+    /// Record what a device sends and receives, for Wireshark
+    ///
+    /// A capture holds private data of the device's owner: look at what is in it before you
+    /// give it to anyone.
+    Capture {
+        #[command(subcommand)]
+        command: device::capture::CaptureCommand,
+    },
     /// Restart a device
     ///
     /// Restarts the device, over USB or Wi-Fi. Fails when it can't be reached, rather than
@@ -435,6 +443,7 @@ fn main() -> ExitCode {
         Command::Uninstall(args) => device::manage::uninstall(args),
         Command::Info(args) => device::info::info(args),
         Command::Photos { command } => device::photos::photos(command),
+        Command::Capture { command } => device::capture::capture(command),
         Command::Reboot(args) => device::power::reboot(args),
         Command::Shutdown(args) => device::power::shutdown(args),
         Command::Wifi { command } => device::manage::wifi(command),
