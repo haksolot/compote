@@ -9,7 +9,6 @@ mod afc;
 pub mod apps;
 pub mod bundle;
 pub mod capture;
-pub mod companion;
 pub mod container;
 pub mod ddi;
 pub mod device_error;

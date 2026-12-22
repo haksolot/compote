@@ -191,7 +191,6 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote photos pull <directory>` | Copy the photos and videos to a directory. |
 | `compote capture network <file>` | Record the device's network packets for Wireshark. See [Network captures](#network-captures). |
 | `compote capture bluetooth <file>` | Record the device's Bluetooth packets for Wireshark. See [Bluetooth captures](#bluetooth-captures). |
-| `compote companion` | Prototype: receive the iPhone's camera and microphone, play sound on it. See [Camera, microphone and speaker](#camera-microphone-and-speaker). |
 | `compote reboot` | Restart the device. See [Restarting and switching off](#restarting-and-switching-off). |
 | `compote shutdown` | Switch off the device, after asking for confirmation. |
 | `compote wifi enable` | Pair the device on USB for Wi-Fi. See [Wi-Fi](#wi-fi). |
@@ -368,20 +367,6 @@ After 5 seconds without a packet, compote says so on the error output, and goes 
 - It works over the cable and over [Wi-Fi](#wi-fi): unlike network captures, iOS 27.3 allows it there.
 - iOS dates the packets in the device's local time. compote writes them in UTC, as Wireshark expects, from the time zone the device gives. A device whose time zone changes during a capture gives wrong times from there.
 - The developer disk image isn't needed.
-- This command is only in the Rust compote.
-
-### Camera, microphone and speaker
-
-`compote companion` is a prototype. It needs the companion app, whose source is in `rust/crates/compote-device/examples/companion`, installed on the iPhone, and the USB cable:
-
-```console
-$ compote companion --camera --microphone --video camera.h264 --audio microphone.wav
-$ compote companion --speaker sound.wav
-```
-
-- iOS asks for the camera and the microphone the first time each is used. Playing sound asks for nothing.
-- The app captures only while the command runs, and shows what it sends. Ctrl-C, or `--seconds`, stops it.
-- Nothing is written unless you name a file. `--timings file.csv` writes when each frame and piece of sound left and arrived; the delays are summed up at the end.
 - This command is only in the Rust compote.
 
 ### Restarting and switching off

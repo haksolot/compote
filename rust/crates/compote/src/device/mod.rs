@@ -4,7 +4,6 @@
 //! ConnectionOptions in swift/Sources/XToolSupport).
 
 pub mod capture;
-pub mod companion;
 pub mod crash;
 pub mod fetch;
 pub mod info;
