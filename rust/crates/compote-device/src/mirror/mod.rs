@@ -7,6 +7,7 @@ pub mod keyboard;
 pub mod lock;
 pub mod orientation;
 pub mod outlet;
+pub mod perform;
 pub mod plan;
 pub mod session;
 pub mod sps;

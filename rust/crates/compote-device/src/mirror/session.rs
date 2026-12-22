@@ -1,10 +1,16 @@
 //! A `mirror-stream` session: the displayservice stream to stdout, stdin lines to HID.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result};
 use idevice::{
-    RsdService,
+    ReadWrite, RsdService,
     core_device::{
         ButtonState, CallInfoBlob, DisplayServiceClient, HevcDepacketizer, IndigoHidClient,
         RtpPacket, UniversalHidServiceClient, build_frame_ack, build_keyframe_request,
@@ -26,6 +32,7 @@ use super::{
     lock::{self, LockGate},
     orientation::{self, SpringBoard},
     outlet::{Offer, Outlet},
+    perform::{self, Hid, Job},
     plan::{self, Action},
     sps,
     video_out::{self, Chunk},
@@ -41,6 +48,11 @@ const OUTPUT_QUEUE: usize = 1024;
 /// `-fflags nobuffer` discards what it reads while probing, the first keyframe with it,
 /// and the device sends no other until one is asked for.
 const SECOND_KEYFRAME: Duration = Duration::from_secs(1);
+
+/// How long the gesture under way may take to end once the session has.
+const LAST_GESTURE: Duration = Duration::from_secs(2);
+/// Why the session ended when its stdin did.
+const END_OF_INPUT: &str = "end of input";
 
 pub struct Options {
     /// The hardware-keyboard layout; guessed from the device's locale when `None`.
@@ -247,15 +259,96 @@ async fn stream(
     ));
     // dtuhidd needs a moment to accept the HID surfaces once the stream is up (TASK-ba08).
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let mut touch = match UniversalHidServiceClient::connect_rsd(handle, handshake).await {
+    let touch = match UniversalHidServiceClient::connect_rsd(handle, handshake).await {
         Ok(c) => c,
         Err(e) => return format!("error: connecting to the touch service: {e}"),
     };
-    let mut indigo = match IndigoHidClient::connect_rsd(handle, handshake).await {
+    let indigo = match IndigoHidClient::connect_rsd(handle, handshake).await {
         Ok(c) => c,
         Err(e) => return format!("error: connecting to the button and keyboard service: {e}"),
     };
 
+    // Input is carried out by its own task: a gesture that lasts must not stop the video.
+    let (jobs, queued) = tokio::sync::mpsc::unbounded_channel::<Job>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let performer = tokio::spawn({
+        let stop = stop.clone();
+        async move {
+            let mut hid = DeviceHid { touch, indigo };
+            perform::perform(&mut hid, queued, &stop, |job, result| {
+                if let Err(e) = result {
+                    let reason = format!("the device refused it: {e}");
+                    event(events::input_error(&job.line, &reason));
+                }
+            })
+            .await;
+        }
+    });
+    let reason = pump(
+        video,
+        negotiated,
+        our_ssrc,
+        layout,
+        allow_keyboard,
+        watching_lock,
+        lock_rx,
+        &mut asked,
+        &jobs,
+    )
+    .await;
+    // At the end of input, what was asked is done first. Otherwise only the gesture under
+    // way is, so that no finger stays down.
+    drop(jobs);
+    if reason == END_OF_INPUT {
+        let _ = performer.await;
+    } else {
+        stop.store(true, Ordering::Relaxed);
+        // A device that is gone may never take it.
+        let _ = tokio::time::timeout(LAST_GESTURE, performer).await;
+    }
+    reason
+}
+
+/// The device's touch, button and keyboard services.
+struct DeviceHid {
+    touch: UniversalHidServiceClient<Box<dyn ReadWrite>>,
+    indigo: IndigoHidClient<Box<dyn ReadWrite>>,
+}
+
+impl Hid for DeviceHid {
+    async fn act(&mut self, action: Action) -> Result<(), String> {
+        match action {
+            Action::Touch { state, x, y } => self.touch.send_touchscreen(state, x, y, None).await,
+            Action::Button { usage, down } => {
+                let usage = u64::from(usage);
+                self.indigo.send_button(0x0C, usage, state(down)).await
+            }
+            Action::Key { usage, down } => {
+                self.indigo
+                    .send_keyboard(u64::from(usage), state(down))
+                    .await
+            }
+            // The session sends the one, `perform` waits for the other.
+            Action::RequestKeyframe | Action::Sleep { .. } => Ok(()),
+        }
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// Moves the video to stdout and the input lines to `jobs` until the session ends, and
+/// returns why.
+#[allow(clippy::too_many_arguments)]
+async fn pump(
+    video: &idevice::tcp::handle::UdpSocketHandle,
+    negotiated: (u32, u32),
+    our_ssrc: u32,
+    layout: Layout,
+    allow_keyboard: bool,
+    watching_lock: bool,
+    lock_rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    asked: &mut tokio::sync::watch::Receiver<Option<Orientation>>,
+    jobs: &tokio::sync::mpsc::UnboundedSender<Job>,
+) -> String {
     let start = Instant::now();
     let mut gate = LockGate::default();
     // stdout is written by its own thread, so a viewer that stops reading can't stall input.
@@ -380,7 +473,7 @@ async fn stream(
             line = lines.next_line() => {
                 let line = match line {
                     Ok(Some(line)) => line,
-                    Ok(None) | Err(_) => return "end of input".into(),
+                    Ok(None) | Err(_) => return END_OF_INPUT.into(),
                 };
                 if line.trim().is_empty() {
                     continue;
@@ -408,31 +501,15 @@ async fn stream(
                         continue;
                     }
                 };
-                for action in actions {
-                    let sent = match action {
-                        Action::Touch { state, x, y } => touch.send_touchscreen(state, x, y, None).await,
-                        Action::Button { usage, down } => {
-                            indigo.send_button(0x0C, usage as u64, state(down)).await
-                        }
-                        Action::Key { usage, down } => indigo.send_keyboard(usage as u64, state(down)).await,
-                        Action::Sleep { ms } => {
-                            tokio::time::sleep(Duration::from_millis(ms)).await;
-                            Ok(())
-                        }
-                        Action::RequestKeyframe => {
-                            if let Some(port) = device_port {
-                                fir_seq = fir_seq.wrapping_add(1);
-                                let request = build_keyframe_request(our_ssrc, "compote", media_ssrc, &[], fir_seq);
-                                let _ = video.send_to(port, request).await;
-                            }
-                            Ok(())
-                        }
-                    };
-                    if let Err(e) = sent {
-                        event(events::input_error(&line, &format!("the device refused it: {e}")));
-                        break;
+                if actions.contains(&Action::RequestKeyframe) {
+                    if let Some(port) = device_port {
+                        fir_seq = fir_seq.wrapping_add(1);
+                        let request = build_keyframe_request(our_ssrc, "compote", media_ssrc, &[], fir_seq);
+                        let _ = video.send_to(port, request).await;
                     }
+                    continue;
                 }
+                let _ = jobs.send(Job { line, actions, read: None });
             }
         }
     }
