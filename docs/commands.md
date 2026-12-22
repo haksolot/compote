@@ -198,8 +198,8 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 
 ```console
 $ compote shutdown
-Shut down iPhone (USB, udid: 00008130-0010393A366A001C)? compote can't switch it on again. [y/N] y
-Shutting down iPhone (USB, udid: 00008130-0010393A366A001C).
+Shut down iPhone (USB, udid: 00008030-001A2B3C4D5E802E)? compote can't switch it on again. [y/N] y
+Shutting down iPhone (USB, udid: 00008030-001A2B3C4D5E802E).
 ```
 
 - `compote shutdown` asks first. `-y, --yes` skips the question; without a terminal to ask on, such as in a script, `--yes` is required. `compote reboot` doesn't ask.
