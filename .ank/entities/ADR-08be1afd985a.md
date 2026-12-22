@@ -5,7 +5,7 @@ slug: the-companion-app-lives-in-companion-and-compote
 title: The companion app lives in companion/ and compote carries it unsigned
 created: 2026-12-22T12:31:29Z
 author: worker-240b-companion
-status: accepted
+status: superseded
 scope:
   - rust/crates/compote/**
   - rust/crates/compote-device/**
@@ -17,7 +17,7 @@ verified:
   - by: seanl@sean-laptop
     at: 2026-12-22T14:54:10Z
 schema: 4
-version: 8
+version: 9
 ---
 
 ## Context
