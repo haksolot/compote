@@ -58,8 +58,31 @@ fn drifted(time: u64, ppm: i64) -> u64 {
     (i128::from(time) + drift) as u64
 }
 
-pub struct Station {
-    pub link: Link<Wire>,
+/// What a station runs.
+pub trait Node {
+    type Event;
+    fn poll(&mut self, now: u64) -> io::Result<Vec<Self::Event>>;
+    fn wake_at(&self, now: u64) -> u64;
+    /// Whether its program did something since it was last asked.
+    fn stirred(&self) -> bool {
+        false
+    }
+}
+
+impl Node for Link<Wire> {
+    type Event = Event;
+
+    fn poll(&mut self, now: u64) -> io::Result<Vec<Event>> {
+        Link::poll(self, now)
+    }
+
+    fn wake_at(&self, now: u64) -> u64 {
+        Link::wake_at(self, now)
+    }
+}
+
+pub struct Station<N: Node> {
+    pub link: N,
     wire: Wire,
     /// Its clock at the start, and how fast it runs, in parts per million.
     clock: u64,
@@ -69,10 +92,10 @@ pub struct Station {
     busy: u64,
     pub on: bool,
     /// With the true time of each.
-    pub events: Vec<(u64, Event)>,
+    pub events: Vec<(u64, N::Event)>,
 }
 
-impl Station {
+impl<N: Node> Station<N> {
     fn local(&self, now: u64) -> u64 {
         self.clock + drifted(now, self.ppm)
     }
@@ -96,9 +119,9 @@ pub struct Sent {
     pub frame: Vec<u8>,
 }
 
-pub struct Air {
+pub struct Air<N: Node = Link<Wire>> {
     pub now: u64,
-    pub stations: Vec<Station>,
+    pub stations: Vec<Station<N>>,
     /// Everything that was sent, lost or not.
     pub log: Vec<Sent>,
     /// Percent of the frames that each receiver misses.
@@ -107,12 +130,36 @@ pub struct Air {
     pub delay: u64,
     /// Pairs that are too far apart to hear each other.
     pub apart: Vec<(usize, usize)>,
+    /// Frames that nobody hears.
+    pub lost: fn(&[u8]) -> bool,
+    /// Whether to keep `log`.
+    pub logs: bool,
     random: Random,
     flying: Vec<(u64, usize, Vec<u8>)>,
 }
 
 impl Air {
     pub fn new(seed: u64) -> Air {
+        Air::of(seed)
+    }
+
+    /// A station that starts now, with a clock `ppm` fast.
+    pub fn join(&mut self, config: Config, ppm: i64) -> usize {
+        self.add(ppm, |wire, now| Link::new(wire, config, now).unwrap())
+    }
+
+    pub fn send(&mut self, from: usize, packet: &[u8]) -> Result<(), SendError> {
+        self.with(from, |link, now| link.send(now, packet))
+    }
+
+    pub fn masters(&self) -> Vec<MacAddr> {
+        let on = self.stations.iter().filter(|s| s.on);
+        on.map(|s| s.link.master()).collect()
+    }
+}
+
+impl<N: Node> Air<N> {
+    pub fn of(seed: u64) -> Air<N> {
         Air {
             now: 0,
             stations: Vec::new(),
@@ -120,19 +167,21 @@ impl Air {
             loss: 0,
             delay: 200,
             apart: Vec::new(),
+            lost: |_| false,
+            logs: true,
             random: Random(seed),
             flying: Vec::new(),
         }
     }
 
     /// A station that starts now, with a clock `ppm` fast.
-    pub fn join(&mut self, config: Config, ppm: i64) -> usize {
+    pub fn add(&mut self, ppm: i64, make: impl FnOnce(Wire, u64) -> N) -> usize {
         let wire = Wire::default();
         // Not zero: nobody's clocks start together.
         let clock = self.random.below(1 << 40);
         let local = clock + drifted(self.now, ppm);
         let station = Station {
-            link: Link::new(wire.clone(), config, local).unwrap(),
+            link: make(wire.clone(), local),
             wire,
             clock,
             ppm,
@@ -145,12 +194,13 @@ impl Air {
         self.stations.len() - 1
     }
 
-    pub fn send(&mut self, from: usize, packet: &[u8]) -> Result<(), SendError> {
+    /// Has a station do something now.
+    pub fn with<T>(&mut self, station: usize, work: impl FnOnce(&mut N, u64) -> T) -> T {
         let now = self.now;
-        let station = &mut self.stations[from];
+        let station = &mut self.stations[station];
         let local = station.local(now);
         station.wake = now;
-        station.link.send(local, packet)
+        work(&mut station.link, local)
     }
 
     /// Puts a frame on the air that no station sent.
@@ -159,6 +209,9 @@ impl Air {
     }
 
     fn fly(&mut self, by: usize, from: u64, frame: &[u8]) {
+        if (self.lost)(frame) {
+            return;
+        }
         for to in 0..self.stations.len() {
             let far = self.apart.contains(&(by, to)) || self.apart.contains(&(to, by));
             if to != by && !far && self.random.below(100) >= self.loss {
@@ -170,6 +223,11 @@ impl Air {
 
     pub fn run_for(&mut self, time: u64) {
         let end = self.now + time;
+        for station in self.stations.iter_mut().filter(|s| s.on) {
+            if station.link.stirred() {
+                station.wake = self.now;
+            }
+        }
         loop {
             let wakes = self.stations.iter().filter(|s| s.on).map(|s| s.wake);
             let next = wakes.chain(self.flying.iter().map(|f| f.0)).min();
@@ -208,20 +266,17 @@ impl Air {
                     let until = at + 100 + frame.len() as u64 * 8 / 24;
                     self.stations[by].busy = until;
                     self.fly(by, until, &frame);
-                    self.log.push(Sent {
-                        at,
-                        until,
-                        by,
-                        frame,
-                    });
+                    if self.logs {
+                        self.log.push(Sent {
+                            at,
+                            until,
+                            by,
+                            frame,
+                        });
+                    }
                 }
             }
         }
-    }
-
-    pub fn masters(&self) -> Vec<MacAddr> {
-        let on = self.stations.iter().filter(|s| s.on);
-        on.map(|s| s.link.master()).collect()
     }
 }
 
