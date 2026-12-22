@@ -26,6 +26,7 @@ use tokio::io::AsyncBufReadExt;
 
 use super::{
     events::{self, Announcer, Orientation},
+    feedback::Every,
     geometry::Geometry,
     input,
     keyboard::Layout,
@@ -42,6 +43,8 @@ use super::{
 const CLIENT_SUPPORTED_FEATURES: u64 = 140;
 /// How long the device may send nothing before the session is considered over.
 const SILENCE: Duration = Duration::from_secs(10);
+/// How often the receiver control report is due, as Device Hub sends it (TASK-1d2a).
+const TICK: Duration = Duration::from_millis(50);
 /// Chunks of video (about one RTP packet each) waiting for stdout: a few seconds' worth.
 const OUTPUT_QUEUE: usize = 1024;
 /// When to ask for a second keyframe after the first: a player started with
@@ -371,10 +374,10 @@ async fn pump(
     let mut frames = 0u16;
     let mut last_ts: Option<u32> = None;
     let mut fir_seq = 0u8;
-    let mut last_rctl = Instant::now();
-    let mut last_rr = Instant::now();
+    let mut control = Every::new(TICK, TICK, start);
+    let mut liveness = Every::new(Duration::from_secs(1), TICK, start);
     let mut last_packet = Instant::now();
-    let mut tick = tokio::time::interval(Duration::from_millis(50));
+    let mut tick = tokio::time::interval(TICK);
     let interrupted = tokio::signal::ctrl_c();
     tokio::pin!(interrupted);
 
@@ -450,13 +453,11 @@ async fn pump(
                         let request = build_keyframe_request(our_ssrc, "compote", media_ssrc, &[], fir_seq);
                         let _ = video.send_to(port, request).await;
                     }
-                    if last_rctl.elapsed() >= Duration::from_millis(50) {
-                        last_rctl = Instant::now();
+                    if control.due(Instant::now()) {
                         let clock = start.elapsed().as_millis() as u16;
                         let _ = video.send_to(port, build_rctl(our_ssrc, clock, frames, highest_seq)).await;
                     }
-                    if last_rr.elapsed() >= Duration::from_secs(1) {
-                        last_rr = Instant::now();
+                    if liveness.due(Instant::now()) {
                         let _ = video.send_to(port, build_liveness(our_ssrc, "compote", &[])).await;
                     }
                 }

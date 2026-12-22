@@ -1,6 +1,7 @@
 //! `mirror-stream`: the device screen on stdout, input from stdin (SPEC-2677).
 
 pub mod events;
+pub mod feedback;
 pub mod geometry;
 pub mod input;
 pub mod keyboard;
