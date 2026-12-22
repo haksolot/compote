@@ -185,12 +185,39 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote launch <app> [-- args…]` | Launch an installed app. `--console` follows it like `compote dev`. |
 | `compote crashes [app]` | List the app's crash reports and show the latest one. |
 | `compote uninstall <bundle-id>` | Uninstall an app. |
+| `compote photos list` | List the photos and videos on the device. See [Photos and videos](#photos-and-videos). |
+| `compote photos pull <directory>` | Copy the photos and videos to a directory. |
 | `compote reboot` | Restart the device. See [Restarting and switching off](#restarting-and-switching-off). |
 | `compote shutdown` | Switch off the device, after asking for confirmation. |
 | `compote wifi enable` | Pair the device on USB for Wi-Fi. See [Wi-Fi](#wi-fi). |
 | `compote wifi status` | Show which devices are paired for Wi-Fi. |
 
-`compote install`, `launch`, `crashes`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
+`compote install`, `launch`, `crashes`, `photos`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
+
+### Photos and videos
+
+`compote photos list` shows what is in the device's photo library, newest first, and `compote photos pull` copies it:
+
+```console
+$ compote photos list --since 2026-12-01 --limit 3
+2026-12-20 14:03    3.2 MB  101APPLE/IMG_1204.HEIC
+2026-12-20 14:03    4.1 MB  101APPLE/IMG_1204.MOV
+2026-12-18 09:41    2.7 MB  101APPLE/IMG_1203.HEIC
+$ compote photos pull ~/Pictures/iPhone
+...
+Copied 118 files (1.2 GB) to /home/you/Pictures/iPhone. Already there: 2040 files.
+```
+
+- `--since YYYY-MM-DD` keeps the files modified on or after that day, in your time zone, and `--limit N` the N most recent files. Both commands take them. The date is the file's modification date, which for an edited photo is the date of the edit.
+- **Photos kept only in iCloud are not on the device, so compote can neither list nor copy them.** With "Optimize iPhone Storage" on, that can be most of the library. To have the originals on the device, choose "Download and Keep Originals" in Settings > your name > iCloud > Photos.
+- compote only reads: it never writes to the device or deletes from it.
+- Files are copied as they are, with their modification date, into one folder per folder of the device (`100APPLE`, `101APPLE`...), since two of them can hold the same file name. A Live Photo is two files, a HEIC and a MOV, and `--limit` counts both. An edited photo is the original (`IMG_0002.HEIC`), the result (`IMG_E0002.HEIC`) and the edits (`IMG_0002.AAE`); `pull` copies the `.AAE` files of the photos it copies, `list` doesn't show them.
+- A file already in the directory with the same size is skipped, so running the same command again copies only what is new, or the rest of an interrupted copy. An existing file with another size is never replaced: the copy is named `IMG_0002 (2).HEIC`. Use one directory per device.
+- A file gets its name only once it is complete. If compote is killed during a copy, a `.compote-<number>.part` file can stay behind; a later pull into that folder removes it once it is an hour old.
+- Characters Windows doesn't accept in file names are replaced with `_`, on every system.
+- A file the device refuses to give doesn't stop the others; they are listed at the end, and the command fails.
+- Both work over USB and [Wi-Fi](#wi-fi). Prefer the cable for a whole library: listing asks the device about each file, and videos are large.
+- These commands are only in the Rust compote.
 
 ### Restarting and switching off
 

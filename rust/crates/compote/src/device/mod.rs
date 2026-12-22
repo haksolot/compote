@@ -5,6 +5,7 @@
 
 pub mod crash;
 pub mod manage;
+pub mod photos;
 pub mod power;
 pub mod syslog;
 
