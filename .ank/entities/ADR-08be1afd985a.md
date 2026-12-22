@@ -5,14 +5,19 @@ slug: the-companion-app-lives-in-companion-and-compote
 title: The companion app lives in companion/ and compote carries it unsigned
 created: 2026-12-22T12:31:29Z
 author: worker-240b-companion
-status: proposed
+status: accepted
 scope:
   - rust/crates/compote/**
   - rust/crates/compote-device/**
 constraint: |
   The companion iOS app's source lives in companion/; compote's binary carries it unsigned, built with compote on a maintainer's machine and committed with the hash of the sources it was built from, which CI checks; compote signs and installs it with the user's Apple ID; the app listens only on the device's loopback, only when compote launched it with a one-time token that both sides prove, and captures only while a connected compote asks, showing it on screen; it keeps the microphone in the background or locked only when the user asked for that with an option.
+ratified: 331c5ee700f0
+anchor: d25550c2ff2307d2837d04b9d5cd6adf0ff2d61c
+verified:
+  - by: seanl@sean-laptop
+    at: 2026-12-22T14:54:10Z
 schema: 4
-version: 7
+version: 8
 ---
 
 ## Context
