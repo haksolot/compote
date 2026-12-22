@@ -15,6 +15,7 @@ pub mod mirror;
 pub mod store;
 mod usb_stall;
 pub mod watches;
+pub mod wifi;
 
 use std::{
     net::SocketAddr,
@@ -136,6 +137,20 @@ impl Link {
             }
         };
         installed_apps(&mut proxy).await
+    }
+
+    /// Uninstalls the app `bundle_id`, with its data.
+    pub async fn uninstall(&mut self, bundle_id: &str) -> Result<()> {
+        let mut proxy = match self {
+            Link::Usb(provider) => InstallationProxyClient::connect(provider).await?,
+            Link::Wifi { handle, handshake } => {
+                InstallationProxyClient::connect_rsd(handle, handshake).await?
+            }
+        };
+        proxy
+            .uninstall(bundle_id, None)
+            .await
+            .with_context(|| format!("uninstalling {bundle_id}"))
     }
 
     /// A connection to the device's system log relay.

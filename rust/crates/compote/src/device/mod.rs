@@ -4,6 +4,7 @@
 //! ConnectionOptions in swift/Sources/XToolSupport).
 
 pub mod crash;
+pub mod manage;
 pub mod syslog;
 
 use std::io::{BufRead, Write};

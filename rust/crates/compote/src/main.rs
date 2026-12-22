@@ -95,6 +95,20 @@ enum Command {
     ///
     /// Reports are copied to the current directory, or the folder given with --out.
     Crashes(device::CrashesArgs),
+    /// Install an ipa file to your device
+    ///
+    /// Signs a copy of the .app or .ipa for the device with your Apple ID, then installs it.
+    Install(device::manage::InstallArgs),
+    /// Uninstall an installed app
+    Uninstall(device::manage::UninstallArgs),
+    /// Pair devices for Wi-Fi
+    ///
+    /// Pairing is done once per device, with its USB cable plugged in. Once paired, a device
+    /// on the same network can be used without its cable.
+    Wifi {
+        #[command(subcommand)]
+        command: device::manage::WifiCommand,
+    },
     /// Create a new iOS app project
     ///
     /// Creates a Swift package ready to build with `compote dev`: app sources, compote.yml, a
@@ -386,6 +400,13 @@ fn main() -> ExitCode {
         },
         Command::Logs(args) => device::logs(args),
         Command::Crashes(args) => device::crashes(args),
+        Command::Install(args) => match device::manage::install(args) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::FAILURE,
+            Err(error) => Err(error),
+        },
+        Command::Uninstall(args) => device::manage::uninstall(args),
+        Command::Wifi { command } => device::manage::wifi(command),
         Command::New(args) => new::run(&new::Options {
             name: args.name,
             template: args.template,
