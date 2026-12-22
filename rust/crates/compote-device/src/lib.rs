@@ -9,7 +9,7 @@ mod afc;
 pub mod apps;
 pub mod bundle;
 pub mod capture;
-pub mod companion;
+pub mod consent;
 pub mod container;
 pub mod ddi;
 pub mod device_error;
@@ -21,6 +21,7 @@ pub mod mirror;
 pub mod photos;
 pub mod power;
 pub mod store;
+pub mod text;
 pub mod usb;
 mod usb_stall;
 pub mod watches;
@@ -50,6 +51,8 @@ use idevice::{
     tcp::{adapter::Adapter, handle::AdapterHandle},
 };
 use tokio::io::AsyncWriteExt;
+
+use consent::{Act, Consent};
 use usb::UsbProvider;
 
 pub use idevice;
@@ -211,13 +214,36 @@ impl Link {
     }
 
     /// Mounts the developer disk image (from `ddi`, else the pinned one) unless it is mounted.
-    pub async fn ensure_ddi(&mut self, ddi: Option<&Path>, on_event: OnEvent) -> Result<()> {
+    /// Asks first on a device compote has never worked with.
+    pub async fn ensure_ddi(
+        &mut self,
+        ddi: Option<&Path>,
+        consent: &Consent,
+        on_event: OnEvent,
+    ) -> Result<()> {
         match self {
-            Link::Usb(provider) => ensure_ddi(provider, ddi, on_event).await,
+            Link::Usb(provider) => ensure_ddi(provider, ddi, consent, on_event).await,
             Link::Wifi { handle, handshake } => {
-                ensure_ddi_rsd(handle, handshake, ddi, on_event).await
+                ensure_ddi_rsd(handle, handshake, ddi, consent, on_event).await
             }
         }
+    }
+
+    /// Asks what `ensure_ddi` would, for a command that changes the device before it mounts.
+    pub async fn ask_to_mount(&mut self, consent: &Consent) -> Result<()> {
+        match self {
+            Link::Usb(provider) => {
+                if !consent.given() && !ddi_mounted(provider).await? {
+                    ask(provider, consent, Act::Mount).await?;
+                }
+            }
+            Link::Wifi { handle, handshake } => {
+                if !consent.given() && !ddi_mounted_rsd(handle, handshake).await? {
+                    ask_rsd(handle, handshake, consent, Act::Mount).await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Launches `bundle_id` (the disk image must be mounted). Unless `detach`, forwards its
@@ -256,6 +282,11 @@ pub async fn lockdown_session(provider: &dyn IdeviceProvider) -> Result<Lockdown
 
 /// `udid` on USB, or the only device on USB, paired: asks to trust this computer if needed.
 pub async fn usb_provider(config: &Path, udid: Option<&str>) -> Result<UsbProvider> {
+    Ok(usb_device(config, udid).await?.provider)
+}
+
+/// The device of [`usb_provider`], with its UDID.
+pub async fn usb_device(config: &Path, udid: Option<&str>) -> Result<usb::Attached> {
     let devices = usb::attached(config).await?;
     let device = match udid {
         Some(udid) => devices
@@ -274,7 +305,7 @@ pub async fn usb_provider(config: &Path, udid: Option<&str>) -> Result<UsbProvid
         }
     };
     device.provider.ensure_paired().await?;
-    Ok(device.provider)
+    Ok(device)
 }
 
 /// usbmuxd lists no such device: say so, and why when the iPhone is on USB all the same.
@@ -311,18 +342,54 @@ pub async fn device_name(lockdown: &mut LockdownClient) -> Result<String> {
 /// Image type of the personalized developer disk image used since iOS 17.
 const PERSONALIZED: &str = "Personalized";
 
+/// Asks the user about the device on USB, by its name, unless `consent` is given.
+pub async fn ask(provider: &dyn IdeviceProvider, consent: &Consent, act: Act) -> Result<()> {
+    if consent.given() {
+        return Ok(());
+    }
+    let name = async { device_name(&mut lockdown_session(provider).await?).await };
+    // A device that doesn't say its name is asked about all the same.
+    let name = name.await.unwrap_or_default();
+    consent.ask(act, &name, false).await
+}
+
+/// [`ask`], through the CoreDevice tunnel opened over Wi-Fi.
+pub async fn ask_rsd(
+    handle: &mut AdapterHandle,
+    handshake: &mut RsdHandshake,
+    consent: &Consent,
+    act: Act,
+) -> Result<()> {
+    if consent.given() {
+        return Ok(());
+    }
+    let name = async {
+        let mut lockdown = LockdownClient::connect_rsd(handle, handshake).await?;
+        device_name(&mut lockdown).await
+    };
+    let name = name.await.unwrap_or_default();
+    consent.ask(act, &name, true).await
+}
+
 pub async fn ddi_mounted(provider: &dyn IdeviceProvider) -> Result<bool> {
     let mut mounter = ImageMounter::connect(provider).await?;
     Ok(mounter.lookup_image(PERSONALIZED).await.is_ok())
 }
 
+/// Mounts the developer disk image unless it is mounted, after asking if `consent` isn't given.
 pub async fn ensure_ddi(
     provider: &dyn IdeviceProvider,
     ddi: Option<&Path>,
+    consent: &Consent,
     on_event: OnEvent,
 ) -> Result<()> {
+    // Even when there is nothing to mount: it remembers a device named with --udid.
+    let given = consent.given();
     if ddi_mounted(provider).await? {
         return Ok(());
+    }
+    if !given {
+        ask(provider, consent, Act::Mount).await?;
     }
     let (manifest, image, trust_cache) = read_ddi(ddi).await?;
     let chip_id = unique_chip_id(provider).await?;
@@ -356,14 +423,20 @@ pub async fn ddi_mounted_rsd(
     Ok(mounter.lookup_image(PERSONALIZED).await.is_ok())
 }
 
+/// [`ensure_ddi`], through the CoreDevice tunnel.
 pub async fn ensure_ddi_rsd(
     handle: &mut AdapterHandle,
     handshake: &mut RsdHandshake,
     ddi: Option<&Path>,
+    consent: &Consent,
     on_event: OnEvent,
 ) -> Result<()> {
+    let given = consent.given();
     if ddi_mounted_rsd(handle, handshake).await? {
         return Ok(());
+    }
+    if !given {
+        ask_rsd(handle, handshake, consent, Act::Mount).await?;
     }
     let (manifest, image, trust_cache) = read_ddi(ddi).await?;
     let mut lockdown = LockdownClient::connect_rsd(handle, handshake).await?;
@@ -533,10 +606,11 @@ async fn forward(
 pub const HOST_NAME: &str = "compote";
 
 pub struct RemoteTarget {
+    pub udid: String,
     pub addr: SocketAddr,
     pub pairing: RpPairingFile,
-    /// Config directory and UDID under which to remember `addr` once the device answers.
-    pub remember: Option<(PathBuf, String)>,
+    /// Config directory in which to remember `addr` once the device answers.
+    pub remember: Option<PathBuf>,
 }
 
 /// The port iOS's Remote Pairing service has listened on in every test so far.
@@ -597,9 +671,10 @@ pub async fn wifi_target(
         .await
         .with_context(|| format!("reading {}", record.display()))?;
     Ok(RemoteTarget {
+        udid,
         addr,
         pairing,
-        remember: Some((config.to_path_buf(), udid)),
+        remember: Some(config.to_path_buf()),
     })
 }
 
@@ -691,9 +766,10 @@ pub async fn list_devices(
                 continue;
             };
             let target = RemoteTarget {
+                udid: udid.clone(),
                 addr,
                 pairing,
-                remember: Some((config.to_path_buf(), udid.clone())),
+                remember: Some(config.to_path_buf()),
             };
             let name = async {
                 let (mut handle, mut handshake) = remote_tunnel(target).await?;
@@ -729,8 +805,8 @@ pub async fn remote_tunnel(mut remote: RemoteTarget) -> Result<(AdapterHandle, R
         .context(
             "verifying the Remote Pairing record (pair again over USB with compote wifi enable)",
         )?;
-    if let Some((config, udid)) = &remote.remember
-        && let Err(error) = store::save_last_address(config, udid, remote.addr)
+    if let Some(config) = &remote.remember
+        && let Err(error) = store::save_last_address(config, &remote.udid, remote.addr)
     {
         eprintln!("warning: can't remember the device's address: {error:#}");
     }

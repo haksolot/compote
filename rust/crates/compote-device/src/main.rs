@@ -13,10 +13,14 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use compote_device::{
-    apps, block_on, ddi_mounted, ddi_mounted_rsd, default_config_dir, describe_error, device_name,
-    devices, discovery, ensure_ddi, ensure_ddi_rsd, flush_reports_rsd, launch, launch_through,
-    list_crashes, list_devices, lockdown_session, mirror, parse_host, pull_reports, remote_tunnel,
-    select_reports, usb_provider, watches, wifi,
+    apps, ask, ask_rsd, block_on,
+    consent::{Act, Consent},
+    ddi_mounted, ddi_mounted_rsd, default_config_dir, describe_error, device_name, devices,
+    discovery, ensure_ddi, ensure_ddi_rsd, flush_reports_rsd, launch, launch_through, list_crashes,
+    list_devices, lockdown_session, mirror, parse_host, pull_reports, remote_tunnel,
+    select_reports,
+    text::printable,
+    usb_device, watches, wifi,
     wifi::{WIFI_DOMAIN, WIFI_KEY},
     wifi_target,
 };
@@ -133,6 +137,10 @@ enum Command {
     /// List the Apple Watches paired with the iPhone: name, model, watchOS version and
     /// UDID, one per line, and as a `watches` event.
     Watches,
+    /// Print the device `mirror-stream` would show, as JSON: its UDID, and its name made fit
+    /// for a title. Asks first, on the terminal, about a device compote has never worked with:
+    /// `mirror-stream` can't when a program holds its stdin and stderr.
+    MirrorDevice,
     /// Mirror the screen: H.265 (Annex B) on stdout, input as JSON lines on stdin, events
     /// on stderr (SPEC-2677). Try `compote-device mirror-stream | ffplay -fflags nobuffer
     /// -flags low_delay -framedrop -probesize 32 -analyzeduration 0 -vf setpts=0 -f hevc -`
@@ -235,14 +243,17 @@ async fn run(cli: Cli) -> Result<()> {
     }
     if cli.wifi {
         let target = wifi_target(&config, cli.udid.as_deref(), cli.host).await?;
+        let udid = target.udid.clone();
+        let consent = Consent::new(&config, &udid, cli.udid.is_some());
         let (handle, handshake) = remote_tunnel(target).await?;
-        return run_wifi(cli.command, handle, handshake).await;
+        return run_wifi(cli.command, &udid, consent, handle, handshake).await;
     }
     if let Command::RsdServices = &cli.command {
         bail!("rsd-services needs --wifi");
     }
-    let provider = usb_provider(&config, cli.udid.as_deref()).await?;
-    let provider = &provider as &dyn IdeviceProvider;
+    let device = usb_device(&config, cli.udid.as_deref()).await?;
+    let consent = Consent::new(&config, &device.udid, cli.udid.is_some());
+    let provider = &device.provider as &dyn IdeviceProvider;
     match cli.command {
         Command::Info => {
             let mut lockdown = lockdown_session(provider).await?;
@@ -294,7 +305,7 @@ async fn run(cli: Cli) -> Result<()> {
             let mounted = ddi_mounted(provider).await?;
             println!("{}", if mounted { "mounted" } else { "not mounted" });
         }
-        Command::DdiMount { ddi } => ensure_ddi(provider, ddi.as_deref(), event).await?,
+        Command::DdiMount { ddi } => ensure_ddi(provider, ddi.as_deref(), &consent, event).await?,
         Command::Launch {
             bundle_id,
             ddi,
@@ -303,7 +314,7 @@ async fn run(cli: Cli) -> Result<()> {
             args,
         } => {
             if !no_ddi_check {
-                ensure_ddi(provider, ddi.as_deref(), event).await?;
+                ensure_ddi(provider, ddi.as_deref(), &consent, event).await?;
             }
             launch(provider, &bundle_id, &args, detach, event).await?;
         }
@@ -315,6 +326,11 @@ async fn run(cli: Cli) -> Result<()> {
             let list = read_watches!(CompanionProxy::connect(provider));
             print_watches(&list)?;
         }
+        Command::MirrorDevice => {
+            ask(provider, &consent, Act::Mirror).await?;
+            let mut lockdown = lockdown_session(provider).await?;
+            print_mirror_device(&device.udid, &device_name(&mut lockdown).await?);
+        }
         Command::MirrorStream {
             watch,
             ddi,
@@ -322,6 +338,7 @@ async fn run(cli: Cli) -> Result<()> {
             allow_keyboard,
         } => {
             refuse_watch(watch.as_deref())?;
+            ask(provider, &consent, Act::Mirror).await?;
             let proxy = CoreDeviceProxy::connect(provider)
                 .await
                 .context("can't open a CoreDevice tunnel (needs iOS 17.4 or later)")?;
@@ -329,7 +346,7 @@ async fn run(cli: Cli) -> Result<()> {
             let mut handle = proxy.create_software_tunnel()?.to_async_handle();
             let rsd = handle.connect_to_service_port(rsd_port).await?;
             let mut handshake = RsdHandshake::new(rsd).await?;
-            ensure_ddi_rsd(&mut handle, &mut handshake, ddi.as_deref(), event).await?;
+            ensure_ddi_rsd(&mut handle, &mut handshake, ddi.as_deref(), &consent, event).await?;
             let options = mirror::session::Options {
                 layout: keyboard_layout,
                 allow_keyboard,
@@ -350,6 +367,8 @@ async fn run(cli: Cli) -> Result<()> {
 /// Runs `command` through the CoreDevice tunnel opened over Wi-Fi.
 async fn run_wifi(
     command: Command,
+    udid: &str,
+    consent: Consent,
     mut handle: AdapterHandle,
     mut handshake: RsdHandshake,
 ) -> Result<()> {
@@ -395,7 +414,7 @@ async fn run_wifi(
             println!("{}", if mounted { "mounted" } else { "not mounted" });
         }
         Command::DdiMount { ddi } => {
-            ensure_ddi_rsd(&mut handle, &mut handshake, ddi.as_deref(), event).await?
+            ensure_ddi_rsd(&mut handle, &mut handshake, ddi.as_deref(), &consent, event).await?
         }
         Command::Launch {
             bundle_id,
@@ -405,7 +424,8 @@ async fn run_wifi(
             args,
         } => {
             if !no_ddi_check {
-                ensure_ddi_rsd(&mut handle, &mut handshake, ddi.as_deref(), event).await?;
+                ensure_ddi_rsd(&mut handle, &mut handshake, ddi.as_deref(), &consent, event)
+                    .await?;
             }
             launch_through(handle, handshake, &bundle_id, &args, detach, event).await?;
         }
@@ -431,6 +451,11 @@ async fn run_wifi(
             let list = read_watches!(CompanionProxy::connect_rsd(&mut handle, &mut handshake));
             print_watches(&list)?;
         }
+        Command::MirrorDevice => {
+            ask_rsd(&mut handle, &mut handshake, &consent, Act::Mirror).await?;
+            let mut lockdown = LockdownClient::connect_rsd(&mut handle, &mut handshake).await?;
+            print_mirror_device(udid, &device_name(&mut lockdown).await?);
+        }
         Command::MirrorStream {
             watch,
             ddi,
@@ -438,7 +463,8 @@ async fn run_wifi(
             allow_keyboard,
         } => {
             refuse_watch(watch.as_deref())?;
-            ensure_ddi_rsd(&mut handle, &mut handshake, ddi.as_deref(), event).await?;
+            ask_rsd(&mut handle, &mut handshake, &consent, Act::Mirror).await?;
+            ensure_ddi_rsd(&mut handle, &mut handshake, ddi.as_deref(), &consent, event).await?;
             let options = mirror::session::Options {
                 layout: keyboard_layout,
                 allow_keyboard,
@@ -458,6 +484,11 @@ async fn run_wifi(
 fn parse_layout(value: &str) -> Result<mirror::keyboard::Layout, String> {
     mirror::keyboard::Layout::from_name(value)
         .ok_or_else(|| format!("unknown keyboard layout {value:?} (us, fr)"))
+}
+
+fn print_mirror_device(udid: &str, name: &str) {
+    let name = printable(name);
+    println!("{}", serde_json::json!({ "udid": udid, "name": name }));
 }
 
 /// Watch mirroring goes through the iPhone and isn't written yet (TASK-25ae).

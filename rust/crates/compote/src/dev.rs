@@ -15,7 +15,11 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
 use clap::Args;
-use compote_device::{Link, no_events};
+use compote_device::{
+    Link,
+    consent::{Consent, NotAllowed},
+    no_events,
+};
 
 use crate::build::{self, BuildOptions};
 use crate::device::{self, AppRunner, ConnectionArgs, RunEnd, Target};
@@ -68,6 +72,7 @@ pub fn run(args: RunArgs) -> Result<bool> {
         config,
         args,
         target: None,
+        consent: None,
         link: None,
         signer: None,
     };
@@ -94,6 +99,8 @@ struct Session {
     crash_directory: PathBuf,
     /// Chosen at the first install.
     target: Option<Target>,
+    /// Chosen with it.
+    consent: Option<Consent>,
     /// Dropped after a device error, to connect again next time.
     link: Option<Link>,
     /// The certificate and profiles, got from Apple at the first install.
@@ -124,13 +131,25 @@ impl Session {
             .ok_or_else(|| anyhow!("no device chosen yet"))
     }
 
+    fn consent(&self) -> Result<Consent> {
+        self.consent
+            .clone()
+            .ok_or_else(|| anyhow!("no device chosen yet"))
+    }
+
     /// Signs the built `app` for the device (chosen the first time) and installs it.
     /// Returns the bundle ID it is installed under.
     async fn deploy(&mut self, app: PathBuf) -> Result<String> {
         if self.target.is_none() {
             let target = device::target(&self.args.connection, &self.config).await?;
             println!("Installing to device: {}", target.describe());
+            self.consent = Some(target.consent(&self.config));
             self.target = Some(target);
+        }
+        // Launching will mount the disk image: ask before the app is signed and installed.
+        let consent = self.consent()?;
+        if !self.args.no_launch && !consent.given() {
+            self.link().await?.ask_to_mount(&consent).await?;
         }
         let target = self.target()?.clone();
 
@@ -169,10 +188,12 @@ impl Session {
             arguments: Vec::new(),
             show_framework_logs: self.args.frameworks,
             watching: self.args.watch,
+            consent: self.consent()?,
         };
+        let consent = runner.consent.clone();
         let link = self.link().await?;
         if !console {
-            link.ensure_ddi(None, no_events).await?;
+            link.ensure_ddi(None, &consent, no_events).await?;
             link.launch(bundle_id, &[], true, no_events).await?;
             println!("Launched.");
             return Ok(None);
@@ -271,6 +292,7 @@ impl Session {
                 Event::Deployed(Ok(None)) => {
                     eprintln!("Watching for changes... (Ctrl-C to stop)");
                 }
+                Event::Deployed(Err(error)) if error.is::<NotAllowed>() => return Err(error),
                 Event::Deployed(Err(error)) => {
                     eprintln!("\nError: {}", compote_device::describe_error(&error));
                     eprintln!("Waiting for changes... (Ctrl-C to stop)");

@@ -2,9 +2,11 @@
 //! stdout is the video, its stderr the events (SPEC-2677).
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+use anyhow::{Context, Result};
 use serde_json::Value;
 
 /// How compote-device is to be reached and what it is to mirror.
@@ -30,8 +32,61 @@ pub struct Target {
     pub allow_keyboard: bool,
 }
 
+/// The device to mirror, as compote-device found it.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct Found {
+    pub udid: String,
+    /// Already made fit for a title by compote-device.
+    pub name: String,
+}
+
+/// Has compote-device find the device before the window opens. It asks about one compote has
+/// never worked with on our terminal, which mirror-stream couldn't: we hold its stdin and
+/// stderr. `None` when it failed or the user said no: it has said why.
+pub fn find(program: &Path, target: &Target) -> Result<Option<Found>> {
+    let output = Command::new(program)
+        .args(reach(target))
+        .arg("mirror-device")
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .output()
+        .with_context(|| {
+            format!(
+                "can't run {} (--compote-device to name it)",
+                program.display()
+            )
+        })?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    serde_json::from_slice(&output.stdout)
+        .map(Some)
+        .context("compote-device didn't say which device it found")
+}
+
 /// compote-device's arguments for a mirror-stream session.
 pub fn args(target: &Target) -> Vec<String> {
+    let mut args = reach(target);
+    let mut push = |flag: &str, value: Option<String>| {
+        args.push(flag.into());
+        args.extend(value);
+    };
+    push("mirror-stream", None);
+    if let Some(ddi) = &target.ddi {
+        push("--ddi", Some(ddi.display().to_string()));
+    }
+    if let Some(layout) = &target.keyboard_layout {
+        push("--keyboard-layout", Some(layout.clone()));
+    }
+    if target.allow_keyboard {
+        push("--allow-keyboard", None);
+    }
+    args
+}
+
+/// compote-device's arguments that say which device, and how to reach it.
+fn reach(target: &Target) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     let mut push = |flag: &str, value: Option<String>| {
         args.push(flag.into());
@@ -45,16 +100,6 @@ pub fn args(target: &Target) -> Vec<String> {
     }
     if let Some(host) = &target.host {
         push("--host", Some(host.clone()));
-    }
-    push("mirror-stream", None);
-    if let Some(ddi) = &target.ddi {
-        push("--ddi", Some(ddi.display().to_string()));
-    }
-    if let Some(layout) = &target.keyboard_layout {
-        push("--keyboard-layout", Some(layout.clone()));
-    }
-    if target.allow_keyboard {
-        push("--allow-keyboard", None);
     }
     args
 }

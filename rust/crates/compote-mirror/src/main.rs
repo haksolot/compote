@@ -144,8 +144,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
         .compote_device
         .clone()
         .unwrap_or_else(default_compote_device);
+    let Some(found) = device::find(&program, &cli.target)? else {
+        return Ok(ExitCode::FAILURE);
+    };
+    // The device agreed to, even if another one is plugged in meanwhile.
+    let target = Target {
+        udid: Some(found.udid),
+        ..cli.target.clone()
+    };
     let mut child = Command::new(&program)
-        .args(device::args(&cli.target))
+        .args(device::args(&target))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -174,7 +182,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         std::thread::spawn(move || feed_decoder(video, &ffmpeg, &hwaccel, &shared, &input, &proxy))
     };
 
-    let mut app = App::new(shared, input.clone());
+    let mut app = App::new(shared, input.clone(), found.name);
     app.trace = cli.trace;
     app.hwaccel = cli.hwaccel.clone();
     app.probe = cli
@@ -368,7 +376,20 @@ fn feed_decoder(
     }
 }
 
+/// The window's title: the device's name first, which a taskbar cuts last.
+fn title(device: &str, picture: Option<(Size, &str)>) -> String {
+    match picture {
+        Some((size, orientation)) => format!(
+            "{device} — compote mirror — {}×{} {orientation}",
+            size.w, size.h
+        ),
+        None => format!("{device} — compote mirror — connecting…"),
+    }
+}
+
 struct App {
+    /// The device's name.
+    device: String,
     shared: Arc<Shared>,
     input: Input,
     window: Option<Rc<Window>>,
@@ -398,8 +419,9 @@ struct App {
 }
 
 impl App {
-    fn new(shared: Arc<Shared>, input: Input) -> Self {
+    fn new(shared: Arc<Shared>, input: Input, device: String) -> Self {
         App {
+            device,
             shared,
             input,
             window: None,
@@ -607,14 +629,17 @@ impl App {
         );
     }
 
+    /// The title without the notice.
+    fn base_title(&self) -> String {
+        let picture = self.video.as_ref();
+        title(
+            &self.device,
+            picture.map(|(video, orientation)| (self.turn.size(*video), orientation.as_str())),
+        )
+    }
+
     fn update_title(&mut self) {
-        let mut title = match &self.video {
-            Some((video, orientation)) => {
-                let size = self.turn.size(*video);
-                format!("compote mirror — {}×{} {orientation}", size.w, size.h)
-            }
-            None => "compote mirror — connecting…".into(),
-        };
+        let mut title = self.base_title();
         if let Some((notice, until)) = &self.notice {
             if Instant::now() < *until {
                 title = format!("{title} — {notice}");
@@ -637,7 +662,7 @@ impl ApplicationHandler<Wake> for App {
             return;
         }
         let attributes = Window::default_attributes()
-            .with_title("compote mirror — connecting…")
+            .with_title(self.base_title())
             .with_inner_size(LogicalSize::new(400.0, 865.0));
         // The app id (Wayland) and class (X11) that window rules match.
         #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
@@ -868,7 +893,7 @@ mod tests {
 
     /// A window on a video of this size and orientation, once it has been resized.
     fn app(video: Size, orientation: &str, window: Size) -> App {
-        let mut app = App::new(Arc::default(), Input::default());
+        let mut app = App::new(Arc::default(), Input::default(), "Zoé's iPhone".into());
         app.window_size = window;
         app.on_geometry(video, orientation.into());
         app
@@ -899,6 +924,23 @@ mod tests {
             assert_eq!(at(&mut app, 50.0, 20.0), Some(expected), "{orientation}");
             assert_eq!(app.clamped(), Some(expected), "{orientation}");
         }
+    }
+
+    #[test]
+    fn the_title_starts_with_the_device_s_name_in_both_orientations() {
+        let new = App::new(Arc::default(), Input::default(), "Zoé's iPhone".into());
+        assert_eq!(
+            new.base_title(),
+            "Zoé's iPhone — compote mirror — connecting…"
+        );
+        assert_eq!(
+            app(VIDEO, "portrait", TALL).base_title(),
+            "Zoé's iPhone — compote mirror — 1184×2560 portrait"
+        );
+        assert_eq!(
+            app(VIDEO, "landscape-right", WIDE).base_title(),
+            "Zoé's iPhone — compote mirror — 2560×1184 landscape-right"
+        );
     }
 
     #[test]

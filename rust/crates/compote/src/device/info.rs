@@ -136,6 +136,7 @@ mod tests {
             udid: UDID.into(),
             name: "iPhone".into(),
             wifi,
+            named: false,
         }
     }
 

@@ -4,7 +4,6 @@
 //! ConnectionOptions in swift/Sources/XToolSupport).
 
 pub mod capture;
-pub mod companion;
 pub mod crash;
 pub mod fetch;
 pub mod info;
@@ -20,7 +19,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
-use compote_device::{LaunchEnd, Link, devices::Device, no_events};
+use compote_device::{
+    LaunchEnd, Link, consent::Consent, devices::Device, no_events, text::printable,
+};
 
 use crate::doctor::Style;
 
@@ -119,21 +120,29 @@ pub struct Target {
     pub name: String,
     /// Through the Remote Pairing tunnel over the network, rather than USB.
     pub wifi: bool,
+    /// The user gave its UDID.
+    pub named: bool,
 }
 
 impl Target {
-    fn from(device: &Device) -> Self {
+    fn from(device: &Device, named: bool) -> Self {
         Self {
             udid: device.udid.clone(),
             name: device.name.clone(),
             wifi: device.connection == "wifi",
+            named,
         }
+    }
+
+    /// The user's agreement to work with this device, asked for before it is changed.
+    pub fn consent(&self, config: &Path) -> Consent {
+        Consent::new(config, &self.udid, self.named)
     }
 
     pub fn describe(&self) -> String {
         format!(
             "{} ({}, udid: {})",
-            self.name,
+            printable(&self.name),
             if self.wifi { "Wi-Fi" } else { "USB" },
             self.udid
         )
@@ -164,7 +173,7 @@ async fn reachable(connection: &ConnectionArgs, config: &Path) -> Vec<Target> {
     .await;
     matching(listed, connection.udid.as_deref())
         .iter()
-        .map(Target::from)
+        .map(|device| Target::from(device, connection.udid.is_some()))
         .collect()
 }
 
@@ -441,11 +450,13 @@ pub fn launch(args: LaunchArgs) -> Result<bool> {
                 arguments: args.args,
                 show_framework_logs: false,
                 watching: false,
+                consent: device.consent(&config),
             };
             return runner.run(&mut link, &apps).await;
         }
 
-        link.ensure_ddi(None, no_events).await?;
+        link.ensure_ddi(None, &device.consent(&config), no_events)
+            .await?;
         let launched = link
             .launch(&app.bundle_id, &args.args, true, no_events)
             .await?;
@@ -468,6 +479,7 @@ pub struct AppRunner {
     pub show_framework_logs: bool,
     /// Under `compote dev --watch`, where Ctrl-C stops watching rather than following.
     pub watching: bool,
+    pub consent: Consent,
 }
 
 /// How following an app stopped.
@@ -496,7 +508,7 @@ impl AppRunner {
         let process = executable(select(&self.bundle_id, apps)?)?;
         // Reports already on the device, so that only a new one is shown afterwards.
         let previous = link.crashes(Some(&process)).await.unwrap_or_default();
-        link.ensure_ddi(None, no_events).await?;
+        link.ensure_ddi(None, &self.consent, no_events).await?;
 
         if self.watching {
             eprintln!(
@@ -769,13 +781,14 @@ mod tests {
 
     #[test]
     fn target_describes_its_transport() {
-        let target = Target::from(&device("AAAA", "iPhone", Some("192.168.1.18:49152")));
+        let target = Target::from(&device("AAAA", "iPhone", Some("192.168.1.18:49152")), false);
         assert_eq!(
             target,
             Target {
                 udid: "AAAA".into(),
                 name: "iPhone".into(),
-                wifi: true
+                wifi: true,
+                named: false
             }
         );
         assert_eq!(target.describe(), "iPhone (Wi-Fi, udid: AAAA)");
