@@ -1,6 +1,6 @@
 //! The displayed size of the video, and the mapping from its pixels to HID coordinates.
 
-use super::input::Point;
+use super::{events::Orientation, input::Point};
 
 /// The picture a viewer shows: the coded frame cropped to the size the device negotiated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +28,34 @@ impl Geometry {
             width: cw.min(nw),
             height: ch.min(nh),
         }
+    }
+
+    /// The same picture as the panel holds it, in portrait, with where a point of this one
+    /// is in it. The touchscreen's axes are the panel's, whichever way the app is: they
+    /// differ from the video's only if the device turned the video itself, which makes it
+    /// a landscape one (never seen yet, TASK-b133). `landscape-right` has the bottom of
+    /// the panel on the right, as in UIKit.
+    pub fn on_panel(self, orientation: Orientation, point: Point) -> (Geometry, Point) {
+        let (w, h) = (self.width as f64, self.height as f64);
+        let turned = match orientation {
+            Orientation::LandscapeRight => Point {
+                x: h - point.y,
+                y: point.x,
+            },
+            Orientation::LandscapeLeft => Point {
+                x: point.y,
+                y: w - point.x,
+            },
+            Orientation::Portrait | Orientation::PortraitUpsideDown => return (self, point),
+        };
+        if self.width <= self.height {
+            return (self, point);
+        }
+        let panel = Geometry {
+            width: self.height,
+            height: self.width,
+        };
+        (panel, turned)
     }
 
     /// The touchscreen's coordinates for a point of the video frame: 0..=65535 on each
@@ -92,6 +120,44 @@ mod tests {
                 height: 2576
             }
         );
+    }
+
+    #[test]
+    fn a_video_of_the_panel_is_touched_as_it_is_in_the_four_orientations() {
+        let at = Point { x: 100.0, y: 30.0 };
+        for orientation in [
+            Orientation::Portrait,
+            Orientation::LandscapeLeft,
+            Orientation::LandscapeRight,
+            Orientation::PortraitUpsideDown,
+        ] {
+            assert_eq!(PHONE.on_panel(orientation, at), (PHONE, at));
+        }
+    }
+
+    #[test]
+    fn a_video_the_device_turned_is_touched_on_the_panel() {
+        let turned = Geometry {
+            width: 2560,
+            height: 1184,
+        };
+        let at = Point { x: 100.0, y: 30.0 };
+        assert_eq!(
+            turned.on_panel(Orientation::LandscapeRight, at),
+            (
+                PHONE,
+                Point {
+                    x: 1154.0,
+                    y: 100.0
+                }
+            )
+        );
+        assert_eq!(
+            turned.on_panel(Orientation::LandscapeLeft, at),
+            (PHONE, Point { x: 30.0, y: 2460.0 })
+        );
+        // The orientation is not known yet, or late: the picture's own axes.
+        assert_eq!(turned.on_panel(Orientation::Portrait, at), (turned, at));
     }
 
     #[test]
