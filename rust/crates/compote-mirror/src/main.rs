@@ -6,11 +6,14 @@ mod decoder;
 mod detect;
 mod device;
 mod events;
+mod feed;
 mod geometry;
 mod keys;
 mod paint;
+mod pipe;
 mod pointer;
 mod probe;
+mod turn;
 
 use std::io::{BufRead, BufReader, Read};
 use std::num::NonZeroU32;
@@ -18,6 +21,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,8 +39,10 @@ use annexb::{PictureCounter, VpsFinder};
 use decoder::{Decoder, Frame};
 use device::{Input, Target};
 use events::Event;
+use feed::{Feed, Gate};
 use geometry::{Rect, Size};
 use pointer::{Pointer, Scroll};
+use turn::Turn;
 
 /// How long a resize must settle before the decoder is restarted at the new size.
 const RESIZE_SETTLE: Duration = Duration::from_millis(200);
@@ -44,11 +50,8 @@ const RESIZE_SETTLE: Duration = Duration::from_millis(200);
 const NOTICE: Duration = Duration::from_secs(4);
 /// One wheel notch, in video pixels.
 const WHEEL_LINE: f64 = 100.0;
-/// Pictures fed to ffmpeg and not yet decoded beyond which the stream is late: the rest is
-/// dropped up to the next keyframe, which is asked for.
-const MAX_BACKLOG: usize = 3;
-/// How long ffmpeg is given to decode what it was fed before the stream resumes.
-const CATCH_UP: Duration = Duration::from_millis(200);
+/// How often the video thread looks at the time when no video arrives.
+const TICK: Duration = Duration::from_millis(100);
 
 #[derive(Parser)]
 #[command(
@@ -72,10 +75,10 @@ struct Cli {
     /// software), none (software), or an ffmpeg hwaccel name (cuda, vaapi, vulkan, ...).
     #[arg(long, default_value = "auto")]
     hwaccel: String,
-    /// Measure the latency: touch the picture at X,Y (fractions of its width and height,
-    /// say 0.5,0.9) again and again, time each touch until the picture changes there, then
-    /// print the figures and quit. Pick a spot where a touch only lights something up,
-    /// such as a Calculator key.
+    /// Measure the latency: touch the picture at X,Y (fractions of its width and height
+    /// with the device held in portrait, say 0.5,0.9) again and again, time each touch until
+    /// the picture changes there, then print the figures and quit. Pick a spot where a touch
+    /// only lights something up, such as a Calculator key.
     #[arg(long, value_name = "X,Y", value_parser = parse_point)]
     latency_probe: Option<(f64, f64)>,
     /// How many touches the latency probe times.
@@ -263,38 +266,58 @@ fn read_events(stderr: impl Read, proxy: EventLoopProxy<Wake>) -> Option<String>
 /// mirror-stream's stdout into ffmpeg. A decoder is (re)started for the size the window
 /// wants, on a keyframe: one is asked for, and the new decoder is fed from its VPS on.
 /// When ffmpeg falls behind (a hardware decoder starting up, a slow machine) the stream
-/// is dropped up to the next keyframe rather than queued: late frames are never shown.
+/// is dropped up to the next keyframe rather than queued: late frames are not shown, unless
+/// that keyframe doesn't come (see `feed`). The video is read on a thread of its own, so
+/// that a keyframe that doesn't come is asked for again even when nothing arrives.
 fn feed_decoder(
-    mut video: impl Read,
+    mut video: impl Read + Send + 'static,
     ffmpeg: &str,
     hwaccel: &str,
     shared: &Arc<Shared>,
     input: &Input,
     proxy: &EventLoopProxy<Wake>,
 ) {
+    let (chunks, received) = mpsc::sync_channel::<(Vec<u8>, Instant)>(256);
+    std::thread::spawn(move || {
+        let mut buffer = vec![0u8; 1 << 16];
+        while let Ok(n @ 1..) = video.read(&mut buffer) {
+            if chunks.send((buffer[..n].to_vec(), Instant::now())).is_err() {
+                break;
+            }
+        }
+    });
     let mut finder = VpsFinder::default();
     let mut counter = PictureCounter::default();
     let mut decoder: Option<Decoder> = None;
-    let mut pending: Option<(Option<Size>, Size)> = None;
-    // Dropping up to the next VPS: since when, and whether a keyframe was asked for since.
-    let mut skipping: Option<(Instant, bool)> = None;
-    let mut buffer = vec![0u8; 1 << 16];
+    let mut gate = Gate::default();
+    // Video not fed: its bytes, the pictures that begin in them, when it arrived.
+    let mut aside: Vec<(Vec<u8>, usize, Instant)> = Vec::new();
+    // The decoder to start on the next keyframe, and when one was last asked for.
+    let mut pending: Option<((Option<Size>, Size), Instant)> = None;
     loop {
-        let n = match video.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
+        let chunk = match received.recv_timeout(TICK) {
+            Ok(chunk) => Some(chunk),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
         };
         let now = Instant::now();
-        let chunk = &buffer[..n];
-        let vps = finder.find(chunk);
-        let pictures = counter.count(chunk);
         let wanted = *lock(&shared.wanted);
         let current = decoder.as_ref().map(|d| (d.crop, d.out));
-        if wanted.is_some() && wanted != current && wanted != pending {
-            pending = wanted;
+        if let Some(wanted) = wanted
+            && Some(wanted) != current
+            && pending.is_none_or(|(size, asked)| size != wanted || now >= asked + feed::ASK_AGAIN)
+        {
+            pending = Some((wanted, now));
             input.send(&json!({"keyframe": true}));
         }
-        if let (Some((crop, out)), Some(at)) = (pending, vps) {
+        let mut vps = None;
+        let arrived = chunk.is_some();
+        if let Some((chunk, at)) = chunk {
+            vps = finder.find(&chunk);
+            let pictures = counter.count(&chunk);
+            aside.push((chunk, pictures, at));
+        }
+        if let (Some(((crop, out), _)), Some(from)) = (pending, vps) {
             decoder = None;
             let (shared, proxy) = (shared.clone(), proxy.clone());
             let hardware = shared.clone();
@@ -307,60 +330,40 @@ fn feed_decoder(
             let on_hardware = move |kind| *lock(&hardware.hardware) = Some(kind);
             match Decoder::spawn(ffmpeg, crop, out, hwaccel, on_frame, on_hardware) {
                 Ok(mut started) => {
-                    let from = &chunk[at..];
-                    started.write(&[0, 0, 0, 1], 0, now);
-                    started.write(
-                        from,
-                        PictureCounter::default().count(&[&[0, 0, 1][..], from].concat()),
-                        now,
-                    );
+                    if let Some((chunk, _, at)) = aside.last() {
+                        started.write_from(&chunk[from..], *at);
+                    }
                     decoder = Some(started);
-                    skipping = None;
+                    gate = Gate::default();
                 }
                 Err(e) => eprintln!("Error: {e:#}"),
             }
             pending = None;
+            aside.clear();
             continue;
         }
-        let Some(d) = decoder.as_mut() else { continue };
-        match skipping {
-            Some((since, asked)) => {
-                // Fed nothing more, ffmpeg catches up in a frame or two; a picture it
-                // dropped would leave the backlog above zero, hence the time limit.
-                if d.backlog() > 0 && now < since + CATCH_UP {
-                    continue;
-                }
-                if !asked {
-                    input.send(&json!({"keyframe": true}));
-                    skipping = Some((since, true));
-                }
-                let Some(at) = vps else { continue };
-                d.clear_backlog();
-                let from = &chunk[at..];
-                d.write(&[0, 0, 0, 1], 0, now);
-                if !d.write(
-                    from,
-                    PictureCounter::default().count(&[&[0, 0, 1][..], from].concat()),
-                    now,
-                ) {
-                    eprintln!("warning: ffmpeg stopped; restarting it");
-                    decoder = None;
-                }
-                skipping = None;
-            }
-            None => {
-                // ffmpeg needs what follows a picture to put it out, so it is fed until
-                // its first frame; what piled up meanwhile (a hardware decoder takes a
-                // second to start) is dropped then.
-                if d.started() && d.backlog() > MAX_BACKLOG && vps.is_none() {
-                    skipping = Some((now, false));
-                    continue;
-                }
-                if !d.write(chunk, pictures, now) {
-                    eprintln!("warning: ffmpeg stopped; restarting it");
-                    decoder = None;
-                }
-            }
+        let Some(d) = decoder.as_mut() else {
+            aside.clear();
+            continue;
+        };
+        let step = gate.step(now, d.waiting(now), arrived, vps.is_some());
+        if step.ask && pending.is_none() {
+            input.send(&json!({"keyframe": true}));
+        }
+        if step.forget {
+            d.clear_backlog();
+        }
+        let written = match (step.feed, vps, aside.last()) {
+            (Feed::Nothing, ..) => continue,
+            (Feed::FromKey, Some(from), Some((chunk, _, at))) => d.write_from(&chunk[from..], *at),
+            _ => aside
+                .iter()
+                .all(|(chunk, pictures, at)| d.write(chunk, *pictures, *at)),
+        };
+        aside.clear();
+        if !written {
+            eprintln!("warning: ffmpeg stopped; restarting it");
+            decoder = None;
         }
     }
 }
@@ -370,8 +373,10 @@ struct App {
     input: Input,
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
-    /// The picture's size and orientation, from mirror-stream's events.
+    /// The video's size and the interface's orientation, from mirror-stream's events.
     video: Option<(Size, String)>,
+    /// How the video is turned to be shown upright.
+    turn: Turn,
     window_size: Size,
     rect: Option<Rect>,
     frame: Option<Frame>,
@@ -400,6 +405,7 @@ impl App {
             window: None,
             surface: None,
             video: None,
+            turn: Turn::None,
             window_size: Size { w: 0, h: 0 },
             rect: None,
             frame: None,
@@ -423,35 +429,80 @@ impl App {
         self.video.as_ref().map(|(size, _)| *size)
     }
 
-    fn relayout(&mut self) {
-        self.rect = self
-            .video_size()
-            .and_then(|video| geometry::fit(video, self.window_size));
+    /// The size of the picture as shown, upright.
+    fn picture_size(&self) -> Option<Size> {
+        self.video_size().map(|video| self.turn.size(video))
     }
 
-    /// Asks the video thread for a decoder that outputs the picture at its on-screen size.
+    fn relayout(&mut self) {
+        self.rect = self
+            .picture_size()
+            .and_then(|picture| geometry::fit(picture, self.window_size));
+    }
+
+    /// Takes the size and orientation mirror-stream announced: turns the picture, and the
+    /// window with it.
+    fn on_geometry(&mut self, video: Size, orientation: String) {
+        let turn = Turn::of(video, &orientation);
+        if self.video_size() != Some(video) || self.turn != turn {
+            // The finger is lifted where it is: the picture under it goes elsewhere.
+            let lifted = [self.pointer.cancel(), self.scroll.cancel()];
+            lifted.into_iter().for_each(|line| self.send(line));
+        }
+        self.video = Some((video, orientation));
+        self.turn = turn;
+        self.relayout();
+        let picture = turn.size(video);
+        if (picture.w > picture.h) == (self.window_size.w > self.window_size.h) {
+            self.want_decoder();
+        } else {
+            // Turn the window with the picture. The decoder is chosen once the window has
+            // its new size, which is that of the present one turned, or has kept the old.
+            self.resize_at = Some(Instant::now() + RESIZE_SETTLE);
+            if let Some(window) = &self.window
+                && !window.is_maximized()
+                && window.fullscreen().is_none()
+            {
+                let turned = PhysicalSize::new(self.window_size.h, self.window_size.w);
+                if let Some(size) = window.request_inner_size(turned) {
+                    self.window_size = Size {
+                        w: size.width,
+                        h: size.height,
+                    };
+                    self.relayout();
+                }
+            }
+        }
+        // A still screen sends no picture that would show the turn.
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Asks the video thread for a decoder that outputs the picture at its on-screen size,
+    /// not turned: `paint` turns it, so that a turn needs no new decoder, which would wait
+    /// for a key picture.
     fn want_decoder(&self) {
         if let (Some(video), Some(rect)) = (self.video_size(), self.rect) {
             *lock(&self.shared.wanted) = Some((
                 Some(video),
-                Size {
+                self.turn.size(Size {
                     w: rect.w,
                     h: rect.h,
-                },
+                }),
             ));
         }
     }
 
+    /// The cursor in the video's pixels, which mirror-stream takes, if it is on the picture.
     fn on_picture(&self) -> Option<(f64, f64)> {
-        geometry::to_video(self.rect?, self.video_size()?, self.cursor)
+        let at = geometry::to_video(self.rect?, self.picture_size()?, self.cursor)?;
+        Some(self.turn.to_video(self.video_size()?, at))
     }
 
     fn clamped(&self) -> Option<(f64, f64)> {
-        Some(geometry::to_video_clamped(
-            self.rect?,
-            self.video_size()?,
-            self.cursor,
-        ))
+        let at = geometry::to_video_clamped(self.rect?, self.picture_size()?, self.cursor);
+        Some(self.turn.to_video(self.video_size()?, at))
     }
 
     fn send(&self, line: Option<serde_json::Value>) {
@@ -483,9 +534,14 @@ impl App {
             return Vec::new();
         };
         match (&self.frame, self.rect) {
-            (Some(frame), Some(rect)) => {
-                paint::blit(&frame.pixels, frame.size, rect, size, &mut buffer)
-            }
+            (Some(frame), Some(rect)) => paint::blit(
+                &frame.pixels,
+                frame.size,
+                self.turn,
+                rect,
+                size,
+                &mut buffer,
+            ),
             _ => buffer.fill(0),
         }
         window.pre_present_notify();
@@ -553,7 +609,8 @@ impl App {
 
     fn update_title(&mut self) {
         let mut title = match &self.video {
-            Some((size, orientation)) => {
+            Some((video, orientation)) => {
+                let size = self.turn.size(*video);
                 format!("compote mirror — {}×{} {orientation}", size.w, size.h)
             }
             None => "compote mirror — connecting…".into(),
@@ -690,7 +747,9 @@ impl ApplicationHandler<Wake> for App {
                 self.send(line)
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let (Some(video), Some(rect)) = (self.video_size(), self.rect) else {
+                let (Some(video), Some(picture), Some(rect)) =
+                    (self.video_size(), self.picture_size(), self.rect)
+                else {
                     return;
                 };
                 if self.pointer.is_down() {
@@ -698,10 +757,11 @@ impl ApplicationHandler<Wake> for App {
                 }
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y as f64 * WHEEL_LINE,
-                    MouseScrollDelta::PixelDelta(p) => p.y * video.h as f64 / rect.h as f64,
+                    MouseScrollDelta::PixelDelta(p) => p.y * picture.h as f64 / rect.h as f64,
                 };
                 let at = self.on_picture();
-                for line in self.scroll.wheel(at, dy, video.h as f64, Instant::now()) {
+                let by = self.turn.vector((0.0, dy));
+                for line in self.scroll.wheel(at, by, video, Instant::now()) {
                     self.input.send(&line);
                 }
             }
@@ -747,21 +807,7 @@ impl ApplicationHandler<Wake> for App {
                     w: width,
                     h: height,
                 };
-                self.video = Some((video, orientation));
-                // Follow a rotation: turn the window when the picture turns.
-                if let Some(window) = &self.window
-                    && (video.w > video.h) != (self.window_size.w > self.window_size.h)
-                {
-                    let turned = PhysicalSize::new(self.window_size.h, self.window_size.w);
-                    if let Some(size) = window.request_inner_size(turned) {
-                        self.window_size = Size {
-                            w: size.width,
-                            h: size.height,
-                        };
-                    }
-                }
-                self.relayout();
-                self.want_decoder();
+                self.on_geometry(video, orientation);
             }
             Wake::Device(Event::InputError { reason, .. }) => {
                 let notice = if reason == "device locked" {
@@ -809,5 +855,90 @@ impl ApplicationHandler<Wake> for App {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VIDEO: Size = Size { w: 1184, h: 2560 };
+    const TALL: Size = Size { w: 592, h: 1280 };
+    const WIDE: Size = Size { w: 1280, h: 592 };
+
+    /// A window on a video of this size and orientation, once it has been resized.
+    fn app(video: Size, orientation: &str, window: Size) -> App {
+        let mut app = App::new(Arc::default(), Input::default());
+        app.window_size = window;
+        app.on_geometry(video, orientation.into());
+        app
+    }
+
+    fn at(app: &mut App, x: f64, y: f64) -> Option<(f64, f64)> {
+        app.cursor = (x, y);
+        app.on_picture()
+    }
+
+    #[test]
+    fn a_click_lands_on_the_video_s_pixel_shown_there() {
+        // The same window point, 50 right and 20 down of the picture's top left corner.
+        for (video, orientation, window, expected) in [
+            (VIDEO, "portrait", TALL, (100.0, 40.0)),
+            (VIDEO, "landscape-right", WIDE, (1144.0, 100.0)),
+            (VIDEO, "landscape-left", WIDE, (40.0, 2460.0)),
+            (VIDEO, "portrait-upside-down", TALL, (1084.0, 2520.0)),
+            // Turned by the device itself.
+            (
+                Size { w: 2560, h: 1184 },
+                "landscape-right",
+                WIDE,
+                (100.0, 40.0),
+            ),
+        ] {
+            let mut app = app(video, orientation, window);
+            assert_eq!(at(&mut app, 50.0, 20.0), Some(expected), "{orientation}");
+            assert_eq!(app.clamped(), Some(expected), "{orientation}");
+        }
+    }
+
+    #[test]
+    fn the_black_borders_of_a_turned_picture_are_not_the_picture() {
+        let mut app = app(VIDEO, "landscape-right", Size { w: 1280, h: 692 });
+        assert_eq!(at(&mut app, 50.0, 49.0), None);
+        assert_eq!(at(&mut app, 50.0, 70.0), Some((1144.0, 100.0)));
+    }
+
+    #[test]
+    fn a_turn_there_and_back_keeps_the_decoder() {
+        let mut app = app(VIDEO, "portrait", TALL);
+        let wanted = |app: &App| *lock(&app.shared.wanted);
+        let decoder = Some((Some(VIDEO), TALL));
+        assert_eq!(wanted(&app), decoder);
+        for (orientation, window) in [
+            ("landscape-right", WIDE),
+            ("landscape-left", WIDE),
+            ("portrait", TALL),
+        ] {
+            app.on_geometry(VIDEO, orientation.into());
+            // Until the window has its new size, no decoder is asked for.
+            assert_eq!(wanted(&app), decoder, "{orientation}");
+            app.window_size = window;
+            app.relayout();
+            app.want_decoder();
+            assert_eq!(wanted(&app), decoder, "{orientation}");
+        }
+    }
+
+    #[test]
+    fn a_turn_ends_the_drag_and_the_scroll() {
+        let mut app = app(VIDEO, "portrait", TALL);
+        app.pointer.press(Some((10.0, 10.0)));
+        app.on_geometry(VIDEO, "portrait".into());
+        assert!(app.pointer.is_down(), "nothing turned");
+        app.scroll
+            .wheel(Some((10.0, 10.0)), (0.0, 100.0), VIDEO, Instant::now());
+        app.on_geometry(VIDEO, "landscape-right".into());
+        assert!(!app.pointer.is_down());
+        assert_eq!(app.scroll.deadline(), None);
     }
 }
