@@ -95,7 +95,7 @@ fn ensure_login(quiet: bool) -> Result<()> {
         }
         return Ok(());
     }
-    crate::login(&config, None)
+    crate::login(&config, crate::LoginOptions::default())
 }
 
 /// The Darwin SDK: nothing to do when one is installed and complete; otherwise asks for

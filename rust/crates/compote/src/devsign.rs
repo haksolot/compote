@@ -57,7 +57,13 @@ fn bundles(app: &Path, team_id: &str) -> Result<Vec<Bundle>> {
 /// with its profile's entitlements, as a development build is. Capabilities beyond what a
 /// team profile grants (app groups, iCloud...) are not registered yet.
 pub fn sign(app: &Path, udid: &str, device_name: &str) -> Result<()> {
-    prepare(app, udid, device_name)?.sign(app)
+    prepare(app, Some((udid, device_name)))?.sign(app)
+}
+
+/// Signs `app` in place for the devices the team has already registered, registering none,
+/// as the Swift implementation's `dev build --sign` (`signInPlace` with no target device).
+pub fn sign_for_team(app: &Path) -> Result<()> {
+    prepare(app, None)?.sign(app)
 }
 
 /// What signing an app for one device needs from Apple: the development certificate and a
@@ -71,15 +77,18 @@ pub struct Signer {
     plan: BTreeMap<String, BundleSigning>,
 }
 
-/// Registers the device `udid` and gets the certificate and profiles to sign `app` with.
-pub fn prepare(app: &Path, udid: &str, device_name: &str) -> Result<Signer> {
+/// Registers the device, when given as (UDID, name), and gets the certificate and profiles to
+/// sign `app` with.
+pub fn prepare(app: &Path, device: Option<(&str, &str)>) -> Result<Signer> {
     let config = crate::paths::config_directory()?;
     let token = auth::token::saved(&config)?;
     let runtime = auth::runtime()?;
     runtime.block_on(async {
         let mut developer = Developer::restore(&config, &token).await?;
-        eprintln!("Registering the device {udid}...");
-        developer.register_device(udid, device_name).await?;
+        if let Some((udid, device_name)) = device {
+            eprintln!("Registering the device {udid}...");
+            developer.register_device(udid, device_name).await?;
+        }
         eprintln!("Fetching the development certificate...");
         let identity = developer.certificate(confirm_revocation).await?;
         let mut plan = BTreeMap::new();
