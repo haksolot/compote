@@ -1,0 +1,58 @@
+//! AirDrop's messages and archives, with no network and no radio (ADR-2653).
+//!
+//! - [`DiscoverRequest`], [`DiscoverResponse`], [`AskRequest`] and [`AskResponse`] are the
+//!   binary plists of `POST /Discover` and `POST /Ask`.
+//! - [`Upload`] unpacks the body of `POST /Upload` as it arrives, [`ArchiveWriter`] makes one:
+//!   an odc cpio archive inside gzip or DVZip.
+//!
+//! Anyone near can send these, before any authentication. Whatever comes from the other
+//! device is refused with an [`Error`] when it is malformed: nothing panics, no size it
+//! announces is allocated, and an upload that is refused leaves no file. The names in a
+//! message are checked to be safe as file names, but they and every other string are still
+//! the sender's words: escape them before showing them, and never open a link unasked.
+//!
+//! The formats were learned from owly's specification (MIT, <https://github.com/t4t5/owly>,
+//! `docs/SPEC.md`), itself drawn from the CISPA paper "Protocol Prying" (arXiv 2606.26967).
+//! No field here has been checked by compote against a real device yet. What owly itself
+//! leaves open, or was assumed, is marked "Unverified".
+
+mod archive;
+mod bplist;
+mod compression;
+mod cpio;
+mod messages;
+mod names;
+mod receive;
+
+pub use archive::ArchiveWriter;
+pub use compression::Compression;
+pub use messages::{
+    AskFile, AskForm, AskRequest, AskResponse, DiscoverRequest, DiscoverResponse, Offer,
+};
+pub use receive::{Limits, Upload};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("invalid message: {0}")]
+    Message(&'static str),
+    #[error("{0:?} is not a safe file name")]
+    UnsafeName(String),
+    #[error("{0:?} is there twice, or differs from another name only by case")]
+    Duplicate(String),
+    #[error("{0:?} is neither a plain file nor a directory")]
+    NotAFile(String),
+    #[error("{0:?} was not in the request the user accepted")]
+    NotListed(String),
+    #[error("invalid archive: {0}")]
+    Archive(&'static str),
+    #[error("invalid compressed data: {0}")]
+    Compressed(&'static str),
+    #[error("the archive is over the limit")]
+    TooLarge,
+    #[error("the archive is not complete")]
+    Incomplete,
+    #[error("the upload was already refused")]
+    Refused,
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
