@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 use crate::annexb::PictureCounter;
 use crate::feed::Waiting;
 use crate::geometry::Size;
+use crate::pipe;
 
 /// What one line of ffmpeg's log (`-loglevel level+verbose`) means to us.
 #[derive(Debug, PartialEq, Eq)]
@@ -119,17 +120,20 @@ impl Decoder {
         mut on_frame: impl FnMut(Frame) + Send + 'static,
         on_hardware: impl FnOnce(String) + Send + 'static,
     ) -> Result<Self> {
+        let frame = out.w as usize * out.h as usize * 4;
+        let (mut stdout, output) = pipe::for_frames(frame).context("no pipe for ffmpeg")?;
+        // Our end of `output` closes with the Command, at the end of this statement: the
+        // frames then end when ffmpeg does.
         let mut child = Command::new(ffmpeg)
             .args(args(crop, out, hwaccel))
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(output)
             .stderr(Stdio::piped())
             .spawn()
             .with_context(|| {
                 format!("can't run {ffmpeg}: is FFmpeg installed? (--ffmpeg to name it)")
             })?;
         let stdin = child.stdin.take();
-        let mut stdout = child.stdout.take().context("ffmpeg has no stdout")?;
         let stderr = child.stderr.take().context("ffmpeg has no stderr")?;
         std::thread::spawn(move || {
             let mut on_hardware = Some(on_hardware);
@@ -151,7 +155,7 @@ impl Decoder {
         {
             let (arrivals, started) = (arrivals.clone(), started.clone());
             std::thread::spawn(move || {
-                let mut bytes = vec![0u8; out.w as usize * out.h as usize * 4];
+                let mut bytes = vec![0u8; frame];
                 while stdout.read_exact(&mut bytes).is_ok() {
                     let decoded = Instant::now();
                     let received = arrivals

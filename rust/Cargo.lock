@@ -1163,9 +1163,11 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "clap",
+ "rustix 1.1.6",
  "serde_json",
  "softbuffer",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
  "winit",
 ]
 

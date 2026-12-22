@@ -10,6 +10,7 @@ mod feed;
 mod geometry;
 mod keys;
 mod paint;
+mod pipe;
 mod pointer;
 mod probe;
 
