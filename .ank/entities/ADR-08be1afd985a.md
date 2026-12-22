@@ -7,13 +7,12 @@ created: 2026-12-22T12:31:29Z
 author: worker-240b-companion
 status: proposed
 scope:
-  - companion/**
   - rust/crates/compote/**
   - rust/crates/compote-device/**
 constraint: |
   The companion iOS app's source lives in companion/; compote's binary carries it built unsigned by CI, and signs and installs it with the user's Apple ID; the app listens only on the device's loopback, only when compote launched it with a one-time token that both sides prove, and captures only while a connected compote asks, showing it on screen.
 schema: 4
-version: 1
+version: 2
 ---
 
 ## Context
