@@ -1,4 +1,4 @@
-//! `capture network`. The Swift compote doesn't have it.
+//! `capture network` and `capture bluetooth`. The Swift compote doesn't have it.
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 use compote_device::apps::App;
-use compote_device::capture::{Counts, End, Limits, Source, create_file, record};
+use compote_device::capture::{Counts, End, Limits, Source, Watched, create_file, record};
 
 use super::{
     ConnectionArgs, Target, choose, connect, executable, find, info::only, photos::size, present,
@@ -26,7 +26,33 @@ pub enum CaptureCommand {
     ///
     /// To watch live: compote capture network - | wireshark -k -i -
     Network(NetworkArgs),
+    /// Record a device's Bluetooth packets
+    ///
+    /// Records what iOS and the Bluetooth controller say to each other (HCI) until Ctrl-C,
+    /// --duration or --count, in a pcapng file that Wireshark opens.
+    ///
+    /// iOS gives nothing until Apple's Bluetooth logging profile is installed on the device:
+    /// https://developer.apple.com/feedback-assistant/profiles-and-logs/?name=bluetooth
+    ///
+    /// The file can hold the keys of paired devices, the names and addresses of those nearby,
+    /// contacts, and what is typed on a Bluetooth keyboard. Don't give it to anyone you
+    /// wouldn't give these to. Remove the profile when you are done.
+    ///
+    /// To watch live: compote capture bluetooth - | wireshark -k -i -
+    Bluetooth(BluetoothArgs),
 }
+
+/// How long the device may give no Bluetooth packet before compote says what it may lack.
+const SILENCE: Duration = Duration::from_secs(5);
+
+/// A quiet device gives nothing either, so this is no certainty.
+const NO_BLUETOOTH: &str = "\
+No Bluetooth packet so far. iOS gives them only with Apple's Bluetooth logging profile installed:
+  1. On the device, open https://developer.apple.com/feedback-assistant/profiles-and-logs/?name=bluetooth
+     in Safari, and download the profile \"Bluetooth for iOS/iPadOS\". Apple asks you to sign in.
+  2. Install it in Settings > General > VPN & Device Management. If still nothing comes, restart the device.
+If it was installed before, check that it is still there. Remove it from the same place when you are done.
+If it is installed, use Bluetooth on the device: a quiet one gives nothing either.";
 
 /// Where a capture goes and when it stops, whatever it records.
 #[derive(Args)]
@@ -53,9 +79,18 @@ pub struct NetworkArgs {
     app: Option<String>,
 }
 
+#[derive(Args)]
+pub struct BluetoothArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    #[command(flatten)]
+    output: OutputArgs,
+}
+
 pub fn capture(command: CaptureCommand) -> Result<()> {
     match command {
         CaptureCommand::Network(args) => network(args),
+        CaptureCommand::Bluetooth(args) => bluetooth(args),
     }
 }
 
@@ -80,6 +115,26 @@ fn network(args: NetworkArgs) -> Result<()> {
             );
         }
         args.output.record(&mut packets, &what, &device).await
+    })
+}
+
+fn bluetooth(args: BluetoothArgs) -> Result<()> {
+    let config = compote_device::default_config_dir()?;
+    args.output.validate()?;
+    run(move || async move {
+        let device = args.output.device(&args.connection, &config).await?;
+        let mut link = connect(&device, &config).await?;
+        let packets = link.bluetooth_packets().await.inspect_err(|_| {
+            // Over Wi-Fi, the error says to use the cable first.
+            if !device.wifi {
+                eprintln!("{NO_BLUETOOTH}");
+            }
+        })?;
+        let mut packets = Watched::new(packets, SILENCE, || eprintln!("{NO_BLUETOOTH}"));
+        let what = "the Bluetooth packets";
+        let recorded = args.output.record(&mut packets, what, &device).await;
+        packets.finish();
+        recorded
     })
 }
 
@@ -240,8 +295,37 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<NetworkArgs, clap::Error> {
         let cli = Cli::try_parse_from([&["t", "network"], args].concat())?;
-        let CaptureCommand::Network(args) = cli.command;
-        Ok(args)
+        match cli.command {
+            CaptureCommand::Network(args) => Ok(args),
+            CaptureCommand::Bluetooth(_) => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn bluetooth_takes_the_same_options_but_app() {
+        let parse = |args: &[&str]| Cli::try_parse_from([&["t", "bluetooth"], args].concat());
+        let cli = parse(&["a.pcapng", "--duration", "30s", "--count", "10", "--usb"]).unwrap();
+        let CaptureCommand::Bluetooth(args) = cli.command else {
+            panic!("another command");
+        };
+        assert_eq!(args.output.file, PathBuf::from("a.pcapng"));
+        assert_eq!(args.output.duration, Some(Duration::from_secs(30)));
+        assert_eq!(args.output.count, Some(10));
+        assert!(parse(&["a.pcapng", "--app", "Hello"]).is_err());
+    }
+
+    #[test]
+    fn a_silent_device_is_told_about_the_profile() {
+        for part in [
+            "Bluetooth logging profile",
+            "https://developer.apple.com/feedback-assistant/profiles-and-logs/?name=bluetooth",
+            "VPN & Device Management",
+            "check that it is still there",
+            "Remove it",
+            "a quiet one gives nothing either",
+        ] {
+            assert!(NO_BLUETOOTH.contains(part), "{part}");
+        }
     }
 
     #[test]

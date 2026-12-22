@@ -33,6 +33,7 @@ idevice = { version = "0.1.68", default-features = false, features = [
     "pcapd",
     "house_arrest",
     "debug_proxy",
+    "bt_packet_logger",
 ] }
 uuid = { version = "1", features = ["v4"] }
 # The companion app and compote prove to each other that they hold the same token.

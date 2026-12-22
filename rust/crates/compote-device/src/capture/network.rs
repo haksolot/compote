@@ -5,14 +5,15 @@
 //! header marked IPv4 before every packet without one, IPv6 included, and gives up on a
 //! process name cut in the middle of a character.
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use idevice::{IdeviceError, IdeviceService, RsdService, pcapd::PcapdClient};
 
 use super::{
-    Direction, Packet, Received, Source,
+    Direction, Packet, Received, Source, now,
     pcapng::{LINKTYPE_ETHERNET, LINKTYPE_RAW, LINKTYPE_USER0},
+    refused,
 };
 use crate::Link;
 
@@ -42,6 +43,7 @@ impl Link {
     /// Starts capturing the packets of every network interface, or those of `process` (the
     /// name of an executable) only.
     pub async fn network_packets(&mut self, process: Option<String>) -> Result<NetworkPackets> {
+        let wifi = matches!(self, Link::Wifi { .. });
         let connect = async {
             match self {
                 Link::Usb(provider) => PcapdClient::connect(provider).await,
@@ -53,19 +55,9 @@ impl Link {
         let client = tokio::time::timeout(TIMEOUT, connect)
             .await
             .unwrap_or(Err(IdeviceError::Timeout))
-            .map_err(refused)?;
+            .map_err(|error| refused(error, wifi, "packet capture"))?;
         Ok(NetworkPackets { client, process })
     }
-}
-
-/// iOS 27.3 lists the service in the tunnel over Wi-Fi, then refuses to start it.
-fn refused(error: IdeviceError) -> anyhow::Error {
-    if error.to_string().contains("ServiceProhibited") {
-        return anyhow::Error::new(error).context(
-            "iOS refuses to capture packets over Wi-Fi. Plug the device in, and pass --usb",
-        );
-    }
-    anyhow::Error::new(error).context("can't start the device's packet capture service")
 }
 
 impl Source for NetworkPackets {
@@ -223,12 +215,6 @@ fn is_ip(data: &[u8]) -> bool {
     matches!(data.first(), Some(0x45..=0x4F | 0x60..=0x6F))
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |time| time.as_micros() as u64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,13 +224,6 @@ mod tests {
         record,
     };
 
-    #[test]
-    fn a_refusal_over_wifi_says_to_use_the_cable() {
-        let prohibited = refused(IdeviceError::UnknownErrorType("ServiceProhibited".into()));
-        assert!(prohibited.to_string().contains("--usb"), "{prohibited}");
-        let other = refused(IdeviceError::Timeout);
-        assert!(!other.to_string().contains("Wi-Fi"), "{other}");
-    }
     use idevice::Idevice;
     use tokio::io::AsyncWriteExt;
 
