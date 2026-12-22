@@ -189,6 +189,7 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote photos list` | List the photos and videos on the device. See [Photos and videos](#photos-and-videos). |
 | `compote photos pull <directory>` | Copy the photos and videos to a directory. |
 | `compote capture network <file>` | Record the device's network packets for Wireshark. See [Network captures](#network-captures). |
+| `compote capture bluetooth <file>` | Record the device's Bluetooth packets for Wireshark. See [Bluetooth captures](#bluetooth-captures). |
 | `compote companion` | Prototype: receive the iPhone's camera and microphone, play sound on it. See [Camera, microphone and speaker](#camera-microphone-and-speaker). |
 | `compote reboot` | Restart the device. See [Restarting and switching off](#restarting-and-switching-off). |
 | `compote shutdown` | Switch off the device, after asking for confirmation. |
@@ -293,6 +294,33 @@ $ compote capture network - | wireshark -k -i -
 - Use the cable: iOS 27 refuses a capture over [Wi-Fi](#wi-fi), and compote says so. Where iOS allows it, the capture includes compote's own connection to the device.
 - In PowerShell, `|` changes binary data before version 7.4: use a newer one, or `cmd`.
 - Like `compote info`, it doesn't wait for a device: if none is reachable it fails and says where it looked. With several devices, `-` needs `--udid`.
+- The developer disk image isn't needed.
+- This command is only in the Rust compote.
+
+### Bluetooth captures
+
+`compote capture bluetooth` records the packets between iOS and the device's Bluetooth controller (HCI), until you press Ctrl-C:
+
+```console
+$ compote capture bluetooth bluetooth.pcapng
+Capturing the Bluetooth packets of iPhone to bluetooth.pcapng. Press Ctrl-C to stop.
+Captured 342 packets (18.4 kB) to bluetooth.pcapng.
+```
+
+iOS gives these packets only while Apple's Bluetooth logging profile is installed on the device:
+
+1. On the device, open [Apple's Profiles and Logs page](https://developer.apple.com/feedback-assistant/profiles-and-logs/?name=bluetooth) in Safari and download the profile "Bluetooth for iOS/iPadOS". Apple asks you to sign in.
+2. Install it in Settings > General > VPN & Device Management. If no packet comes after that, restart the device.
+3. When you are done, remove it from the same place. The profile also expires; to capture again after that, install it again.
+
+After 5 seconds without a packet, compote says so on the error output, and goes on waiting: a device whose Bluetooth is quiet gives nothing either. Use Bluetooth on it, for example by connecting headphones.
+
+- **A Bluetooth capture is more sensitive than a network one.** It can hold the keys of paired devices, with which their traffic can be decrypted, the names and addresses of the devices nearby, contacts sent to a car, and what is typed on a Bluetooth keyboard. Don't publish it or attach it to a public bug report. compote itself prints only counts.
+- It shows what goes through this device's controller, before encryption on the air, and not what other devices say to each other.
+- iOS may leave the sound of calls and music out.
+- iOS also puts notes of its own among the packets. They are left out, and counted as not understood.
+- `--duration`, `--count`, `-`, the file and an unplugged device work as for [network captures](#network-captures). There is no `--app`: iOS doesn't say for which app a packet is.
+- If iOS refuses the capture over [Wi-Fi](#wi-fi), as iOS 27 does for network captures, compote says to use the cable.
 - The developer disk image isn't needed.
 - This command is only in the Rust compote.
 

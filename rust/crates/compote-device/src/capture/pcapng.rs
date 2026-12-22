@@ -12,6 +12,9 @@ pub const LINKTYPE_RAW: u16 = 101;
 /// Kept for private use: Wireshark shows the bytes without reading anything into them.
 pub const LINKTYPE_USER0: u16 = 147;
 
+/// Four bytes that say the direction, then a Bluetooth HCI packet after its H4 indicator.
+pub const LINKTYPE_BLUETOOTH_HCI_H4_WITH_PHDR: u16 = 201;
+
 const SECTION_HEADER: u32 = 0x0A0D_0D0A;
 const INTERFACE_DESCRIPTION: u32 = 1;
 const ENHANCED_PACKET: u32 = 6;
