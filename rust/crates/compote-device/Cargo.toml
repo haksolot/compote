@@ -31,6 +31,8 @@ idevice = { version = "0.1.68", default-features = false, features = [
     "springboardservices",
     "diagnostics_relay",
     "pcapd",
+    "house_arrest",
+    "debug_proxy",
 ] }
 uuid = { version = "1", features = ["v4"] }
 # The companion app and compote prove to each other that they hold the same token.

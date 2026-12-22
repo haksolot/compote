@@ -101,6 +101,15 @@ enum Command {
     ///
     /// Signs a copy of the .app or .ipa for the device with your Apple ID, then installs it.
     Install(device::manage::InstallArgs),
+    /// Copy an installed app back from the device
+    ///
+    /// Copies the .app as it is installed, code signature included, to a directory, from any
+    /// computer the device trusts. The app is restarted, made to copy itself, then closed:
+    /// what it hadn't saved is lost. The device must be unlocked, with Developer Mode on.
+    ///
+    /// Only for apps signed for development, as compote signs them: apps from the App Store
+    /// can't be fetched. A file that is already there is never replaced.
+    Fetch(device::fetch::FetchArgs),
     /// Uninstall an installed app
     Uninstall(device::manage::UninstallArgs),
     /// Show a device's name, model, iOS version, battery and storage
@@ -446,6 +455,7 @@ fn main() -> ExitCode {
             Ok(false) => return ExitCode::FAILURE,
             Err(error) => Err(error),
         },
+        Command::Fetch(args) => device::fetch::fetch(args),
         Command::Uninstall(args) => device::manage::uninstall(args),
         Command::Info(args) => device::info::info(args),
         Command::Photos { command } => device::photos::photos(command),

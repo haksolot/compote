@@ -6,6 +6,7 @@
 pub mod capture;
 pub mod companion;
 pub mod crash;
+pub mod fetch;
 pub mod info;
 pub mod manage;
 pub mod photos;

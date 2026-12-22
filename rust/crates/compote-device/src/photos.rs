@@ -4,33 +4,20 @@
 
 use std::{
     collections::HashSet,
-    fs::File,
-    io::Write,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
-use idevice::{
-    IdeviceError, IdeviceService, RsdService,
-    afc::{
-        AfcClient,
-        errors::AfcError,
-        opcode::{AfcFopenMode, AfcOpcode},
-        packet::AfcPacket,
-    },
-};
+use anyhow::{Context, Result, bail};
+use idevice::{IdeviceError, IdeviceService, RsdService, afc::AfcClient};
 
-use crate::Link;
+pub use crate::afc::local_name;
+use crate::{
+    Link,
+    afc::{Afc, TIMEOUT, attribute, refused, remove_stale_parts, time},
+};
 
 const DCIM: &str = "/DCIM";
-/// How long the device gets to answer one request, the largest being a CHUNK of a file.
-const TIMEOUT: Duration = Duration::from_secs(60);
-/// How much of a file is asked for, and held in memory, at once.
-const CHUNK: u64 = 1 << 20;
-/// A partial copy untouched for this long was left by a compote that was killed.
-const STALE: Duration = Duration::from_secs(60 * 60);
-
 /// A file of the photo library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaFile {
@@ -84,7 +71,7 @@ pub struct Pulled {
 
 /// A connection to the device's photo library.
 pub struct Photos {
-    afc: AfcClient,
+    afc: Afc,
 }
 
 impl Link {
@@ -99,7 +86,7 @@ impl Link {
             .await
             .unwrap_or(Err(IdeviceError::Timeout))
             .context("can't reach the device's file service")?;
-        Ok(Photos { afc })
+        Ok(Photos { afc: Afc(afc) })
     }
 }
 
@@ -141,11 +128,11 @@ impl Photos {
         mut on_read: impl FnMut(usize, usize),
     ) -> Result<(Vec<MediaFile>, Vec<(String, String)>)> {
         let (mut media, mut edits) = (Vec::new(), Vec::new());
-        for folder in self.read_dir(DCIM).await? {
+        for folder in self.afc.read_dir(DCIM).await? {
             if folder.starts_with('.') || !self.is_folder(&format!("{DCIM}/{folder}")).await? {
                 continue;
             }
-            for name in self.read_dir(&format!("{DCIM}/{folder}")).await? {
+            for name in self.afc.read_dir(&format!("{DCIM}/{folder}")).await? {
                 if name.starts_with('.') {
                     continue;
                 }
@@ -193,7 +180,7 @@ impl Photos {
                 continue;
             };
             on_copy(index + 1, file);
-            match self.copy(file, &directory, &path).await {
+            match self.copy(file, &path).await {
                 Ok(()) => {
                     pulled.copied += 1;
                     pulled.bytes += file.size;
@@ -213,77 +200,22 @@ impl Photos {
         Ok(pulled)
     }
 
-    /// Copies `file` to `path` through a temporary file of `directory`, which goes away
-    /// whether the copy fails or is dropped halfway.
-    async fn copy(&mut self, file: &MediaFile, directory: &Path, path: &Path) -> Result<()> {
-        let part =
-            Part(directory.join(format!("{PART_PREFIX}{}{PART_SUFFIX}", std::process::id())));
-        let writing = || format!("writing {}", part.0.display());
-        let mut local = File::create(&part.0).with_context(writing)?;
-
-        let mut open = (AfcFopenMode::RdOnly as u64).to_le_bytes().to_vec();
-        open.extend(format!("{DCIM}/{}", file.path()).as_bytes());
-        let answer = self.request(AfcOpcode::FileOpen, open).await?;
-        let descriptor: [u8; 8] = answer
-            .header_payload
-            .get(..8)
-            .and_then(|b| b.try_into().ok())
-            .context("the device opened the file without saying which")?;
-
-        let mut left = file.size;
-        let read = loop {
-            if left == 0 {
-                break Ok(());
-            }
-            let ask = [descriptor, left.min(CHUNK).to_le_bytes()].concat();
-            let data = match self.request(AfcOpcode::Read, ask).await {
-                Ok(answer) => answer.payload,
-                Err(error) => break Err(error),
-            };
-            if data.is_empty() || data.len() as u64 > left {
-                break Err(anyhow!(IdeviceError::Afc(AfcError::NotEnoughData))
-                    .context("its size changed while it was copied"));
-            }
-            local.write_all(&data).with_context(writing)?;
-            left -= data.len() as u64;
-        };
-        match read {
-            // The connection is still good: don't leave the file open on the device.
-            Err(error) if refused(&error) => {
-                let _ = self
-                    .request(AfcOpcode::FileClose, descriptor.to_vec())
-                    .await;
-                return Err(error);
-            }
-            read => read?,
-        }
-        self.request(AfcOpcode::FileClose, descriptor.to_vec())
-            .await?;
-
-        local.set_modified(file.modified).with_context(writing)?;
-        // A file under its final name is taken for complete by the next pull: have its
-        // content on the disk first.
-        local.sync_all().with_context(writing)?;
-        drop(local);
-        std::fs::rename(&part.0, path).with_context(|| format!("writing {}", path.display()))
-    }
-
-    async fn read_dir(&mut self, path: &str) -> Result<Vec<String>> {
-        let answer = self.request(AfcOpcode::ReadDir, path.into()).await;
-        Ok(strings(
-            &answer.with_context(|| format!("listing {path}"))?.payload,
-        ))
+    async fn copy(&mut self, file: &MediaFile, path: &Path) -> Result<()> {
+        let remote = format!("{DCIM}/{}", file.path());
+        self.afc
+            .copy(&remote, file.size, Some(file.modified), None, path)
+            .await
     }
 
     async fn is_folder(&mut self, path: &str) -> Result<bool> {
-        let details = self.attributes(path).await?;
+        let details = self.afc.attributes(path).await?;
         Ok(details.is_some_and(|d| attribute(&d, "st_ifmt") == Some("S_IFDIR")))
     }
 
     /// The details of a regular file; None for anything else, or when it is gone.
     async fn details(&mut self, folder: String, name: String) -> Result<Option<MediaFile>> {
         let path = format!("{DCIM}/{folder}/{name}");
-        let Some(details) = self.attributes(&path).await? else {
+        let Some(details) = self.afc.attributes(&path).await? else {
             return Ok(None);
         };
         if attribute(&details, "st_ifmt") != Some("S_IFREG") {
@@ -302,67 +234,6 @@ impl Photos {
             size,
             modified: time(modified),
         }))
-    }
-
-    /// The attributes of `path`, keys and values in turn; None when there is no such file.
-    async fn attributes(&mut self, path: &str) -> Result<Option<Vec<String>>> {
-        match self.request(AfcOpcode::GetFileInfo, path.into()).await {
-            Ok(answer) => Ok(Some(strings(&answer.payload))),
-            // Deleted on the device since its folder was listed.
-            Err(error)
-                if matches!(
-                    error.downcast_ref(),
-                    Some(IdeviceError::Afc(AfcError::ObjectNotFound))
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(error) => Err(error.context(format!("reading the details of {path}"))),
-        }
-    }
-
-    async fn request(&mut self, operation: AfcOpcode, argument: Vec<u8>) -> Result<AfcPacket> {
-        // Not idevice's FileDescriptor: dropped by a cancelled copy, it panics.
-        tokio::time::timeout(TIMEOUT, self.afc.send_op(operation, argument, Vec::new()))
-            .await
-            .unwrap_or(Err(IdeviceError::Timeout))
-            .map_err(Into::into)
-    }
-}
-
-/// Whether `error` is the device's answer about one file, the connection being still good.
-fn refused(error: &anyhow::Error) -> bool {
-    match error.downcast_ref() {
-        Some(IdeviceError::Afc(error)) => {
-            !matches!(error, AfcError::InvalidMagic | AfcError::UnknownOpcode)
-        }
-        _ => false,
-    }
-}
-
-/// The NUL-separated strings of an AFC answer.
-fn strings(payload: &[u8]) -> Vec<String> {
-    payload
-        .split(|b| *b == 0)
-        .filter(|s| !s.is_empty())
-        .map(|s| String::from_utf8_lossy(s).into_owned())
-        .collect()
-}
-
-fn attribute<'a>(attributes: &'a [String], key: &str) -> Option<&'a str> {
-    attributes
-        .chunks_exact(2)
-        .find(|pair| pair[0] == key)
-        .map(|pair| pair[1].as_str())
-}
-
-/// The time `nanoseconds` after the Unix epoch, or before it when negative.
-fn time(nanoseconds: i64) -> SystemTime {
-    let distance = Duration::from_nanos(nanoseconds.unsigned_abs());
-    if nanoseconds < 0 {
-        SystemTime::UNIX_EPOCH - distance
-    } else {
-        SystemTime::UNIX_EPOCH + distance
     }
 }
 
@@ -385,74 +256,6 @@ fn photo_key(folder: &str, name: &str) -> (String, String) {
         None => stem.to_owned(),
     };
     (folder.to_owned(), stem)
-}
-
-// MARK: - Local files
-
-const PART_PREFIX: &str = ".compote-";
-const PART_SUFFIX: &str = ".part";
-
-/// A partial copy, removed when dropped (and gone by then if it was renamed).
-struct Part(PathBuf);
-
-impl Drop for Part {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-/// Removes the partial copies that killed pulls left in `directory`.
-fn remove_stale_parts(directory: &Path) {
-    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let stale = || {
-            let modified = entry.metadata().and_then(|m| m.modified()).ok()?;
-            Some(modified.elapsed().ok()? > STALE)
-        };
-        if name.starts_with(PART_PREFIX) && name.ends_with(PART_SUFFIX) && stale() == Some(true) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}
-
-/// `name`, given by the device, as a single file name every system accepts: it can't
-/// designate another directory, a Windows device or an NTFS stream. The same everywhere, so
-/// that a directory shared between systems is recognized.
-pub fn local_name(name: &str) -> String {
-    let mut local: String = name
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-    // Windows drops trailing dots and spaces; this also covers "." and "..".
-    let kept = local.trim_end_matches(['.', ' ']).len();
-    let dropped = local.len() - kept;
-    local.truncate(kept);
-    local.extend(std::iter::repeat_n('_', dropped));
-
-    let stem = local.split('.').next().unwrap_or_default().trim_end();
-    if local.is_empty() || is_windows_device(stem) {
-        local.insert(0, '_');
-    }
-    local
-}
-
-fn is_windows_device(stem: &str) -> bool {
-    let stem = stem.to_uppercase();
-    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) {
-        return true;
-    }
-    let port = stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"));
-    port.is_some_and(|port| {
-        let mut port = port.chars();
-        matches!(port.next(), Some('0'..='9' | '¹' | '²' | '³')) && port.next().is_none()
-    })
 }
 
 /// Where to copy `file` in `directory`; None when it is already there, with the same size.
@@ -498,11 +301,17 @@ fn destination(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::{
+        fs::File,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
 
+    use idevice::afc::opcode::AfcOpcode;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
     use super::*;
+    use crate::afc::{CHUNK, STALE};
 
     const DAY: u64 = 24 * 60 * 60;
 
@@ -641,7 +450,7 @@ mod tests {
         let seen = Seen::default();
         tokio::spawn(serve(theirs, library, fault, seen.clone()));
         let afc = AfcClient::new(idevice::Idevice::new(Box::new(ours), "test"));
-        (Photos { afc }, seen)
+        (Photos { afc: Afc(afc) }, seen)
     }
 
     fn library() -> Library {
