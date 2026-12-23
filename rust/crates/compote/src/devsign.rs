@@ -4,12 +4,13 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
 use compote_sign::{BundleSigning, Identity};
 
 use crate::appid::{
-    self, Bundle, Destination, Terminal, cli::AppIdArgs, limits, offer, store::Choices,
+    self, Bundle, Destination, Private, Terminal, cli::AppIdArgs, limits, offer, store::Choices,
 };
 use crate::auth::{self, Developer};
 
@@ -51,6 +52,8 @@ pub struct Signer {
     plan: BTreeMap<String, BundleSigning>,
     team: String,
     destination: Option<Destination>,
+    private: Private,
+    choices: Mutex<Choices>,
 }
 
 /// Registers the device, when given, and gets the certificate and profiles to sign `app` with.
@@ -59,8 +62,9 @@ pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -
     let token = auth::token::saved(&config)?;
     let bundles = appid::bundles(app)?;
     let mut choices = Choices::load(&config)?;
+    let private = Private::new(&token, destination.as_ref().map(|d| d.udid.as_str()));
     let runtime = auth::runtime()?;
-    runtime.block_on(async {
+    let prepared = runtime.block_on(async {
         let mut developer = Developer::restore(&config, &token).await?;
         let team = developer.team.team_id.clone();
         if let Some(device) = &destination {
@@ -108,14 +112,18 @@ pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -
                 },
             );
         }
-        Ok(Signer {
-            certificate_der: identity.certificate_der,
-            private_key_pem: identity.private_key_pem,
-            bundles: pairs(bundles),
-            plan,
-            team,
-            destination,
-        })
+        anyhow::Ok((identity, plan, team))
+    });
+    let (identity, plan, team) = prepared.map_err(|error| private.hide(error))?;
+    Ok(Signer {
+        certificate_der: identity.certificate_der,
+        private_key_pem: identity.private_key_pem,
+        bundles: pairs(bundles),
+        plan,
+        team,
+        destination,
+        private,
+        choices: Mutex::new(choices),
     })
 }
 
@@ -137,7 +145,20 @@ impl Signer {
             .and_then(|d| d.installed.as_deref());
         match limits::explain_install(&format!("{error:#}"), installed, &self.team) {
             Some(text) => anyhow!(text),
-            None => error,
+            None => self.private.hide(error),
+        }
+    }
+
+    /// Remembers which app is on the device now, to know it again when it is updated.
+    pub fn installed(&self) {
+        let identifier = self.plan.get("").and_then(|b| b.bundle_id.as_deref());
+        let (Some(device), Some(identifier)) = (&self.destination, identifier) else {
+            return;
+        };
+        let app = appid::short(&self.bundles[0].1);
+        let mut choices = self.choices.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(error) = choices.installed(&device.udid, identifier, app) {
+            eprintln!("warning: can't remember which app this is on the device: {error:#}");
         }
     }
 

@@ -337,12 +337,9 @@ impl Developer {
         let team = teams
             .into_iter()
             .find(|t| t.team_id == token.team_id)
-            .with_context(|| {
-                format!(
-                    "The team {} saved with your login is no longer available. Log in again with `compote auth login`.",
-                    token.team_id
-                )
-            })?;
+            .context(
+                "The team saved with your login is no longer available. Log in again with `compote auth login`.",
+            )?;
         Ok(Self {
             session,
             team,

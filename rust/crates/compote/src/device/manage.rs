@@ -74,6 +74,7 @@ pub fn install(args: InstallArgs) -> Result<bool> {
     };
     match result {
         Ok(()) => {
+            signer.installed();
             println!("\nSuccessfully installed!");
             if args.keep_ipa {
                 super::fetch::keep(&app, args.symbols.as_deref(), device, config)

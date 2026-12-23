@@ -222,6 +222,7 @@ impl Session {
         link.install(&app, install_progress)
             .await
             .map_err(|error| signer.explain_install(error))?;
+        signer.installed();
         eprintln!("\rInstalled.          ");
         Ok(bundle_id)
     }

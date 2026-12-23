@@ -2,7 +2,7 @@
 //! an account's App IDs mean nothing to others, so they stay out of the project, where they
 //! could be committed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -22,6 +22,11 @@ pub struct Choices {
 struct Saved {
     /// By team, then by the app's bundle ID.
     remembered: BTreeMap<String, BTreeMap<String, Names>>,
+    /// Identifiers that an app was signed under in place of its own.
+    reused: BTreeSet<String>,
+    /// By device, then by identifier among `reused`: the bundle ID of the app that compote
+    /// last installed under it.
+    installed: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Choices {
@@ -71,6 +76,35 @@ impl Choices {
             self.save()?;
         }
         Ok(found)
+    }
+
+    /// Notes that an app is signed under `identifier`, made for another.
+    pub fn reuse(&mut self, identifier: &str) -> Result<()> {
+        match self.saved.reused.insert(identifier.to_owned()) {
+            true => self.save(),
+            false => Ok(()),
+        }
+    }
+
+    pub fn reused(&self, identifier: &str) -> bool {
+        self.saved.reused.contains(identifier)
+    }
+
+    /// Notes that the app `bundle` is on the device under `identifier`, if that one is reused:
+    /// the others only ever hold their own app.
+    pub fn installed(&mut self, udid: &str, identifier: &str, bundle: &str) -> Result<()> {
+        if !self.reused(identifier) || self.occupant(udid, identifier) == Some(bundle) {
+            return Ok(());
+        }
+        let device = self.saved.installed.entry(udid.to_owned()).or_default();
+        device.insert(identifier.to_owned(), bundle.to_owned());
+        self.save()
+    }
+
+    /// The app that compote last installed on the device under `identifier`.
+    pub fn occupant(&self, udid: &str, identifier: &str) -> Option<&str> {
+        let device = self.saved.installed.get(udid)?;
+        device.get(identifier).map(String::as_str)
     }
 
     /// Every remembered app, with the App ID of each of its bundles.

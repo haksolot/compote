@@ -115,6 +115,7 @@ fn request<'a>(bundles: &'a [Bundle], destination: Option<&'a Destination>) -> R
     static NONE: AppIdArgs = AppIdArgs {
         app_id: None,
         remember_app_id: false,
+        replace_app: false,
     };
     Request {
         team: TEAM,
@@ -137,7 +138,8 @@ async fn place_new(
     person: &mut FakePerson,
     request: &Request<'_>,
 ) -> Result<Placement> {
-    place(apple, person, &mut Choices::default(), request).await
+    let dir = tempfile::tempdir()?;
+    place(apple, person, &mut Choices::load(dir.path())?, request).await
 }
 
 fn names(placement: &Placement) -> Vec<&str> {
@@ -452,7 +454,7 @@ async fn a_choice_is_remembered_for_the_app_only_when_asked() {
     place(&mut account, &mut once, &mut choices, &plain)
         .await
         .unwrap();
-    assert!(!choices.path().exists());
+    assert_eq!(choices.all().count(), 0);
 
     let mut always = answering(&["1", "always"]);
     place(&mut account, &mut always, &mut choices, &plain)
@@ -482,6 +484,7 @@ async fn a_choice_is_remembered_for_the_app_only_when_asked() {
         let args = AppIdArgs {
             app_id: Some(OWN.into()),
             remember_app_id,
+            ..Default::default()
         };
         let request = Request {
             args: &args,
@@ -493,4 +496,115 @@ async fn a_choice_is_remembered_for_the_app_only_when_asked() {
         assert!(!placement.reused);
         assert_eq!(choices.all().count(), usize::from(!remember_app_id));
     }
+}
+
+#[tokio::test]
+async fn an_app_on_the_device_is_replaced_only_on_a_yes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut choices = Choices::load(dir.path()).unwrap();
+    let bundles = app(&["dev.you.Hello"]);
+    let phone = phone(&["dev.Old", "dev.you.Hello"]);
+    let mut account = apple(&["dev.Old", "dev.you.Hello"], Some((10, 0)), 0);
+    let args = under("dev.Old");
+    let reusing = Request {
+        args: &args,
+        ..request(&bundles, Some(&phone))
+    };
+
+    let mut nobody = FakePerson::default();
+    let error = place(&mut account, &mut nobody, &mut choices, &reusing)
+        .await
+        .unwrap_err();
+    let text = error.downcast_ref::<Refused>().unwrap().to_string();
+    assert!(text.contains("destroys its data"), "{text}");
+    assert!(text.contains("--replace-app"), "{text}");
+    assert!(
+        !text.contains(TEAM) && !text.contains(&phone.udid),
+        "{text}"
+    );
+    for no in ["", "n"] {
+        let mut person = answering(&[no]);
+        assert!(
+            place(&mut account, &mut person, &mut choices, &reusing)
+                .await
+                .is_err()
+        );
+    }
+    let mut person = answering(&["y"]);
+    place(&mut account, &mut person, &mut choices, &reusing)
+        .await
+        .unwrap();
+    let flag = AppIdArgs {
+        replace_app: true,
+        ..under("dev.Old")
+    };
+    let flagged = Request {
+        args: &flag,
+        ..request(&bundles, Some(&phone))
+    };
+    place(&mut account, &mut nobody, &mut choices, &flagged)
+        .await
+        .unwrap();
+
+    // Once installed it is this app: updating it asks nothing, on this device only.
+    let old = auth::registered_identifier("dev.Old", TEAM);
+    choices
+        .installed(&phone.udid, &old, "dev.you.Hello")
+        .unwrap();
+    let mut choices = Choices::load(dir.path()).unwrap();
+    place(&mut account, &mut nobody, &mut choices, &reusing)
+        .await
+        .unwrap();
+    let other = Destination {
+        udid: "other".into(),
+        name: "iPad".into(),
+        installed: Some(vec![App {
+            bundle_id: old.clone(),
+            executable: None,
+        }]),
+    };
+    let elsewhere = Request {
+        args: &args,
+        ..request(&bundles, Some(&other))
+    };
+    assert!(
+        place(&mut account, &mut nobody, &mut choices, &elsewhere)
+            .await
+            .is_err()
+    );
+
+    // The app that App ID was made for would now replace this one.
+    let old_app = app(&["dev.Old"]);
+    let back = request(&old_app, Some(&phone));
+    let error = place(&mut account, &mut nobody, &mut choices, &back)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("compote installed dev.you.Hello there"),
+        "{error}"
+    );
+
+    // An app under its own App ID, never reused, is updated as before.
+    place(
+        &mut account,
+        &mut nobody,
+        &mut choices,
+        &request(&bundles, Some(&phone)),
+    )
+    .await
+    .unwrap();
+}
+
+#[test]
+fn errors_don_t_show_the_account_nor_the_device() {
+    let private = Private::of(TEAM, "you@example.com", Some("00008030-001A2B3C4D5E802E"));
+    let error = anyhow::anyhow!("team ABCDE12345, you@example.com")
+        .context("XTL-ABCDE12345.dev.you.Hello on 00008030-001A2B3C4D5E802E");
+    assert_eq!(
+        private.hide(error).to_string(),
+        "dev.you.Hello on <udid>: team <team>, <Apple ID>"
+    );
+    assert!(private.hide(Refused("no".into()).into()).is::<Refused>());
 }

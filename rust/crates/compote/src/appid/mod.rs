@@ -198,6 +198,11 @@ pub async fn place(
         None if request.args.app_id.is_some() => own.clone(),
         None => usual(&account, choices, request),
     };
+    if chosen.is_some() && names != own && request.installed().is_none() {
+        person.say(&format!(
+            "compote hasn't looked at a device. {OTHER_DEVICES}"
+        ));
+    }
     if chosen.is_none() && names != own {
         person.say(&format!(
             "Signing {app} under the App ID {}, as you chose (compote app-id forget {app} undoes it).",
@@ -205,6 +210,7 @@ pub async fn place(
         ));
     }
     let mut remember = request.args.remember_app_id;
+    confirm_replacing(person, choices, request, &names[0])?;
     if let Some(limit) = register(apple, person, request, &mut account, &names).await? {
         if chosen.is_some() {
             return Err(Refused(format!(
@@ -237,10 +243,100 @@ pub async fn place(
             choices.path().display()
         ));
     }
+    let reused = names != own;
+    if names[0] != own[0] {
+        choices.reuse(&names[0])?;
+    }
     Ok(Placement {
         ids: resolved(&account, &names),
-        reused: names != own,
+        reused,
     })
+}
+
+/// Asks before the app takes the place of another one on the device. Updating the app that is
+/// there needs no question: compote knows it as its own bundle ID, or as the last one it
+/// installed there under an App ID it reused.
+fn confirm_replacing(
+    person: &mut impl Person,
+    choices: &Choices,
+    request: &Request<'_>,
+    identifier: &str,
+) -> Result<()> {
+    let own = &request.own()[0];
+    let app = short(own);
+    let Some(device) = request.destination else {
+        return Ok(());
+    };
+    let there = request
+        .installed()
+        .and_then(|apps| apps.iter().find(|a| a.bundle_id == identifier));
+    let Some(there) = there else {
+        return Ok(());
+    };
+    let occupant = choices.occupant(&device.udid, identifier);
+    if occupant == Some(app)
+        || (occupant.is_none() && identifier == own && !choices.reused(identifier))
+    {
+        return Ok(());
+    }
+    let who = match (occupant, &there.executable) {
+        (Some(occupant), _) => format!("compote installed {occupant} there"),
+        (None, Some(executable)) => format!("its executable is {executable}"),
+        (None, None) => "compote doesn't know which".into(),
+    };
+    let text = format!(
+        "An app is on the device under the App ID {} already ({who}). Installing {app} replaces it and destroys its data. {OTHER_DEVICES}",
+        short(identifier)
+    );
+    if request.args.replace_app {
+        person.say(&text);
+        return Ok(());
+    }
+    if !person.present() {
+        return Err(Refused(format!(
+            "{text}\nThere is no terminal to ask on: pass --replace-app if that is what you want."
+        ))
+        .into());
+    }
+    match yes(&person.ask(&format!("{text}\nReplace it? [y/N] "))?) {
+        true => Ok(()),
+        false => {
+            Err(Refused("Not confirmed: the app on the device was left as it is.".into()).into())
+        }
+    }
+}
+
+/// What errors must not show, as they get pasted in issues, and what stands for it.
+pub struct Private(Vec<(String, &'static str)>);
+
+impl Private {
+    pub fn new(token: &auth::XcodeToken, udid: Option<&str>) -> Self {
+        Self::of(&token.team_id, &token.apple_id, udid)
+    }
+
+    fn of(team: &str, apple_id: &str, udid: Option<&str>) -> Self {
+        let mut hidden = vec![
+            (auth::registered_identifier("", team), ""),
+            (team.to_owned(), "<team>"),
+            (apple_id.to_owned(), "<Apple ID>"),
+        ];
+        hidden.extend(udid.map(|udid| (udid.to_owned(), "<udid>")));
+        hidden.retain(|(secret, _)| !secret.is_empty());
+        Self(hidden)
+    }
+
+    /// `error` without them. One that has none is left as it is, for whoever looks at its type.
+    pub fn hide(&self, error: anyhow::Error) -> anyhow::Error {
+        let full = format!("{error:#}");
+        let mut text = full.clone();
+        for (secret, stands) in &self.0 {
+            text = text.replace(secret, stands);
+        }
+        match text == full {
+            true => error,
+            false => anyhow::anyhow!(text),
+        }
+    }
 }
 
 const PLAN: &str = "compote app-id plan <app>";

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
-use super::{Apple, Destination, Request, bundles, plan, short, store::Choices};
+use super::{Apple, Destination, Private, Request, bundles, plan, short, store::Choices};
 use crate::auth::{self, Developer};
 use crate::device::{self, ConnectionArgs};
 
@@ -20,6 +20,9 @@ pub struct AppIdArgs {
     /// With --app-id, use it each time this app is signed. `compote app-id forget` undoes it.
     #[arg(long, requires = "app_id")]
     pub remember_app_id: bool,
+    /// Replace the app that is on the device under this App ID, with its data, without asking
+    #[arg(long)]
+    pub replace_app: bool,
 }
 
 #[derive(Subcommand)]
@@ -108,6 +111,7 @@ fn print_plan(args: PlanArgs) -> Result<()> {
             })?)
         }
     };
+    let private = Private::new(&token, destination.as_ref().map(|d| d.udid.as_str()));
     let text = auth::runtime()?.block_on(async {
         let mut developer = Developer::restore(&config, &token).await?;
         let account = developer.list().await?;
@@ -118,7 +122,8 @@ fn print_plan(args: PlanArgs) -> Result<()> {
             args: &AppIdArgs::default(),
         };
         anyhow::Ok(plan(&account, &choices, &request))
-    })?;
+    });
+    let text = text.map_err(|error| private.hide(error))?;
     println!("{text}");
     Ok(())
 }
