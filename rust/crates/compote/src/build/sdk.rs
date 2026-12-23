@@ -37,6 +37,15 @@ pub fn persistent_directory() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".config").join("compote"))
 }
 
+/// Where the Darwin SDK is installed. An install or an update cut short in the middle of its
+/// swap is undone first, so that the former SDK stays usable.
+pub fn installed_bundle() -> Result<PathBuf> {
+    let bundle = persistent_directory()?.join(crate::sdk::BUNDLE);
+    crate::sdk::swap::recover(&bundle);
+    crate::sdk::swap::recover(&bundle.join("toolset"));
+    Ok(bundle)
+}
+
 /// The iPhoneOS platform of the installed Darwin SDK.
 #[derive(Debug, Clone)]
 pub struct DarwinSdk {
@@ -69,7 +78,7 @@ fn string_at(dict: &plist::Dictionary, key: &str, path: &Path) -> Result<String>
 
 impl DarwinSdk {
     pub fn installed() -> Result<Self> {
-        let bundle = persistent_directory()?.join("darwin.xtoolsdk");
+        let bundle = installed_bundle()?;
         if !bundle.is_dir() {
             bail!(
                 "Darwin SDK not installed (looked in {}). Run `compote sdk install` first.",

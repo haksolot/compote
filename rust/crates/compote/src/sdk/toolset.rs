@@ -15,7 +15,7 @@ use super::extract::copy_tree;
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
 
-pub enum Source {
+enum Source {
     /// A toolchain's `usr/bin`, with `ld64.lld`.
     Toolchain(PathBuf),
     /// A ready toolset directory (`bin/ld64.lld`, optionally `bin/OpenAppleMacrosServer`
@@ -23,10 +23,54 @@ pub enum Source {
     Directory(PathBuf),
 }
 
+/// Everything the SDK's `toolset/` is made of, found (and downloaded) before anything long
+/// starts, so that a missing linker fails fast.
+pub struct Toolset {
+    linker: Source,
+    /// compote's OpenAppleMacrosServer, when its release has one for the host; a directory
+    /// given by the user brings its own.
+    macros: Option<PathBuf>,
+}
+
+impl Toolset {
+    /// `directory` is the user's `--toolset`; `arch` that of the computer the SDK is for.
+    pub fn find(directory: Option<&Path>, arch: &str) -> Result<Self> {
+        if let Some(directory) = directory {
+            return Ok(Self {
+                linker: Source::Directory(directory.to_owned()),
+                macros: None,
+            });
+        }
+        let macros = super::macros::for_arch(arch);
+        Ok(Self {
+            linker: Source::find(arch)?,
+            macros: macros.map(super::macros::ensure).transpose()?,
+        })
+    }
+
+    pub fn install(&self, toolset: &Path) -> Result<()> {
+        self.linker.install(toolset)?;
+        if let Some(directory) = &self.macros {
+            super::macros::install(directory, toolset)?;
+        }
+        Ok(())
+    }
+}
+
 impl Source {
-    /// The toolchain of `COMPOTE_LD64_LLD`, else compote's own `ld64.lld` release for this
+    /// For another `arch` than this computer's, only compote's release will do. For this one:
+    /// the toolchain of `COMPOTE_LD64_LLD`, else compote's own `ld64.lld` release for this
     /// host (downloaded once into the cache), else the toolchain of the `swift` on PATH.
-    pub fn find() -> Result<Self> {
+    fn find(arch: &str) -> Result<Self> {
+        if arch != std::env::consts::ARCH {
+            let archive = super::llvm::for_arch(arch).with_context(|| {
+                format!(
+                    "compote has no linker for {}: its SDK can only be built there",
+                    super::llvm::host(arch)
+                )
+            })?;
+            return Ok(Self::Toolchain(super::llvm::ensure(archive)?));
+        }
         let linker = format!("ld64.lld{EXE}");
         if let Some(path) = std::env::var_os("COMPOTE_LD64_LLD") {
             let path = PathBuf::from(path);
@@ -42,7 +86,7 @@ impl Source {
                     .to_owned(),
             ));
         }
-        if let Some(archive) = super::llvm::for_host() {
+        if let Some(archive) = super::llvm::for_arch(arch) {
             return Ok(Self::Toolchain(super::llvm::ensure(archive)?));
         }
         let mut candidates = Vec::new();
@@ -64,7 +108,7 @@ impl Source {
     }
 
     /// Fills `toolset` (`<bundle>/toolset`).
-    pub fn install(&self, toolset: &Path) -> Result<()> {
+    fn install(&self, toolset: &Path) -> Result<()> {
         let bin = toolset.join("bin");
         match self {
             Self::Directory(dir) => {

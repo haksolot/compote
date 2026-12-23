@@ -52,6 +52,8 @@ pub fn read_files<R: Read + Seek>(input: &mut R) -> Result<Vec<XarFile>> {
         .context("Truncated xar table of contents")?;
     let mut toc = String::with_capacity(toc_uncompressed as usize);
     flate2::read::ZlibDecoder::new(&compressed[..])
+        // Never more than it said.
+        .take(toc_uncompressed)
         .read_to_string(&mut toc)
         .context("Could not inflate the xar table of contents")?;
     parse_toc(&toc, header_size + toc_compressed)
@@ -126,8 +128,11 @@ pub fn parse_toc(toc: &str, heap_start: u64) -> Result<Vec<XarFile>> {
                         file.name.context("A xar file has no name")?;
                         files.push(XarFile {
                             name: full,
-                            offset: heap_start
-                                + file.offset.context("A xar file has no data offset")?,
+                            offset: file
+                                .offset
+                                .context("A xar file has no data offset")?
+                                .checked_add(heap_start)
+                                .context("Implausible xar data offset")?,
                             length: file.length.context("A xar file has no data length")?,
                             size: file.size.or(file.length).unwrap_or(0),
                             encoding: file.encoding,

@@ -54,21 +54,41 @@ impl Archive {
 }
 
 /// The archive built for this machine, if the release has one.
-pub fn for_host() -> Option<&'static Archive> {
-    let host = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+#[cfg(test)]
+fn for_host() -> Option<&'static Archive> {
+    for_arch(std::env::consts::ARCH)
+}
+
+/// The archive built for this system on `arch`, if the release has one.
+pub fn for_arch(arch: &str) -> Option<&'static Archive> {
+    let host = host(arch);
     ARCHIVES.iter().find(|archive| archive.host == host)
 }
 
-/// `<cache>/lld-<version>`, kept across SDK installs.
-pub fn directory() -> Result<PathBuf> {
-    let cache = compote_anisette::compote_cache_directory()
-        .context("Could not find compote's cache directory")?;
-    Ok(cache.join(format!("lld-{VERSION}")))
+/// This system on `arch`, as the releases name it.
+pub(super) fn host(arch: &str) -> String {
+    format!("{}-{arch}", std::env::consts::OS)
 }
 
-/// The directory with this host's linker, downloaded and checked first if it is not there.
+/// `name` in the cache for this machine's files, and beside it for another's.
+pub(super) fn cache_name(name: String, archive_host: &str) -> String {
+    if archive_host == host(std::env::consts::ARCH) {
+        name
+    } else {
+        format!("{name}-{archive_host}")
+    }
+}
+
+/// `<cache>/lld-<version>`, kept across SDK installs.
+fn directory(archive: &Archive) -> Result<PathBuf> {
+    let cache = compote_anisette::compote_cache_directory()
+        .context("Could not find compote's cache directory")?;
+    Ok(cache.join(cache_name(format!("lld-{VERSION}"), archive.host)))
+}
+
+/// The directory with that host's linker, downloaded and checked first if it is not there.
 pub fn ensure(archive: &Archive) -> Result<PathBuf> {
-    let dir = directory()?;
+    let dir = directory(archive)?;
     let stamp = dir.join(".sha256");
     let complete = archive.files.iter().all(|file| dir.join(file).is_file());
     if complete && std::fs::read_to_string(&stamp).is_ok_and(|s| s.trim() == archive.sha256) {

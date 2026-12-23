@@ -12,9 +12,11 @@ Run `compote help <command>` for the full help of any command.
 | `compote auth` | Log in to Apple Developer Services (`login` is the default subcommand). |
 | `compote auth status` | Show the logged-in Apple ID, team and token expiry. |
 | `compote auth logout` | Log out. `--reset-2fa` (`-r`) also forgets the device compote presents to Apple, so the next login asks for a two-factor code again. |
-| `compote sdk install <Xcode.xip>` | Extract and install the iOS SDK. `--slim` uses less space. |
+| `compote sdk install <path>` | Install the iOS SDK from `Xcode.xip`, an extracted `Xcode.app` or a `darwin.xtoolsdk`. By default it keeps all of Xcode's developer files (6.9 GB for Xcode 27.3), so that `sdk update` works; `--slim` keeps only what builds need (1.7 GB). `--dry-run` reports what would be installed, writing nothing. The former SDK stays in place until the new one is complete. |
+| `compote sdk build <Xcode.xip or Xcode.app> <directory>` | Write a slim `darwin.xtoolsdk` in the directory, to install on other computers. `--arch x86_64` or `arm64` builds it for computers with another processor than this one. |
 | `compote sdk status` | Show the installed SDK. |
-| `compote sdk update` / `remove` | Update or remove the SDK. |
+| `compote sdk update` | Give the installed SDK the tools of this version of compote, without Xcode.xip. A slim SDK can't be updated: install it again. |
+| `compote sdk remove` | Remove the SDK. |
 | `compote metal-toolchain install <installer.exe>` | Install Apple's Metal compiler, for apps with `.metal` shaders (Linux, Windows). See [Metal shaders](how-it-works.md#metal-shaders). |
 | `compote metal-toolchain status` / `uninstall` | Show it, or remove the copy that compote installed. |
 
