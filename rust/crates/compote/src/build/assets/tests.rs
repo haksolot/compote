@@ -388,7 +388,7 @@ fn colors_have_their_space_and_variants() {
 }
 
 #[test]
-fn an_icon_of_one_size_has_all_of_them() {
+fn an_icon_of_one_image_is_kept_whole_for_each_device() {
     let fixture = Fixture::new();
     fixture
         .file("AppIcon.appiconset/i.png", plain(1024, [255, 0, 0, 255]))
@@ -431,18 +431,26 @@ fn an_icon_of_one_size_has_all_of_them() {
             .unwrap()
             .pixels()
     };
-    let (width, _, pixels) = icon(0, 1, 4, 3);
-    assert_eq!((width, pixels[0]), (180, [0, 0, 255, 255]));
-    assert_eq!(icon(1, 1, 4, 3).2[179], [255, 0, 0, 255]);
-    assert_eq!(icon(10, 2, 6, 2).0, 167);
-    assert_eq!(icon(0, 6, 8, 1).0, 1024);
+    // As in the apps Xcode builds: whole for the iPhone and the iPad, in each appearance.
+    for device in [1, 2] {
+        for (appearance, pixel) in [
+            (0, [0, 0, 255, 255]),
+            (1, [255, 0, 0, 255]),
+            (10, [90, 90, 90, 255]),
+        ] {
+            let (width, _, pixels) = icon(appearance, device, 1, 1);
+            assert_eq!((width, pixels[0]), (1024, pixel));
+        }
+    }
+    assert_eq!(found.iter().filter(|r| r.get(PART) == 220).count(), 6);
+    assert_eq!(found.iter().filter(|r| r.get(PART) == 218).count(), 2);
     let sizes = found
         .iter()
         .find(|r| (r.get(PART), r.get(IDIOM), r.get(SCALE)) == (218, 1, 1))
         .unwrap();
     let body = sizes.body();
-    assert_eq!((&body[..4], le(body, 8)), (&b"SISM"[..], 4));
-    assert_eq!((le(body, 48), le(body, 56)), (60, 4));
+    assert_eq!((&body[..4], le(body, 8)), (&b"SISM"[..], 1));
+    assert_eq!((le(body, 12), le(body, 16), le(body, 20)), (1024, 1024, 1));
 
     let files: Vec<&str> = compiled.files.iter().map(|f| f.0.as_str()).collect();
     assert!(
@@ -471,6 +479,8 @@ fn an_icon_of_one_size_has_all_of_them() {
     assert_eq!(primary["CFBundleIconFiles"].as_array().unwrap().len(), 1);
     let others = icons["CFBundleAlternateIcons"].as_dictionary().unwrap();
     assert_eq!(others.keys().collect::<Vec<_>>(), ["Other"]);
+    let other = others["Other"].as_dictionary().unwrap();
+    assert_eq!(other.keys().collect::<Vec<_>>(), ["CFBundleIconName"]);
     let pad = info["CFBundleIcons~ipad"].as_dictionary().unwrap();
     let pad = pad["CFBundlePrimaryIcon"].as_dictionary().unwrap();
     assert_eq!(pad["CFBundleIconFiles"].as_array().unwrap().len(), 3);
@@ -977,15 +987,7 @@ fn the_samples_keep_the_rules_of_apples_catalogs() {
                 sizes.push((r.get(IDIOM), r.get(SCALE), indexes));
             }
         }
-        // One for each device, at the scale 1 whatever the scales of the icons.
-        assert_eq!(
-            sizes,
-            [
-                (1, 1, vec![1, 2, 3, 4]),
-                (2, 1, vec![1, 2, 3, 5, 6]),
-                (6, 1, vec![8])
-            ]
-        );
+        assert_eq!(sizes, [(1, 1, vec![1]), (2, 1, vec![1])]);
 
         // The device in the upper half of an index, as before the fix, and other damage.
         let at = |what: &[u8]| data.windows(what.len()).position(|w| w == what).unwrap();
