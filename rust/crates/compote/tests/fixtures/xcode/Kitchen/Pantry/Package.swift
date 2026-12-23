@@ -7,7 +7,7 @@ let package = Package(
     platforms: [.iOS(.v17)],
     products: [.library(name: "Pantry", targets: ["Pantry", "CPantry"])],
     targets: [
-        .target(name: "Pantry", dependencies: ["CPantry"], resources: [.process("shelf.txt")]),
+        .target(name: "Pantry", dependencies: ["CPantry"], resources: [.process("shelf.txt"), .process("Pantry.xcassets")]),
         .target(name: "CPantry"),
     ]
 )

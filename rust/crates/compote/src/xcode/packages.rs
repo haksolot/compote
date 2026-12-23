@@ -360,7 +360,12 @@ impl Packages {
 
     /// Copies into `bundle` the resource bundles of the packages in `binary`, found by the
     /// name the code SwiftPM generates looks them up with.
-    pub fn copy_resources(&self, binary: &Path, bundle: &Path) -> Result<()> {
+    pub fn copy_resources(
+        &self,
+        binary: &Path,
+        bundle: &Path,
+        deployment_target: &str,
+    ) -> Result<()> {
         if self.bin.as_os_str().is_empty() {
             return Ok(());
         }
@@ -377,7 +382,11 @@ impl Packages {
                 );
             }
             guard::inside(bundle, &bundle.join(&name))?;
-            crate::build::copy_recursively(&entry.path(), &bundle.join(&name))?;
+            crate::build::copy_resource_bundle(
+                &entry.path(),
+                &bundle.join(&name),
+                deployment_target,
+            )?;
         }
         Ok(())
     }
@@ -434,11 +443,12 @@ fn needs_compiler(directory: &Path) -> Result<Option<String>> {
         let extension = path.extension().unwrap_or_default().to_string_lossy();
         if matches!(
             &*extension,
-            "xcassets" | "storyboard" | "xib" | "metal" | "xcdatamodeld" | "xcstrings" | "mlmodel"
+            "storyboard" | "xib" | "metal" | "xcdatamodeld" | "xcstrings" | "mlmodel"
         ) {
             return Ok(Some(name.into_owned()));
         }
-        if path.is_dir()
+        if extension != "xcassets"
+            && path.is_dir()
             && let Some(found) = needs_compiler(&path)?
         {
             return Ok(Some(found));

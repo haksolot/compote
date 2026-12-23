@@ -7,7 +7,8 @@ use anyhow::{Context, Result, bail};
 
 use super::project::{Dependency, Location, PhaseKind, Project, Target, normalize};
 use super::settings::{Scope, Settings};
-use super::{Scripts, assets, filetype, scheme};
+use super::{Scripts, filetype, scheme};
+use crate::build::assets::Catalog;
 use crate::build::guard;
 use crate::build::sdk::{self, DarwinSdk};
 
@@ -649,13 +650,11 @@ impl Plan {
                         continue;
                     }
                     if input.file_type == "folder.assetcatalog" {
+                        // What it holds that can't be compiled, before anything is built.
                         if let Some(path) = input.path()
-                            && let Some(content) = assets::first_content(path)?
+                            && let Err(error) = Catalog::load(path)
                         {
-                            problems.push(format!(
-                                "{name}: {} holds {content}, and asset catalogs are not compiled by the Rust compote yet: add the images as files, and colors in code",
-                                input.name
-                            ));
+                            problems.push(format!("{name}: {error:#}"));
                         }
                     } else if let Some(why) = unsupported(&input.file_type) {
                         problems.push(format!("{name}: {}: {why}", input.name));

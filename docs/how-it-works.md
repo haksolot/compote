@@ -7,14 +7,32 @@
 | Step | What happens | Built on |
 |---|---|---|
 | Build | Cross-compiles your package for `arm64-apple-ios` with the Swift toolchain and the iOS SDK extracted from `Xcode.xip`. | SwiftPM, swift-build |
-| Asset catalogs | Compiles `.xcassets` (app icon, colour sets, image sets) into `Assets.car`, the app icon PNGs and the `CFBundleIcons` keys, in place of Xcode's `actool`, which only runs on macOS. SVG images need `rsvg-convert` (librsvg). | [AssetKit](https://github.com/xtool-org/AssetKit), pinned to a commit |
+| Asset catalogs | Compiles `.xcassets` (app icons, colour sets, image sets) into `Assets.car`, the app icon PNGs and the `CFBundleIcons` keys, in place of Xcode's `actool`, which only runs on macOS. See [Asset catalogs](#asset-catalogs). | A Rust port of [AssetKit](https://github.com/xtool-org/AssetKit); [resvg](https://github.com/linebender/resvg) for SVG |
 | Provision | Registers the device, an App ID, a development certificate and a provisioning profile with your Apple account. | Apple Developer Services |
 | Sign | Signs the app bundle with the certificate and entitlements. | rcodesign |
 | Install | Uploads the app to the device over USB, or over Wi-Fi through a Remote Pairing tunnel, and installs it, through `compote-device`. | compote's own usbmux (usbmuxd on macOS), [idevice](https://github.com/jkcoxson/idevice) (Rust) |
 | Launch | Launches the app and streams its output, logs and crash report. | [idevice](https://github.com/jkcoxson/idevice) (Rust) |
 
-AssetKit doesn't yet read a colour set entry without a colour, like the empty
-`AccentColor` Xcode adds to new projects: give it a colour or delete it.
+### Asset catalogs
+
+| In a catalog | What compote does |
+|---|---|
+| App icon | One 1024 px PNG, or an image per size, with dark and tinted variants. Alternate icons too. |
+| Colour set | Every colour space Xcode offers, system colours by name, dark and high-contrast variants. |
+| Image set | PNG and JPEG at 1x, 2x and 3x, SVG drawn at each scale, dark variants, "Render As", slices. PNGs in Display P3 are converted to sRGB. |
+| PDF images, SVGs with text or images in them | Stops the build: export as SVG with outlines, or as PNG. |
+| Data sets, custom symbols, sprite atlases, AR resources, variants by size class or memory | Stops the build, with the path of the set and what to do instead. |
+
+An Xcode project chooses its icon, its other icons and its accent colour with its build
+settings (`ASSETCATALOG_COMPILER_APPICON_NAME` and the others), and `Image(.logo)` or
+`Color.brand` work in its Swift code as in Xcode.
+
+In a Swift package, put a catalog in a target's `resources` to look it up with
+`Bundle.module`, or in `resources` of `compote.yml` to look it up in the app itself. The app
+icon and `AccentColor` are found in either. The app icon is the set `Info.plist` names with
+`CFBundleIconName`, else the only one, else `AppIcon`; the other sets are the icons the app
+can change to. `iconPath` comes before a catalog. The generated Swift symbols are for Xcode
+projects only: use `Image("Logo", bundle: .module)`.
 
 ### The linker
 

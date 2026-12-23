@@ -86,7 +86,7 @@
 		WidgetFrameworks = {isa = PBXFrameworksBuildPhase; files = (WidgetLinksPantry); };
 		WidgetLinksPantry = {isa = PBXBuildFile; productRef = WidgetPantry; };
 
-		MixedGroup = {isa = PBXGroup; children = (MixedHeader, CounterHeader, CounterSource, MixedSwift); path = Mixed; sourceTree = "<group>"; };
+		MixedGroup = {isa = PBXGroup; children = (MixedHeader, CounterHeader, CounterSource, MixedSwift, MixedAssets); path = Mixed; sourceTree = "<group>"; };
 		MixedHeader = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Mixed.h; sourceTree = "<group>"; };
 		CounterHeader = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MIXCounter.h; sourceTree = "<group>"; };
 		CounterSource = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MIXCounter.m; sourceTree = "<group>"; };
@@ -94,13 +94,16 @@
 		MixedTarget = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = MixedList;
-			buildPhases = (MixedHeaders, MixedSources);
+			buildPhases = (MixedHeaders, MixedSources, MixedResources);
 			buildRules = ();
 			dependencies = ();
 			name = Mixed;
 			productReference = MixedProduct;
 			productType = "com.apple.product-type.framework";
 		};
+		MixedAssets = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Mixed.xcassets; sourceTree = "<group>"; };
+		MixedResources = {isa = PBXResourcesBuildPhase; files = (MixedAssetsFile); };
+		MixedAssetsFile = {isa = PBXBuildFile; fileRef = MixedAssets; };
 		MixedHeaders = {isa = PBXHeadersBuildPhase; files = (MixedHeaderFile, CounterHeaderFile); };
 		MixedHeaderFile = {isa = PBXBuildFile; fileRef = MixedHeader; settings = {ATTRIBUTES = (Public, ); }; };
 		CounterHeaderFile = {isa = PBXBuildFile; fileRef = CounterHeader; settings = {ATTRIBUTES = (Public, ); }; };

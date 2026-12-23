@@ -4,6 +4,7 @@
 //! for SwiftPM projects: reads compote.yml, builds the app and its extensions with the Swift
 //! toolchain and the installed Darwin SDK, assembles `compote/<Product>.app` and signs it ad hoc.
 
+pub mod assets;
 pub mod config;
 pub mod guard;
 pub mod infoplist;
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use assets::Catalog;
 use config::Config;
 pub use guard::copy_recursively;
 use infoplist::{BundleKind, InfoInput};
@@ -58,6 +60,70 @@ impl BundlePlan {
         match self.kind {
             BundleKind::App => format!("{}-App", self.product.name),
             BundleKind::Extension => format!("{}-Extension", self.product.name),
+        }
+    }
+
+    /// The catalogs of the bundle itself: those of compote.yml's resources and, for an app, the
+    /// icons and the accent color of its packages, which iOS looks for in the app only.
+    fn catalogs(&self, root: &Path, bin: &Path, bundles: &[String]) -> Result<Vec<Catalog>> {
+        let mut out = Vec::new();
+        for path in &self.resources {
+            let path = std::path::absolute(root.join(path))?;
+            if is_catalog(&path) {
+                out.push(Catalog::load(&path)?);
+            }
+        }
+        if self.kind == BundleKind::Extension {
+            for catalog in &mut out {
+                catalog.icons.clear();
+            }
+            return Ok(out);
+        }
+        for bundle in bundles {
+            guard::plain_name("A resource bundle of the package", bundle)?;
+            let directory = bin.join(bundle);
+            if !directory.is_dir() {
+                continue;
+            }
+            for path in catalogs_in(&directory)? {
+                let mut catalog = Catalog::load(&path)?;
+                catalog.images.clear();
+                let has_icons = out.iter().any(|c: &Catalog| !c.icons.is_empty());
+                let has_accent = assets::has_color(&out, ACCENT_COLOR);
+                if has_icons {
+                    catalog.icons.clear();
+                }
+                catalog
+                    .colors
+                    .retain(|c| !has_accent && c.name == ACCENT_COLOR);
+                out.push(catalog);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The app icon to show: the one Info.plist names, `AppIcon`, or the only one.
+    /// `iconPath` in compote.yml comes before any.
+    fn catalog_icon(
+        &self,
+        info: Option<&plist::Dictionary>,
+        catalogs: &[Catalog],
+    ) -> Option<String> {
+        let names = assets::icon_names(catalogs);
+        if self.icon_path.is_some() || names.is_empty() {
+            return None;
+        }
+        let named = self
+            .extra_info
+            .get("CFBundleIconName")
+            .or_else(|| info?.get("CFBundleIconName"))
+            .and_then(plist::Value::as_string);
+        if let Some(name) = named {
+            return Some(name.to_owned());
+        }
+        match names.as_slice() {
+            [only] => Some(only.clone()),
+            _ => Some("AppIcon".to_owned()),
         }
     }
 
@@ -371,7 +437,25 @@ fn assemble(
         .as_deref()
         .and_then(|p| Path::new(p).file_name())
         .and_then(|n| n.to_str());
-    let info = infoplist::generate(
+    let bundles: Vec<String> = package.resource_bundles(&plan.product);
+    let catalogs = plan.catalogs(&project.root, bin, &bundles)?;
+    let compiled = assets::compile(
+        &catalogs,
+        &assets::Options {
+            deployment_target,
+            icon: plan.catalog_icon(base.as_ref(), &catalogs).as_deref(),
+            // Without a build setting to choose them, all the others.
+            alternate_icons: match plan.icon_path {
+                None => assets::icon_names(&catalogs),
+                Some(_) => Vec::new(),
+            },
+            colors: assets::has_color(&catalogs, ACCENT_COLOR)
+                .then(|| ("NSAccentColorName", ACCENT_COLOR.to_owned()))
+                .into_iter()
+                .collect(),
+        },
+    )?;
+    let mut info = infoplist::generate(
         InfoInput {
             kind: plan.kind,
             product: &plan.product.name,
@@ -384,6 +468,8 @@ fn assemble(
         },
         sdk,
     )?;
+
+    compiled.merge_info(&mut info.plist);
 
     // Executable.
     let built = bin.join(plan.target_name());
@@ -399,11 +485,13 @@ fn assemble(
         std::fs::write(dir.join("PkgInfo"), infoplist::pkg_info(&info.plist))?;
     }
 
+    compiled.write(dir)?;
+
     // compote.yml resources and icon, copied verbatim (directories included).
     let mut copied = Vec::new();
     for path in plan.resources.iter().chain(plan.icon_path.iter()) {
         let source = std::path::absolute(project.root.join(path))?;
-        if copied.contains(&source) {
+        if copied.contains(&source) || is_catalog(&source) {
             continue;
         }
         let name = source
@@ -415,12 +503,79 @@ fn assemble(
     }
 
     // SwiftPM resource bundles of the targets this bundle links.
-    for bundle in package.resource_bundles(&plan.product) {
+    for bundle in bundles {
         guard::plain_name("A resource bundle of the package", &bundle)?;
         let source = bin.join(&bundle);
         if source.is_dir() {
-            copy_recursively(&source, &dir.join(&bundle))?;
+            copy_resource_bundle(&source, &dir.join(&bundle), deployment_target)?;
         }
+    }
+    Ok(())
+}
+
+/// The color set Xcode's templates have for the color of an app's controls.
+const ACCENT_COLOR: &str = "AccentColor";
+
+fn is_catalog(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "xcassets") && path.is_dir()
+}
+
+/// The asset catalogs at the top of a directory.
+fn catalogs_in(directory: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        out.push(entry?.path());
+    }
+    out.retain(|p| is_catalog(p));
+    out.sort();
+    Ok(out)
+}
+
+/// Copies the resource bundle of a package target, and compiles the asset catalogs in it:
+/// outside of macOS, SwiftPM copies them as they are.
+pub fn copy_resource_bundle(source: &Path, to: &Path, deployment_target: &str) -> Result<()> {
+    copy_recursively(source, to)?;
+    let paths = catalogs_in(to)?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let catalogs = catalogs_in(source)?
+        .iter()
+        .map(|p| Catalog::load(p))
+        .collect::<Result<Vec<_>>>()?;
+    assets::compile(
+        &catalogs,
+        &assets::Options {
+            deployment_target,
+            icon: None,
+            alternate_icons: Vec::new(),
+            colors: Vec::new(),
+        },
+    )?
+    .write(to)?;
+    for path in paths {
+        guard::remove_directory(to, &path)?;
+    }
+    // A bundle with a catalog has an identity, as Xcode gives every resource bundle.
+    let info = to.join("Info.plist");
+    if !info.exists() {
+        let name = to.file_stem().unwrap_or_default().to_string_lossy();
+        let identifier: String = name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let mut plist = plist::Dictionary::new();
+        for (key, value) in [
+            ("CFBundleIdentifier", format!("{identifier}.resources")),
+            ("CFBundleInfoDictionaryVersion", "6.0".to_owned()),
+            ("CFBundleName", name.clone().into_owned()),
+            ("CFBundlePackageType", "BNDL".to_owned()),
+            ("CFBundleShortVersionString", "1.0".to_owned()),
+            ("CFBundleVersion", "1".to_owned()),
+        ] {
+            plist.insert(key.into(), value.into());
+        }
+        plist::Value::Dictionary(plist).to_file_binary(&info)?;
     }
     Ok(())
 }
@@ -574,6 +729,72 @@ mod hostile_tests {
             .filter(|n| n != "b")
             .collect();
         (result, escaped)
+    }
+
+    /// The catalogs of compote.yml go to the app, those of a target to its resource bundle, and
+    /// the icon to the app wherever it is.
+    #[test]
+    fn catalogs_of_a_package_are_compiled() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let color = r#"{"colors":[{"color":{"components":{"red":"1","green":"1","blue":"1"}}}]}"#;
+        let set = |path: &str, contents: &str| {
+            std::fs::create_dir_all(root.join(path)).unwrap();
+            std::fs::write(root.join(path).join("Contents.json"), contents).unwrap();
+        };
+        set("project/App.xcassets/Brand.colorset", color);
+        set("bin/P_T.bundle/A.xcassets/AccentColor.colorset", color);
+        set("bin/P_T.bundle/A.xcassets/Jar.colorset", color);
+        let icon = "bin/P_T.bundle/A.xcassets/Face.appiconset";
+        set(
+            icon,
+            r#"{"images":[{"filename":"i.png","size":"1024x1024"}]}"#,
+        );
+        let mut png = Vec::new();
+        let mut writer = png::Encoder::new(&mut png, 2, 2).write_header().unwrap();
+        writer.write_image_data(&[9; 4]).unwrap();
+        writer.finish().unwrap();
+        std::fs::write(root.join(icon).join("i.png"), &png).unwrap();
+        std::fs::write(root.join("bin/App-App"), "binary").unwrap();
+
+        let sdk = sdk::tests::fake_sdk(&root.join("sdk"));
+        let build = |name: &str, info: &str| {
+            let project = project(
+                &root.join("project"),
+                &format!("resources: [App.xcassets]\n{info}"),
+            );
+            let package = description("P", "App");
+            let plans = project.plans(&package).unwrap();
+            let app = root.join(name);
+            let bin = root.join("bin");
+            assemble(
+                &project, &package, &sdk, &plans[0], &app, &bin, "17.0", "arm64",
+            )
+            .unwrap();
+            let info = plist::Value::from_file(app.join("Info.plist")).unwrap();
+            (app, info.into_dictionary().unwrap())
+        };
+        let (app, info) = build("App.app", "");
+        assert_eq!(info["CFBundleIconName"].as_string(), Some("Face"));
+        assert_eq!(info["NSAccentColorName"].as_string(), Some("AccentColor"));
+        assert!(!app.join("App.xcassets").exists());
+        assert!(!app.join("P_T.bundle/A.xcassets").exists());
+        assert!(app.join("Face60x60@3x.png").is_file());
+        assert!(app.join("P_T.bundle/Info.plist").is_file());
+        let holds = |path: &str, name: &str| {
+            let data = std::fs::read(app.join(path)).unwrap();
+            data.windows(name.len()).any(|w| w == name.as_bytes())
+        };
+        assert!(holds("Assets.car", "Brand") && holds("Assets.car", "Face"));
+        assert!(!holds("Assets.car", "Jar"));
+        assert!(holds("P_T.bundle/Assets.car", "Jar"));
+
+        // compote.yml's own icon wins.
+        std::fs::write(root.join("project/mine.png"), png).unwrap();
+        let (app, info) = build("Other.app", "iconPath: mine.png\n");
+        assert_eq!(info["CFBundleIconFile"].as_string(), Some("mine"));
+        assert!(!info.contains_key("CFBundleIconName") && !info.contains_key("CFBundleIcons"));
+        assert!(!app.join("Face60x60@3x.png").exists());
     }
 
     #[test]
