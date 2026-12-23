@@ -139,7 +139,7 @@ The iOS SDK ships only inside Xcode, so compote extracts it from `Xcode.xip`.
    compote sdk install ~/Downloads/Xcode_27.3.xip
    ```
 
-   It takes 1.7 GB for Xcode 27.3. Add `--full` to keep all of Xcode's developer files
+   It takes 1.9 GB for Xcode 27.3, with the watchOS SDK that Apple Watch apps need. Add `--full` to keep all of Xcode's developer files
    (6.9 GB), which `compote sdk update` needs. An extracted `Xcode.app` or a `darwin.xtoolsdk` made by
    `compote sdk build` works too.
 

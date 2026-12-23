@@ -1,6 +1,6 @@
 //! Which paths of Xcode.app the SDK keeps: those of the Swift implementation's slim SDK
-//! (`SDKEntry.wanted` and `SDKBuilder.isWanted`), plus the version files `compote sdk status`
-//! and the build read.
+//! (`SDKEntry.wanted` and `SDKBuilder.isWanted`), plus the watchOS SDK and the version files
+//! `compote sdk status` and the build read.
 
 /// How much of Xcode an SDK keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +103,16 @@ fn slim_tree() -> Vec<Entry> {
                         platform("iPhoneOS.platform"),
                         platform("MacOSX.platform"),
                         platform("iPhoneSimulator.platform"),
+                        // Watch apps, which the Swift implementation does not build: what a
+                        // build reads. The rest is for tests and for Xcode itself.
+                        e(
+                            "WatchOS.platform",
+                            vec![
+                                leaf("Info.plist"),
+                                leaf("version.plist"),
+                                leaf("Developer/SDKs"),
+                            ],
+                        ),
                     ],
                 ),
             ],
@@ -196,6 +206,13 @@ mod tests {
             "./Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift_static/iphoneos/libswiftCore.a",
             "./Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/17/lib/darwin/libclang_rt.ios.a",
             // Kept by compote only.
+            "./Xcode.app/Contents/Developer/Platforms/WatchOS.platform",
+            "./Xcode.app/Contents/Developer/Platforms/WatchOS.platform/Info.plist",
+            "./Xcode.app/Contents/Developer/Platforms/WatchOS.platform/version.plist",
+            "./Xcode.app/Contents/Developer/Platforms/WatchOS.platform/Developer/SDKs/WatchOS.sdk/SDKSettings.plist",
+            "./Xcode.app/Contents/Developer/Platforms/WatchOS.platform/Developer/SDKs/WatchOS27.3.sdk",
+            "./Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/watchos/libswiftCompatibility56.a",
+            "./Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/21/lib/darwin/libclang_rt.watchos.a",
             "./Xcode.app/Contents/Info.plist",
             "./Xcode.app/Contents/version.plist",
             "./Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/version.plist",
@@ -232,7 +249,12 @@ mod tests {
             "./Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend",
             "./Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/libLTO.dylib",
             "./Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/macosx/prebuilt-modules/27.3/Foundation.swiftmodule",
-            "./Xcode.app/Contents/Developer/Platforms/WatchOS.platform/Developer/SDKs/WatchOS.sdk",
+            // What tests of watch apps would need, and Xcode's own tools: 170 MB.
+            "./Xcode.app/Contents/Developer/Platforms/WatchOS.platform/Developer/Library/Frameworks/XCTest.framework",
+            "./Xcode.app/Contents/Developer/Platforms/WatchOS.platform/Developer/usr/lib/libXCTestSwiftSupport.dylib",
+            "./Xcode.app/Contents/Developer/Platforms/WatchOS.platform/System/AssetRuntime",
+            "./Xcode.app/Contents/Developer/Platforms/WatchSimulator.platform/Info.plist",
+            "./Xcode.app/Contents/Developer/Platforms/AppleTVOS.platform/Info.plist",
             "./Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/Library/Xcode/Templates",
             "./Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/usr/bin/tool",
             "./Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Library/Developer",

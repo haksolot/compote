@@ -354,7 +354,14 @@ pub fn status() -> Result<()> {
         println!("  Xcode: {xcode}");
     }
     match DarwinSdk::load(bundle.clone()) {
-        Ok(sdk) => println!("  iOS SDK: {} ({})", sdk.canonical_name, sdk.sdk_build),
+        Ok(sdk) => {
+            println!("  iOS SDK: {} ({})", sdk.canonical_name, sdk.sdk_build);
+            match sdk.watch() {
+                Ok(Some(w)) => println!("  watchOS SDK: {} ({})", w.canonical_name, w.sdk_build),
+                Ok(None) => println!("  watchOS SDK: not installed"),
+                Err(error) => println!("  watchOS SDK: unreadable ({error:#})"),
+            }
+        }
         Err(error) => println!("  iOS SDK: unreadable ({error:#})"),
     }
     let bin = bundle.join("toolset").join("bin");
