@@ -9,6 +9,7 @@ pub mod config;
 pub mod guard;
 pub mod infoplist;
 pub mod sdk;
+pub mod shaders;
 pub mod swiftpm;
 
 use std::path::{Path, PathBuf};
@@ -125,6 +126,18 @@ impl BundlePlan {
             [only] => Some(only.clone()),
             _ => Some("AppIcon".to_owned()),
         }
+    }
+
+    /// The shaders compote.yml lists in the bundle's resources: its own library.
+    fn own_shaders(&self, root: &Path) -> Result<Vec<PathBuf>> {
+        let mut out = Vec::new();
+        for path in &self.resources {
+            let path = std::path::absolute(root.join(path))?;
+            if is_shader(&path) && !out.contains(&path) {
+                out.push(path);
+            }
+        }
+        Ok(out)
     }
 
     /// The Info.plist compote.yml names.
@@ -300,11 +313,25 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
         .clone()
         .unwrap_or_else(|| swiftpm::DEFAULT_IOS_DEPLOYMENT_TARGET.to_owned());
 
+    // Before SwiftPM's build, which takes minutes, when they can't be compiled.
+    let mut shaders = Vec::new();
+    for plan in &plans {
+        shaders.extend(plan.own_shaders(&project.root)?);
+        let of_targets = shaders::of_product(&project.manifest_dir, &package, &plan.product)?;
+        shaders.extend(of_targets.into_iter().flat_map(|b| b.sources));
+    }
+    let metal = match shaders.first() {
+        Some(first) => Some(crate::metal::required(
+            &first.file_name().unwrap_or_default().to_string_lossy(),
+        )?),
+        None => None,
+    };
+
     // Stable paths keep SwiftPM's incremental state reusable across builds.
     let output_dir = project.root.join("compote");
     let tmp = output_dir.join(".compote-tmp");
     let stage = tmp.join("stage");
-    for name in ["stage", "swift-sdks", "pack"] {
+    for name in ["stage", "swift-sdks", "pack", "metal"] {
         let swiftpm = tmp.join("pack/.build");
         guard::output(&project.root, &tmp.join(name), Some(&swiftpm))?;
     }
@@ -340,6 +367,15 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     // Assemble in a staging directory, then move the finished app into place.
     guard::remove_directory(&tmp, &stage)?;
     std::fs::create_dir_all(&stage)?;
+    let metal_dir = tmp.join("metal");
+    std::fs::create_dir_all(&metal_dir)?;
+    let shaders = metal.as_ref().map(|metal| shaders::Compiler {
+        metal,
+        sdk: &sdk.sdk_dir,
+        deployment_target: &deployment_target,
+        directory: &metal_dir,
+        root: &project.root,
+    });
     let app_plan = &plans[0];
     let app_dir = stage.join(format!("{}.app", app_plan.product.name));
     let mut signing = Vec::new();
@@ -356,6 +392,7 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
             &bin,
             &deployment_target,
             arch,
+            shaders.as_ref(),
         )?;
         signing.push((dir, plan.entitlements_path.clone()));
     }
@@ -368,6 +405,7 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
         &bin,
         &deployment_target,
         arch,
+        shaders.as_ref(),
     )?;
     signing.push((app_dir.clone(), app_plan.entitlements_path.clone()));
     // Extensions first, then the app that seals them, as Swift Build orders its CodeSign tasks.
@@ -429,6 +467,7 @@ fn assemble(
     bin: &Path,
     deployment_target: &str,
     arch: &str,
+    shaders: Option<&shaders::Compiler>,
 ) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let base = plan.base_info(&project.root)?;
@@ -491,7 +530,7 @@ fn assemble(
     let mut copied = Vec::new();
     for path in plan.resources.iter().chain(plan.icon_path.iter()) {
         let source = std::path::absolute(project.root.join(path))?;
-        if copied.contains(&source) || is_catalog(&source) {
+        if copied.contains(&source) || is_catalog(&source) || is_shader(&source) {
             continue;
         }
         let name = source
@@ -502,12 +541,25 @@ fn assemble(
         copied.push(source);
     }
 
+    let own = plan.own_shaders(&project.root)?;
+    if let Some(shaders) = shaders.filter(|_| !own.is_empty()) {
+        shaders.compile_into(dir, dir, &plan.target_name(), &own)?;
+    }
+
     // SwiftPM resource bundles of the targets this bundle links.
+    let of_targets = shaders::of_product(&project.manifest_dir, package, &plan.product)?;
     for bundle in bundles {
         guard::plain_name("A resource bundle of the package", &bundle)?;
         let source = bin.join(&bundle);
         if source.is_dir() {
-            copy_resource_bundle(&source, &dir.join(&bundle), deployment_target)?;
+            let to = dir.join(&bundle);
+            copy_resource_bundle(&source, &to, deployment_target)?;
+            if let Some(shaders) = shaders
+                && let Some(found) = of_targets.iter().find(|b| b.bundle == bundle)
+            {
+                shaders.compile_into(&source, &to, &bundle, &found.sources)?;
+                identify_bundle(&to)?;
+            }
         }
     }
     Ok(())
@@ -518,6 +570,10 @@ const ACCENT_COLOR: &str = "AccentColor";
 
 fn is_catalog(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "xcassets") && path.is_dir()
+}
+
+fn is_shader(path: &Path) -> bool {
+    crate::metal::compile::is_source(path)
 }
 
 /// The asset catalogs at the top of a directory.
@@ -556,7 +612,11 @@ pub fn copy_resource_bundle(source: &Path, to: &Path, deployment_target: &str) -
     for path in paths {
         guard::remove_directory(to, &path)?;
     }
-    // A bundle with a catalog has an identity, as Xcode gives every resource bundle.
+    identify_bundle(to)
+}
+
+/// Gives a resource bundle whose content was compiled an identity, as Xcode gives every one.
+pub fn identify_bundle(to: &Path) -> Result<()> {
     let info = to.join("Info.plist");
     if !info.exists() {
         let name = to.file_stem().unwrap_or_default().to_string_lossy();
@@ -720,6 +780,7 @@ mod hostile_tests {
                 &bin,
                 "17.0",
                 "arm64",
+                None,
             )
         });
         let escaped = std::fs::read_dir(dir.path().join("a"))
@@ -768,7 +829,7 @@ mod hostile_tests {
             let app = root.join(name);
             let bin = root.join("bin");
             assemble(
-                &project, &package, &sdk, &plans[0], &app, &bin, "17.0", "arm64",
+                &project, &package, &sdk, &plans[0], &app, &bin, "17.0", "arm64", None,
             )
             .unwrap();
             let info = plist::Value::from_file(app.join("Info.plist")).unwrap();
@@ -795,6 +856,91 @@ mod hostile_tests {
         assert_eq!(info["CFBundleIconFile"].as_string(), Some("mine"));
         assert!(!info.contains_key("CFBundleIconName") && !info.contains_key("CFBundleIcons"));
         assert!(!app.join("Face60x60@3x.png").exists());
+    }
+
+    /// A target's shaders go to the library of its resource bundle, compote.yml's to the app's.
+    #[test]
+    fn shaders_of_a_package_are_compiled() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |path: &str, text: &str| {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            std::fs::write(root.join(path), text).unwrap();
+        };
+        write("project/App.metal", "app");
+        write("project/Sources/T/Wave.metal", "#include \"Wave.h\"");
+        write("project/Sources/T/Wave.h", "");
+        write("project/Sources/T/raw/Raw.metal", "raw");
+        // As SwiftPM leaves the bundle.
+        write("bin/P_T.bundle/Wave.metal", "wave");
+        write("bin/P_T.bundle/raw/Raw.metal", "raw");
+        write("bin/App-App", "binary");
+        let package = |resources: serde_json::Value| {
+            let json = serde_json::json!({
+                "name": "P",
+                "products": [{"name": "App", "targets": ["T"], "type": {"library": ["automatic"]}}],
+                "targets": [{"name": "T", "type": "regular", "dependencies": [], "resources": resources}],
+            });
+            PackageDescription::parse(json.to_string().as_bytes()).unwrap()
+        };
+        let declared = package(serde_json::json!([
+            {"path": "Wave.metal", "rule": {"process": {}}}, {"path": "raw", "rule": {"copy": {}}}
+        ]));
+        let sdk = sdk::tests::fake_sdk(&root.join("sdk"));
+        let project = project(&root.join("project"), "resources: [App.metal]\n");
+        let metal = crate::metal::tests::fake(&root.join("tool"));
+        let directory = root.join("compiled");
+        std::fs::create_dir_all(&directory).unwrap();
+        let compiler = shaders::Compiler {
+            metal: &metal,
+            sdk: &sdk.sdk_dir,
+            deployment_target: "17.0",
+            directory: &directory,
+            root,
+        };
+        let plans = project.plans(&declared).unwrap();
+        let (app, bin) = (root.join("App.app"), root.join("bin"));
+        assemble(
+            &project,
+            &declared,
+            &sdk,
+            &plans[0],
+            &app,
+            &bin,
+            "17.0",
+            "arm64",
+            Some(&compiler),
+        )
+        .unwrap();
+        let read = |path: &str| std::fs::read_to_string(app.join(path)).unwrap();
+        assert_eq!(read("default.metallib"), "LIBAIR(app)");
+        assert!(read("P_T.bundle/default.metallib").contains("Wave.h"));
+        assert!(!app.join("App.metal").exists() && !app.join("P_T.bundle/Wave.metal").exists());
+        assert_eq!(read("P_T.bundle/raw/Raw.metal"), "raw");
+        assert!(app.join("P_T.bundle/Info.plist").is_file());
+
+        // A framework of the app may bring the same bundle again.
+        let (from, to) = (bin.join("P_T.bundle"), app.join("P_T.bundle"));
+        let sources = [root.join("project/Sources/T/Wave.metal")];
+        copy_resource_bundle(&from, &to, "17.0").unwrap();
+        compiler
+            .compile_into(&from, &to, "P_T.bundle", &sources)
+            .unwrap();
+        assert!(!to.join("Wave.metal").exists());
+        // But one that was in the package is not written over.
+        write("bin/P_T.bundle/default.metallib", "theirs");
+        assert!(
+            compiler
+                .compile_into(&from, &to, "P_T.bundle", &sources)
+                .is_err()
+        );
+
+        // Without resources SwiftPM would leave the shaders out without a word.
+        let undeclared = package(serde_json::json!([]));
+        let error = shaders::of_product(&project.root, &undeclared, &plans[0].product)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("resources: [.process("), "{error}");
     }
 
     #[test]

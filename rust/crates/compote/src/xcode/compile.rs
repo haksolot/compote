@@ -13,13 +13,14 @@ use serde_json::json;
 
 use super::flags::{self, Language};
 use super::packages::Packages;
-use super::plan::{Kind, Layout, Plan, Unit, is_compiled};
+use super::plan::{self, Kind, Layout, Plan, Unit, is_compiled};
 use super::project::{Input, Location, Phase, PhaseKind, normalize};
 use super::settings::is_yes;
 use super::{Scripts, info};
 use crate::build::assets::{self, Catalog};
 use crate::build::sdk::{DarwinSdk, write_if_changed};
 use crate::build::{copy_recursively, guard, infoplist, set_executable};
+use crate::metal::{Metal, compile as shaders};
 use crate::toolchain::Swift;
 
 pub struct Builder<'a> {
@@ -29,6 +30,8 @@ pub struct Builder<'a> {
     pub packages: &'a Packages,
     pub layout: &'a Layout,
     pub module_cache: &'a Path,
+    /// There when a target has shaders.
+    pub metal: Option<&'a Metal>,
     pub arch: &'a str,
     pub scripts: Option<Scripts>,
     pub verbose: bool,
@@ -60,6 +63,7 @@ impl Builder<'_> {
             state.written.extend(assets.write(&state.wrapper)?);
             self.write_info(unit, &state.wrapper, &assets)?;
         }
+        self.shaders(unit, &mut state)?;
         let symbols = self.asset_symbols(unit, &catalogs)?;
         self.headers(unit, &phases, &state)?;
 
@@ -252,6 +256,58 @@ impl Builder<'_> {
         }
         plist::Value::Dictionary(plist).to_file_binary(wrapper.join("Info.plist"))?;
         Ok(())
+    }
+
+    // MARK: Metal
+
+    /// Compiles the target's shaders into the library `ShaderLibrary.default` and
+    /// `makeDefaultLibrary()` load.
+    fn shaders(&self, unit: &Unit, state: &mut State) -> Result<()> {
+        let mut sources = Vec::new();
+        for input in plan::shaders(unit) {
+            let Some(path) = input.path() else { continue };
+            let flags = unit.settings.expand(&input.flags);
+            let flags: Vec<String> = flags.split_whitespace().map(str::to_owned).collect();
+            shaders::check_flags(&input.name, &flags)?;
+            sources.push(shaders::Source {
+                path: path.to_owned(),
+                flags,
+            });
+        }
+        if sources.is_empty() {
+            return Ok(());
+        }
+        if !unit.kind.is_bundle() {
+            println!(
+                "warning: {}: a static library has no resources: its Metal shaders are left out, add them to the app.",
+                unit.target.name
+            );
+            return Ok(());
+        }
+        let metal = self
+            .metal
+            .context("the Metal compiler was not looked for")?;
+        let mut compiler_flags = flags::metal(&unit.settings)?;
+        let products = unix(&self.layout.products);
+        compiler_flags.extend([format!("-I{products}/include"), format!("-F{products}")]);
+        let library = shaders::compile(
+            metal,
+            &shaders::Job {
+                name: &unit.target.name,
+                sources: &sources,
+                deployment_target: &unit.settings.string("IPHONEOS_DEPLOYMENT_TARGET"),
+                sdk: &self.sdk.sdk_dir,
+                compiler_flags,
+                linker_flags: flags::metal_link(&unit.settings)?,
+                directory: &self.temporary(unit).join("Metal"),
+                zone: &self.layout.intermediates,
+                root: Path::new(&unit.settings.string("SRCROOT")),
+            },
+        )?;
+        let name = format!("{}.metallib", unit.settings.string(plan::METAL_LIBRARY));
+        let to = state.wrapper.join(name);
+        self.guard(&to)?;
+        state.copy(&library, &to, unit)
     }
 
     // MARK: Headers and modules
@@ -1075,7 +1131,7 @@ fn umbrella(unit: &Unit) -> String {
     format!("{}.h", unit.settings.string("PRODUCT_NAME"))
 }
 
-fn jobs() -> usize {
+pub(crate) fn jobs() -> usize {
     std::thread::available_parallelism().map_or(2, usize::from)
 }
 
@@ -1084,7 +1140,7 @@ fn parent(path: &Path) -> String {
 }
 
 /// A path with `/`, which the tools take on Windows too, and need in response files.
-fn unix(path: &Path) -> String {
+pub(crate) fn unix(path: &Path) -> String {
     let text = path.to_string_lossy();
     if cfg!(windows) {
         text.replace('\\', "/")
@@ -1094,7 +1150,7 @@ fn unix(path: &Path) -> String {
 }
 
 /// An argument in a response file.
-fn quoted(argument: &str) -> String {
+pub(crate) fn quoted(argument: &str) -> String {
     format!(
         "\"{}\"",
         argument.replace('\\', "\\\\").replace('"', "\\\"")
@@ -1119,7 +1175,7 @@ fn place(source: &Path, to: &Path) -> Result<()> {
 }
 
 /// Whether an object was made by the same command from files that have not changed since.
-fn is_current(object: &Path, arguments: &[String]) -> bool {
+pub(crate) fn is_current(object: &Path, arguments: &[String]) -> bool {
     let modified =
         |path: &Path| -> Option<SystemTime> { std::fs::metadata(path).ok()?.modified().ok() };
     let Some(built) = modified(object) else {

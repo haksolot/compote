@@ -13,6 +13,7 @@ mod devsign;
 mod doctor;
 mod ds;
 mod ipa;
+mod metal;
 mod new;
 mod paths;
 #[cfg(target_os = "linux")]
@@ -188,6 +189,11 @@ enum Command {
     Sdk {
         #[command(subcommand)]
         command: SdkCommand,
+    },
+    /// Manage Apple's Metal compiler, which apps with .metal shaders need
+    MetalToolchain {
+        #[command(subcommand)]
+        command: metal::MetalCommand,
     },
     /// Log in with your Apple ID, show the login, or log out
     Auth {
@@ -530,6 +536,7 @@ fn main() -> ExitCode {
             ..
         } => devsign::sign(&args.app, &args.udid, &args.device_name)
             .map(|()| println!("Signed {}", args.app.display())),
+        Command::MetalToolchain { command } => metal::run(&command),
         Command::Sdk { command } => match command {
             SdkCommand::Install {
                 path,

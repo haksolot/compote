@@ -15,6 +15,8 @@ Run `compote help <command>` for the full help of any command.
 | `compote sdk install <Xcode.xip>` | Extract and install the iOS SDK. `--slim` uses less space. |
 | `compote sdk status` | Show the installed SDK. |
 | `compote sdk update` / `remove` | Update or remove the SDK. |
+| `compote metal-toolchain install <installer.exe>` | Install Apple's Metal compiler, for apps with `.metal` shaders (Linux, Windows). See [Metal shaders](how-it-works.md#metal-shaders). |
+| `compote metal-toolchain status` / `uninstall` | Show it, or remove the copy that compote installed. |
 
 `compote doctor` exits with status 1 when something must be fixed, so you can use it in
 scripts. `--no-devices` skips the device checks. Checking a device that doesn't trust

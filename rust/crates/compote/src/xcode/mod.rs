@@ -25,6 +25,7 @@ use clap::ValueEnum;
 use crate::build::sdk::DarwinSdk;
 use crate::build::{BuildResult, guard, sign_ad_hoc};
 use compile::Builder;
+pub(crate) use compile::{is_current, jobs, quoted, unix};
 use plan::{Kind, Layout, Plan};
 
 /// What to do with the script phases of a project.
@@ -142,6 +143,10 @@ pub fn build(root: &Path, container: &Path, options: &Options) -> Result<BuildRe
         println!("The first build compiles the SDK's modules, which takes several minutes.");
     }
 
+    let metal = match plan.first_shader() {
+        Some(shader) => Some(crate::metal::required(&shader)?),
+        None => None,
+    };
     let swift = crate::toolchain::resolve();
     let packages = packages::build(
         &plan,
@@ -163,6 +168,7 @@ pub fn build(root: &Path, container: &Path, options: &Options) -> Result<BuildRe
         packages: &packages,
         layout: &layout,
         module_cache: &module_cache,
+        metal: metal.as_ref(),
         arch: &arch,
         scripts: options.scripts,
         verbose: options.verbose,

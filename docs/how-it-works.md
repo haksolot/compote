@@ -34,6 +34,32 @@ icon and `AccentColor` are found in either. The app icon is the set `Info.plist`
 can change to. `iconPath` comes before a catalog. The generated Swift symbols are for Xcode
 projects only: use `Image("Logo", bundle: .module)`.
 
+### Metal shaders
+
+compote compiles `.metal` files with Apple's own compiler, which Apple publishes for Windows.
+Its licence doesn't let compote carry it and the download needs your Apple ID, so you get it
+yourself: "Metal Developer Tools for Windows", from
+[Apple's downloads](https://developer.apple.com/download/all/?q=metal%20developer%20tools%20for%20windows).
+Then run `compote metal-toolchain install <path to the .exe>`. Without it, an app that has
+shaders stops at the start of its build.
+
+- **Windows**: the tools run natively. Apple's installer asks for administrator rights and
+  installs for every user, in `C:\Program Files\Metal Developer Tools`. compote also uses a copy
+  you installed yourself, there, on the `PATH`, or in the folder that `COMPOTE_METAL` names, and
+  never removes that one. They need Microsoft's Visual C++ Redistributable (x64).
+- **Linux**: they run through [Wine](https://www.winehq.org), which you install, in a prefix of
+  compote's own (`~/.config/compote/metal`).
+- **macOS**: `xcodebuild -downloadComponent metalToolchain`.
+
+| Where the shader is | Where it goes |
+|---|---|
+| A target of an Xcode project | `default.metallib` of the app, extension, framework or bundle, with the target's `MTL_` build settings |
+| A target of a Swift package, declared as a resource: `resources: [.process("Shaders")]` | `default.metallib` of its resource bundle: `ShaderLibrary.bundle(.module)` |
+| `resources` in `compote.yml` | `default.metallib` of the app: `ShaderLibrary.default` |
+
+A `.metal` file that a manifest copies (`.copy`) is left as it is. The shaders of a static
+library of an Xcode project are left out, with a warning, as it has no bundle.
+
 ### The linker
 
 The `ld64.lld` in the Swift toolchain for Windows cannot link for Apple platforms, and LLD
