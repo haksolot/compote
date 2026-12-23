@@ -10,6 +10,8 @@
 //! - [`net`] is what runs over the link, inside the program: IPv6, TCP and mDNS. Its
 //!   [`Finder`](net::Finder) finds the receivers near, and its streams carry a transfer.
 //! - `radio`, on Linux, is the computer's own Wi-Fi card for the link, taken and given back.
+//! - `ble`, on Linux and Windows, is the Bluetooth advertisement that wakes AirDrop on the devices
+//!   near.
 //!
 //! Anyone near can send these, before any authentication. Whatever comes from the other
 //! device is refused with an [`Error`] when it is malformed: nothing panics, no size it
@@ -24,6 +26,8 @@
 
 mod archive;
 pub mod awdl;
+#[cfg(any(target_os = "linux", windows))]
+pub mod ble;
 mod bplist;
 mod compression;
 mod cpio;

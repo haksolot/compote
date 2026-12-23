@@ -29,6 +29,12 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 rustix = { version = "1", features = ["event", "fs", "net", "process", "thread", "time"] }
+# The Bluetooth advertisement (src/ble), through BlueZ over D-Bus, in Rust alone: no libdbus.
+zbus = { version = "6.8", default-features = false, features = ["object-manager", "tokio"] }
+
+# The Bluetooth advertisement on Windows. 0.62 shares the windows-core already in the lock file.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Devices_Bluetooth_Advertisement", "Devices_Radios", "Foundation_Collections", "Storage_Streams"] }
 
 [dev-dependencies]
 sha2 = "0.10"
