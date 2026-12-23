@@ -68,6 +68,10 @@ pub fn no_events(_: serde_json::Value) {}
 /// they overflowed the 1 MiB main-thread stack Windows gives, where Linux gives 8 MiB.
 pub const MAIN_STACK_SIZE: usize = 16 << 20;
 
+/// How long work still under way may hold up the end of the program. A read of stdin never
+/// ends by itself: without this, a mirror that lost its link waited for a line of input.
+const LAST_WORK: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Runs the future `make` returns on a multi-threaded runtime, on a thread with a stack of
 /// MAIN_STACK_SIZE, and returns its output.
 pub fn block_on<F, T>(make: impl FnOnce() -> F + Send + 'static) -> T
@@ -79,9 +83,10 @@ where
         .name("main".into())
         .stack_size(MAIN_STACK_SIZE)
         .spawn(|| {
-            tokio::runtime::Runtime::new()
-                .expect("can't start the async runtime")
-                .block_on(make())
+            let runtime = tokio::runtime::Runtime::new().expect("can't start the async runtime");
+            let output = runtime.block_on(make());
+            runtime.shutdown_timeout(LAST_WORK);
+            output
         })
         .expect("can't start the main thread");
     match thread.join() {
@@ -915,6 +920,23 @@ fn report_date(name: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{parse_host, report_date, select_reports};
+
+    #[test]
+    fn a_read_that_never_ends_does_not_hold_up_the_end() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let start = std::time::Instant::now();
+        let output = super::block_on(move || async {
+            // As tokio reads stdin; ends by itself after a while so that a failure is told.
+            tokio::task::spawn_blocking(move || {
+                wait.recv_timeout(std::time::Duration::from_secs(20))
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            42
+        });
+        assert_eq!(output, 42);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        drop(release);
+    }
 
     #[test]
     fn selects_the_process_reports_newest_first() {
