@@ -37,7 +37,7 @@ pub fn settings(sdk: &DarwinSdk, executable: Option<&Path>) -> Vec<String> {
     settings
 }
 
-fn set(name: &str, path: &Path) -> String {
+pub fn set(name: &str, path: &Path) -> String {
     setting("set", name, path)
 }
 

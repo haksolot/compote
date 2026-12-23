@@ -202,6 +202,7 @@ $ compote debug
 | `-O, --one-line-before-file <command>` | Run an lldb command before it reaches the app, such as `settings set`. |
 | `-s, --source <file>` | Run the lldb commands of a file, before those of `-o`. |
 | `-b, --batch` | Quit after these commands. |
+| `-k, --one-line-on-crash <command>` | With `--batch`, run an lldb command if the app crashes, such as `bt`: those of `-o` stop there. Can be repeated. |
 | `-- args…` | Arguments for the app. |
 
 It also takes `--configuration`, `--env`, `--scheme` and `--scripts`, as `compote dev` does.
@@ -213,7 +214,9 @@ It also takes `--configuration`, `--env`, `--scheme` and `--scripts`, as `compot
 - The device must be unlocked, with Developer Mode on, and the app signed for development, as compote signs them. **iOS lets no debugger attach to an app from the App Store.**
 - lldb finds the source lines through the object files of the build, in `compote/.compote-tmp`: keep them, and build again if you change the sources.
 - `expression` and `po` compile Swift against the installed Darwin SDK, with the modules the build of the app left in `compote/.compote-tmp` or compote's cache. The first one takes longer. Without that build, lldb compiles the SDK's modules itself, which takes minutes.
-- lldb reads iOS's own libraries from the device's memory, so the first stop takes longer.
+- The first session with a version of iOS takes longer: lldb has no copy of iOS's libraries, and reads their symbols from the device's memory. compote keeps what it read for the next sessions, in `debug` in its cache directory: `%LOCALAPPDATA%\sh.compote` on Windows, `~/.cache/compote` on Linux, `~/Library/Caches/sh.compote` on macOS.
+  - There is a file for each of the last three versions of iOS, of 1 GiB at most, and lldb's own index of the symbols in `index`. The index also has the names of your app's functions; nothing of its data is kept.
+  - To remove it all, delete the `debug` directory while no debugger runs. The next session fills it again.
 - The debugger's port is only open on 127.0.0.1, until lldb is connected. compote hangs up on any other program that connects to it, on Windows and Linux; on macOS it takes the first that comes.
 - This command is only in the Rust compote.
 
