@@ -616,25 +616,40 @@ pub fn copy_resource_bundle(source: &Path, to: &Path, deployment_target: &str) -
 }
 
 /// Gives a resource bundle whose content was compiled an identity, as Xcode gives every one.
+///
+/// SwiftPM writes an Info.plist with the language alone when the package has a default
+/// localization. Without an identifier, iOS finds nothing in the bundle's Assets.car: what is
+/// missing is added, and what is there stays.
 pub fn identify_bundle(to: &Path) -> Result<()> {
     let info = to.join("Info.plist");
-    if !info.exists() {
-        let name = to.file_stem().unwrap_or_default().to_string_lossy();
-        let identifier: String = name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        let mut plist = plist::Dictionary::new();
-        for (key, value) in [
-            ("CFBundleIdentifier", format!("{identifier}.resources")),
-            ("CFBundleInfoDictionaryVersion", "6.0".to_owned()),
-            ("CFBundleName", name.clone().into_owned()),
-            ("CFBundlePackageType", "BNDL".to_owned()),
-            ("CFBundleShortVersionString", "1.0".to_owned()),
-            ("CFBundleVersion", "1".to_owned()),
-        ] {
+    let mut plist = if info.exists() {
+        plist::Value::from_file(&info)
+            .with_context(|| format!("Could not read {}", info.display()))?
+            .into_dictionary()
+            .with_context(|| format!("{} is not a dictionary", info.display()))?
+    } else {
+        plist::Dictionary::new()
+    };
+    let name = to.file_stem().unwrap_or_default().to_string_lossy();
+    let identifier: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let mut changed = false;
+    for (key, value) in [
+        ("CFBundleIdentifier", format!("{identifier}.resources")),
+        ("CFBundleInfoDictionaryVersion", "6.0".to_owned()),
+        ("CFBundleName", name.clone().into_owned()),
+        ("CFBundlePackageType", "BNDL".to_owned()),
+        ("CFBundleShortVersionString", "1.0".to_owned()),
+        ("CFBundleVersion", "1".to_owned()),
+    ] {
+        if !plist.contains_key(key) {
             plist.insert(key.into(), value.into());
+            changed = true;
         }
+    }
+    if changed {
         plist::Value::Dictionary(plist).to_file_binary(&info)?;
     }
     Ok(())
@@ -941,6 +956,39 @@ mod hostile_tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("resources: [.process("), "{error}");
+    }
+
+    /// SwiftPM's Info.plist has the language alone when the package has a default localization:
+    /// iOS found no image nor color in such a bundle.
+    #[test]
+    fn a_resource_bundle_keeps_its_info_and_gets_an_identifier() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("My_App.bundle");
+        std::fs::create_dir(&bundle).unwrap();
+        let info = bundle.join("Info.plist");
+        let read = || {
+            plist::Value::from_file(&info)
+                .unwrap()
+                .into_dictionary()
+                .unwrap()
+        };
+
+        let mut swiftpm = plist::Dictionary::new();
+        swiftpm.insert("CFBundleDevelopmentRegion".into(), "fr".into());
+        swiftpm.insert("CFBundleVersion".into(), "7".into());
+        plist::Value::Dictionary(swiftpm)
+            .to_file_xml(&info)
+            .unwrap();
+        identify_bundle(&bundle).unwrap();
+        let of = |key: &str| read()[key].as_string().unwrap().to_owned();
+        assert_eq!(of("CFBundleDevelopmentRegion"), "fr");
+        assert_eq!(of("CFBundleVersion"), "7");
+        assert_eq!(of("CFBundleIdentifier"), "My-App.resources");
+        assert_eq!(of("CFBundlePackageType"), "BNDL");
+
+        std::fs::remove_file(&info).unwrap();
+        identify_bundle(&bundle).unwrap();
+        assert_eq!(of("CFBundleIdentifier"), "My-App.resources");
     }
 
     #[test]
