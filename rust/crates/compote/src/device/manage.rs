@@ -9,7 +9,7 @@ use clap::{Args, Subcommand};
 use compote_device::store::WifiStatus;
 
 use super::{ConnectionArgs, connect, run, select, target};
-use crate::appid::Destination;
+use crate::appid::{Destination, cli::AppIdArgs};
 use crate::devsign;
 
 // MARK: - install
@@ -20,6 +20,8 @@ pub struct InstallArgs {
     connection: ConnectionArgs,
     /// The path to a custom app/ipa to install
     path: PathBuf,
+    #[command(flatten)]
+    app_ids: AppIdArgs,
     /// Also leave the signed app, as an .ipa, in the installed app's data, for `compote fetch --kept` to get back from any computer. It takes that much more space on the device.
     #[arg(long)]
     keep_ipa: bool,
@@ -61,7 +63,7 @@ pub fn install(args: InstallArgs) -> Result<bool> {
         name: device.name.clone(),
         installed: Some(installed),
     };
-    let signer = devsign::sign(&app, destination)?;
+    let signer = devsign::sign(&app, destination, &args.app_ids)?;
 
     let result = {
         let (device, config, app) = (device.clone(), config.clone(), app.clone());

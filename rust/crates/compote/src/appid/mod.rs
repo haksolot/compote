@@ -4,7 +4,9 @@
 //! need of the app is worked out before the first App ID is registered, so that an app with an
 //! extension doesn't use up the last one and then fail.
 
+pub mod cli;
 pub mod limits;
+pub mod offer;
 #[cfg(test)]
 mod tests;
 
@@ -17,6 +19,7 @@ use compote_device::apps::App;
 use isideload::dev::developer_session::{AppId, ListAppIdsResponse};
 
 use crate::auth;
+use cli::{AppIdArgs, OWN};
 
 /// What compote asks Apple about App IDs. A fake answers in the tests.
 pub trait Apple {
@@ -78,6 +81,8 @@ pub struct Bundle {
     pub path: String,
     /// The bundle ID in its Info.plist.
     pub original: String,
+    /// What it is signed with when built: what the project asks for.
+    pub entitlements: plist::Dictionary,
 }
 
 /// The bundles of `app` that need an App ID, the app first.
@@ -96,6 +101,11 @@ pub fn bundles(app: &Path) -> Result<Vec<Bundle>> {
             };
             Ok(Bundle {
                 original: crate::devsign::bundle_id(&dir)?,
+                // An app that isn't signed, or not readably, asks for none.
+                entitlements: compote_sign::read_entitlements(&dir)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
                 path,
             })
         })
@@ -125,6 +135,7 @@ pub struct Request<'a> {
     /// The app first.
     pub bundles: &'a [Bundle],
     pub destination: Option<&'a Destination>,
+    pub args: &'a AppIdArgs,
 }
 
 impl Request<'_> {
@@ -156,18 +167,150 @@ fn missing(account: &ListAppIdsResponse, names: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The App ID of each bundle, in their order, registered if needed.
+/// The App IDs an app is signed under.
+#[derive(Debug)]
+pub struct Placement {
+    /// In the order of the bundles.
+    pub ids: Vec<AppId>,
+    /// Whether they were made for another app.
+    pub reused: bool,
+}
+
+/// The App ID of each bundle, registered if needed. When the account can't make those it
+/// lacks, the user may choose one that compote made before; compote never chooses.
 pub async fn place(
     apple: &mut impl Apple,
     person: &mut impl Person,
     request: &Request<'_>,
-) -> Result<Vec<AppId>> {
+) -> Result<Placement> {
     let mut account = apple.list().await?;
-    let names = request.own();
+    let own = request.own();
+    let chosen = match request.args.app_id.as_deref() {
+        None | Some(OWN) => None,
+        Some(wanted) => Some(named(wanted, &account, request)?),
+    };
+    let mut names = chosen.clone().unwrap_or_else(|| own.clone());
     if let Some(limit) = register(apple, person, request, &mut account, &names).await? {
-        return Err(Refused(limit).into());
+        if chosen.is_some() {
+            return Err(Refused(format!(
+                "{limit}\n{} has no App ID under it for each extension of this app. See {PLAN}.",
+                short(&names[0])
+            ))
+            .into());
+        }
+        names = choose(person, &account, request, &limit)?;
     }
-    Ok(resolved(&account, &names))
+    Ok(Placement {
+        ids: resolved(&account, &names),
+        reused: names != own,
+    })
+}
+
+const PLAN: &str = "compote app-id plan <app>";
+
+const OTHER_DEVICES: &str = "Other devices may still have an app under that App ID: installing this one there would replace it, with its data.";
+
+/// The identifiers under the App ID given with `--app-id`.
+fn named(wanted: &str, account: &ListAppIdsResponse, request: &Request<'_>) -> Result<Vec<String>> {
+    let base = auth::registered_identifier(wanted, request.team);
+    let usable = find(account, &base)
+        .is_some_and(|id| offer::made_by_compote(id, request.team) && !offer::expired(id));
+    if !usable && base != request.own()[0] {
+        return Err(Refused(format!(
+            "This account has no App ID {} that compote made and that can still be used. {PLAN} lists them.",
+            short(wanted)
+        ))
+        .into());
+    }
+    Ok(offer::assign(&base, account, request))
+}
+
+/// Has the user choose among the App IDs compote made, after saying why with `limit`.
+fn choose(
+    person: &mut impl Person,
+    account: &ListAppIdsResponse,
+    request: &Request<'_>,
+    limit: &str,
+) -> Result<Vec<String>> {
+    let found = offer::offers(account, request);
+    let list = found.describe(account, request);
+    if found.offers.is_empty() {
+        return Err(Refused(format!(
+            "{limit}\ncompote made no App ID before that this app could use instead.\n{list}"
+        ))
+        .into());
+    }
+    let text = format!(
+        "{limit}\nThe app can be signed under an App ID that compote made before for another app. The project keeps its own bundle ID.\n{list}\n{OTHER_DEVICES}"
+    );
+    if !person.present() {
+        return Err(Refused(format!(
+            "{text}\nThere is no terminal to choose on: pass --app-id <App ID>, one of the list."
+        ))
+        .into());
+    }
+    let answer = person.ask(&format!(
+        "{text}\nNumber of the App ID to use (empty to cancel): "
+    ))?;
+    answer
+        .parse::<usize>()
+        .ok()
+        .and_then(|number| found.offers.get(number.checked_sub(1)?))
+        .map(|offer| offer.names.clone())
+        .ok_or_else(|| Refused("No App ID was chosen: nothing was signed.".into()).into())
+}
+
+/// What signing the app would do, from what Apple and the device say. Changes nothing.
+pub fn plan(account: &ListAppIdsResponse, request: &Request<'_>) -> String {
+    let own = request.own();
+    let missing = missing(account, &own);
+    let mut lines = vec![format!(
+        "This app needs {} App ID{}:",
+        own.len(),
+        limits::plural(own.len())
+    )];
+    for name in &own {
+        let state = match missing.contains(name) {
+            true => "would be new",
+            false => "registered already",
+        };
+        lines.push(format!("  {}: {state}", short(name)));
+    }
+    lines.push(match (account.available_quantity, account.max_quantity) {
+        (Some(left), Some(max)) => format!(
+            "The account has {} App IDs. By Apple's count it can make {} more, of {max}.",
+            account.app_ids.len(),
+            left.max(0)
+        ),
+        _ => format!(
+            "The account has {} App IDs. Apple doesn't say how many more it can make.",
+            account.app_ids.len()
+        ),
+    });
+    if let Some(full) = limits::device_full(account, request, &own[0]) {
+        lines.push(full);
+    }
+    let left = account
+        .available_quantity
+        .filter(|_| account.max_quantity.is_some());
+    lines.push(match left {
+        _ if missing.is_empty() => "Signing it would register nothing.".into(),
+        Some(left) if left < missing.len() as i64 => limits::app_ids(account, &missing, 0),
+        Some(_) => format!("Signing it would register {}.", missing.len()),
+        None => format!(
+            "Signing it would try to register {}; only Apple's answer then says if there is room.",
+            missing.len()
+        ),
+    });
+    let found = offer::offers(account, request);
+    lines.push(match found.offers.len() {
+        0 => "compote made no App ID before that it could offer instead.".into(),
+        _ => "App IDs that compote made and could offer instead, with --app-id <App ID>:".into(),
+    });
+    lines.push(found.describe(account, request));
+    lines.push("Nothing was changed.".into());
+    lines.retain(|line| !line.is_empty());
+    lines.join("\n")
 }
 
 fn resolved(account: &ListAppIdsResponse, names: &[String]) -> Vec<AppId> {

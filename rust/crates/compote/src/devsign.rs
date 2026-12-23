@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow};
 use compote_sign::{BundleSigning, Identity};
 
-use crate::appid::{self, Bundle, Destination, Terminal, limits};
+use crate::appid::{self, Bundle, Destination, Terminal, cli::AppIdArgs, limits, offer};
 use crate::auth::{self, Developer};
 
 /// The bundle ID of the bundle at `dir`, as its Info.plist has it.
@@ -26,16 +26,16 @@ pub fn bundle_id(dir: &Path) -> Result<String> {
 /// Signs `app` in place for the device. Each bundle gets its own App ID and is signed with its
 /// profile's entitlements, as a development build is. Capabilities beyond what a team profile
 /// grants (app groups, iCloud...) are not registered yet.
-pub fn sign(app: &Path, destination: Destination) -> Result<Signer> {
-    let signer = prepare(app, Some(destination))?;
+pub fn sign(app: &Path, destination: Destination, args: &AppIdArgs) -> Result<Signer> {
+    let signer = prepare(app, Some(destination), args)?;
     signer.sign(app)?;
     Ok(signer)
 }
 
 /// Signs `app` in place for the devices the team has already registered, registering none,
 /// as the Swift implementation's `dev build --sign` (`signInPlace` with no target device).
-pub fn sign_for_team(app: &Path) -> Result<()> {
-    prepare(app, None)?.sign(app)
+pub fn sign_for_team(app: &Path, args: &AppIdArgs) -> Result<()> {
+    prepare(app, None, args)?.sign(app)
 }
 
 /// What signing an app for one device needs from Apple: the development certificate and a
@@ -52,7 +52,7 @@ pub struct Signer {
 }
 
 /// Registers the device, when given, and gets the certificate and profiles to sign `app` with.
-pub fn prepare(app: &Path, destination: Option<Destination>) -> Result<Signer> {
+pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -> Result<Signer> {
     let config = crate::paths::config_directory()?;
     let token = auth::token::saved(&config)?;
     let bundles = appid::bundles(app)?;
@@ -70,20 +70,32 @@ pub fn prepare(app: &Path, destination: Option<Destination>) -> Result<Signer> {
             team: &team,
             bundles: &bundles,
             destination: destination.as_ref(),
+            args,
         };
         // Before the certificate, which may ask to revoke another.
-        let app_ids = appid::place(&mut developer, &mut Terminal, &request).await?;
+        let placement = appid::place(&mut developer, &mut Terminal, &request).await?;
         eprintln!("Fetching the development certificate...");
         let identity = developer.certificate(confirm_revocation).await?;
         let mut plan = BTreeMap::new();
-        for (bundle, app_id) in bundles.iter().zip(app_ids) {
+        for (bundle, app_id) in bundles.iter().zip(placement.ids) {
             eprintln!(
                 "Provisioning {} as {}...",
                 bundle.original,
                 appid::short(&app_id.identifier)
             );
             let profile = developer.profile(&app_id).await?;
-            let entitlements = compote_sign::profile_entitlements(&profile)?;
+            let mut entitlements = compote_sign::profile_entitlements(&profile)?;
+            if placement.reused {
+                let (kept, lacks) = offer::fit(entitlements, &bundle.entitlements);
+                entitlements = kept;
+                if !lacks.is_empty() {
+                    eprintln!(
+                        "warning: this App ID doesn't allow {}: what needs it in {} will not work.",
+                        lacks.join(", "),
+                        bundle.original
+                    );
+                }
+            }
             plan.insert(
                 bundle.path.clone(),
                 BundleSigning {

@@ -91,6 +91,7 @@ pub fn app(ids: &[&str]) -> Vec<Bundle> {
                 _ => format!("PlugIns/E{i}.appex"),
             },
             original: (*id).to_owned(),
+            entitlements: plist::Dictionary::new(),
         })
         .collect()
 }
@@ -111,11 +112,27 @@ pub fn phone(ids: &[&str]) -> Destination {
 }
 
 fn request<'a>(bundles: &'a [Bundle], destination: Option<&'a Destination>) -> Request<'a> {
+    static NONE: AppIdArgs = AppIdArgs { app_id: None };
     Request {
         team: TEAM,
         bundles,
         destination,
+        args: &NONE,
     }
+}
+
+fn under(app_id: &str) -> AppIdArgs {
+    AppIdArgs {
+        app_id: Some(app_id.into()),
+    }
+}
+
+fn names(placement: &Placement) -> Vec<&str> {
+    placement
+        .ids
+        .iter()
+        .map(|id| short(&id.identifier))
+        .collect()
 }
 
 #[tokio::test]
@@ -130,8 +147,8 @@ async fn registers_only_what_the_account_lacks() {
     .await
     .unwrap();
     assert_eq!(apple.added, ["XTL-ABCDE12345.dev.you.Hello.Widget"]);
-    assert_eq!(ids[0].app_id_id, "IDdev.you.Hello");
-    assert_eq!(ids[1].app_id_id, "IDdev.you.Hello.Widget");
+    assert_eq!(ids.ids[0].app_id_id, "IDdev.you.Hello");
+    assert_eq!(ids.ids[1].app_id_id, "IDdev.you.Hello.Widget");
 }
 
 #[tokio::test]
@@ -241,4 +258,167 @@ fn the_device_s_refusal_past_three_apps_is_explained() {
         assert!(!text.contains(TEAM), "{text}");
     }
     assert_eq!(explain("Developer Mode is not enabled"), None);
+}
+
+const HELLO: [&str; 2] = ["dev.you.Hello", "dev.you.Hello.Widget"];
+
+#[tokio::test]
+async fn at_the_limit_the_user_chooses_among_the_unused_ones_of_compote() {
+    let bundles = app(&HELLO);
+    // Old is installed, Lone has nothing for the widget, Clock has a widget of another name.
+    let mut apple = apple(
+        &[
+            "dev.Old",
+            "dev.Old.W",
+            "dev.Lone",
+            "dev.Clock",
+            "dev.Clock.Face",
+        ],
+        Some((10, 0)),
+        0,
+    );
+    let mut mine = made("dev.Mine");
+    mine.name = "My own".into();
+    apple.account.app_ids.push(mine);
+    let phone = phone(&["dev.Old"]);
+    let mut person = answering(&["1"]);
+    let placement = place(&mut apple, &mut person, &request(&bundles, Some(&phone)))
+        .await
+        .unwrap();
+    assert!(placement.reused);
+    assert_eq!(names(&placement), ["dev.Clock", "dev.Clock.Face"]);
+    assert!(apple.added.is_empty());
+    let seen = &person.seen;
+    assert!(seen.contains("[1] dev.Clock\n"), "{seen}");
+    assert!(
+        seen.contains("dev.you.Hello.Widget as dev.Clock.Face"),
+        "{seen}"
+    );
+    assert!(!seen.contains("[2]"), "{seen}");
+    assert!(seen.contains("2 used by apps on this device"), "{seen}");
+    assert!(seen.contains("2 with no App IDs under them"), "{seen}");
+    assert!(seen.contains("1 that compote can't tell it made"), "{seen}");
+    assert!(
+        seen.contains("Other devices may still have an app"),
+        "{seen}"
+    );
+    assert!(!seen.contains(TEAM), "{seen}");
+}
+
+#[tokio::test]
+async fn compote_never_chooses_by_itself() {
+    let bundles = app(&["dev.you.Hello"]);
+    let mut apple = apple(&["dev.Old"], Some((10, 0)), 0);
+    let text = place(
+        &mut apple,
+        &mut FakePerson::default(),
+        &request(&bundles, None),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(text.contains("pass --app-id <App ID>"), "{text}");
+    assert!(text.contains("[1] dev.Old"), "{text}");
+    for answer in ["", "0", "2", "x"] {
+        let error = place(
+            &mut apple,
+            &mut answering(&[answer]),
+            &request(&bundles, None),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(error.is::<Refused>());
+    }
+}
+
+#[tokio::test]
+async fn app_id_names_one_that_compote_made() {
+    let bundles = app(&HELLO);
+    let mut account = apple(&["dev.Old", "dev.Old.Widget", "dev.Lone"], Some((10, 0)), 0);
+    account.account.app_ids[2].name = "Mine".into();
+    let nobody = &mut FakePerson::default();
+    for ok in ["dev.Old", "XTL-ABCDE12345.dev.Old"] {
+        let args = under(ok);
+        let request = Request {
+            args: &args,
+            ..request(&bundles, None)
+        };
+        let placement = place(&mut account, nobody, &request).await.unwrap();
+        assert_eq!(names(&placement), ["dev.Old", "dev.Old.Widget"]);
+    }
+    for refused in ["dev.Lone", "dev.Missing"] {
+        let args = under(refused);
+        let request = Request {
+            args: &args,
+            ..request(&bundles, None)
+        };
+        assert!(place(&mut account, nobody, &request).await.is_err());
+    }
+}
+
+#[test]
+fn a_plan_says_what_is_needed_and_offered() {
+    let bundles = app(&HELLO);
+    let account = apple(
+        &["dev.you.Hello", "dev.Old", "dev.Old.Widget"],
+        Some((10, 0)),
+        0,
+    )
+    .account;
+    let text = plan(&account, &request(&bundles, None));
+    assert!(text.contains("dev.you.Hello: registered already"), "{text}");
+    assert!(
+        text.contains("dev.you.Hello.Widget: would be new"),
+        "{text}"
+    );
+    assert!(text.contains("can make 0 more, of 10"), "{text}");
+    assert!(text.contains("[1] dev.Old\n"), "{text}");
+    assert!(text.contains("No device was looked at"), "{text}");
+    assert!(text.ends_with("Nothing was changed."), "{text}");
+    assert!(!text.contains(TEAM), "{text}");
+}
+
+#[test]
+fn capabilities_are_compared_before_and_after_the_choice() {
+    let mut bundles = app(&["dev.you.Hello"]);
+    let groups = "com.apple.security.application-groups";
+    let group = |name: &str| plist::Value::Array(vec![name.into()]);
+    bundles[0]
+        .entitlements
+        .insert(groups.into(), group("group.a"));
+    bundles[0]
+        .entitlements
+        .insert("aps-environment".into(), "development".into());
+    bundles[0]
+        .entitlements
+        .insert("com.apple.new-thing".into(), true.into());
+    let mut account = apple(&["dev.Old"], None, 0).account;
+    account.app_ids[0]
+        .features
+        .insert("APG3427HIY".into(), true.into());
+    account.app_ids[0]
+        .features
+        .insert("push".into(), false.into());
+    let text = plan(&account, &request(&bundles, None));
+    assert!(
+        text.contains(
+            "dev.Old: lacks aps-environment; Apple's list doesn't say if it has com.apple.new-thing"
+        ),
+        "{text}"
+    );
+
+    // The profile grants the old app's health data and group: neither goes to this app.
+    let granted = plist::Dictionary::from_iter([
+        ("get-task-allow".to_owned(), plist::Value::from(true)),
+        ("com.apple.developer.healthkit".to_owned(), true.into()),
+        (groups.to_owned(), group("group.old")),
+        ("aps-environment".to_owned(), "development".into()),
+    ]);
+    let (kept, mut lacks) = offer::fit(granted, &bundles[0].entitlements);
+    lacks.sort();
+    assert_eq!(lacks, ["com.apple.new-thing", groups]);
+    let mut keys: Vec<_> = kept.keys().cloned().collect();
+    keys.sort();
+    assert_eq!(keys, ["aps-environment", "get-task-allow"]);
 }
