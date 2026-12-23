@@ -30,6 +30,8 @@ use crate::watch;
 pub struct RunArgs {
     #[command(flatten)]
     connection: ConnectionArgs,
+    #[command(flatten)]
+    xcode: crate::XcodeArgs,
     /// Build with configuration
     #[arg(short, long, value_enum, default_value = "debug")]
     configuration: crate::Configuration,
@@ -64,6 +66,8 @@ pub fn run(args: RunArgs) -> Result<bool> {
         verbose: args.verbose,
         environment: args.environment.clone(),
         triple: None,
+        scheme: args.xcode.scheme.clone(),
+        scripts: args.xcode.scripts,
     };
     let root = build::Project::discover(Path::new("."), options.environment.as_deref())?.root;
     let root = std::path::absolute(&root)?;

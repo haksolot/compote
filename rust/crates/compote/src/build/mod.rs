@@ -27,6 +27,9 @@ pub struct BuildOptions {
     /// Environment from compote.yml, defaulting to its `defaultEnvironment`.
     pub environment: Option<String>,
     pub triple: Option<String>,
+    /// Scheme of the Xcode project, before compote.yml's.
+    pub scheme: Option<String>,
+    pub scripts: Option<crate::xcode::Scripts>,
 }
 
 pub struct BuildResult {
@@ -55,6 +58,22 @@ impl BundlePlan {
             BundleKind::Extension => format!("{}-Extension", self.product.name),
         }
     }
+
+    /// The Info.plist compote.yml names.
+    fn base_info(&self, root: &Path) -> Result<Option<plist::Dictionary>> {
+        match &self.info_path {
+            Some(path) => {
+                let path = root.join(path);
+                Ok(Some(
+                    plist::Value::from_file(&path)
+                        .with_context(|| format!("Could not read {}", path.display()))?
+                        .into_dictionary()
+                        .context("Info.plist has invalid format: expected a dictionary.")?,
+                ))
+            }
+            None => Ok(None),
+        }
+    }
 }
 
 /// The project in `directory`: its compote.yml (created when missing) and Package.swift.
@@ -62,6 +81,8 @@ pub struct Project {
     pub root: PathBuf,
     pub config: Config,
     pub manifest_dir: PathBuf,
+    /// The Xcode workspace or project to build, instead of a Swift package.
+    pub xcode: Option<PathBuf>,
 }
 
 impl Project {
@@ -82,39 +103,30 @@ impl Project {
         if let Some(selected) = selected {
             println!("Environment: {selected}");
         }
-        if config.scheme.is_some() {
-            bail!("Scheme selection requires an Xcode project or workspace.");
-        }
-
+        let mut xcode = None;
         let manifest_dir = if let Some(project) = &config.project {
             let path = root.join(project);
             if !path.exists() {
                 bail!("compote.yml: Could not find project '{project}'.");
             }
-            if path.file_name().and_then(|n| n.to_str()) != Some("Package.swift") {
+            let extension = path.extension().unwrap_or_default();
+            if extension == "xcodeproj" || extension == "xcworkspace" {
+                xcode = Some(path.clone());
+            } else if path.file_name().and_then(|n| n.to_str()) != Some("Package.swift") {
                 bail!(
-                    "Xcode projects are not supported by the Rust implementation yet: use the Swift implementation."
+                    "compote.yml: 'project' must be an .xcworkspace, an .xcodeproj or a Package.swift, not '{project}'."
                 );
             }
-            path.parent()
-                .context("Package.swift has no parent")?
-                .to_owned()
+            path.parent().context("project has no parent")?.to_owned()
         } else {
-            let mut has_manifest = false;
-            for entry in std::fs::read_dir(&root)? {
-                let name = entry?.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".xcworkspace") || name.ends_with(".xcodeproj") {
-                    bail!(
-                        "Xcode projects are not supported by the Rust implementation yet: use the Swift implementation."
-                    );
-                }
-                if name == "Package.swift"
+            xcode = crate::xcode::find(&root)?;
+            let is_manifest = |name: &str| {
+                name == "Package.swift"
                     || (name.starts_with("Package@") && name.ends_with(".swift"))
-                {
-                    has_manifest = true;
-                }
-            }
-            if !has_manifest {
+            };
+            let mut names =
+                std::fs::read_dir(&root)?.filter_map(|e| e.ok()?.file_name().into_string().ok());
+            if xcode.is_none() && !names.any(|n| is_manifest(&n)) {
                 bail!(
                     "Could not find Package.swift, an Xcode workspace, or an Xcode project in this directory."
                 );
@@ -122,7 +134,9 @@ impl Project {
             root.clone()
         };
 
-        if config_path.is_none() {
+        if config_path.is_none() && xcode.is_some() {
+            // An Xcode project has its own bundle ID: nothing to ask in compote.yml.
+        } else if config_path.is_none() {
             let path = root.join("compote.yml");
             println!(
                 "warning: Could not locate configuration file '{}'. Creating a default configuration with 'com.example' organization ID.",
@@ -134,6 +148,7 @@ impl Project {
             root,
             config,
             manifest_dir,
+            xcode,
         })
     }
 
@@ -176,13 +191,33 @@ impl Project {
 
 pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     let project = Project::discover(directory, options.environment.as_deref())?;
-    let sdk = DarwinSdk::installed()?;
     let triple = options.triple.as_deref().unwrap_or(DEFAULT_TRIPLE);
     if !triple.contains("-apple-ios") || triple.ends_with("-simulator") {
         bail!(
             "Unsupported triple '{triple}': the Rust implementation builds for iOS devices (arm64-apple-ios)."
         );
     }
+    let scheme = options
+        .scheme
+        .as_deref()
+        .or(project.config.scheme.as_deref());
+    if let Some(container) = &project.xcode {
+        return crate::xcode::build(
+            &project.root,
+            container,
+            &crate::xcode::Options {
+                scheme,
+                release: options.release,
+                verbose: options.verbose,
+                scripts: options.scripts,
+                triple,
+            },
+        );
+    }
+    if scheme.is_some() {
+        bail!("Scheme selection requires an Xcode project or workspace.");
+    }
+    let sdk = DarwinSdk::installed()?;
     let arch = triple.split('-').next().unwrap_or("arm64");
 
     let swift = crate::toolchain::resolve();
@@ -196,7 +231,7 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     // Stable paths keep SwiftPM's incremental state reusable across builds.
     let output_dir = project.root.join("compote");
     let tmp = output_dir.join(".compote-tmp");
-    let swift_sdks = sdk.write_swift_sdk(&tmp.join("swift-sdks"), triple)?;
+    let swift_sdks = sdk.write_swift_sdk(&tmp.join("swift-sdks"), triple, None)?;
     let wrapper_dir = tmp.join("pack");
     let targets: Vec<WrapperTarget> = plans
         .iter()
@@ -220,6 +255,7 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
         triple,
         release: options.release,
         verbose: options.verbose,
+        module_cache: None,
     };
     swift_build.run()?;
     let bin = swift_build.bin_path()?;
@@ -290,18 +326,7 @@ fn assemble(
     arch: &str,
 ) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let base = match &plan.info_path {
-        Some(path) => {
-            let path = project.root.join(path);
-            Some(
-                plist::Value::from_file(&path)
-                    .with_context(|| format!("Could not read {}", path.display()))?
-                    .into_dictionary()
-                    .context("Info.plist has invalid format: expected a dictionary.")?,
-            )
-        }
-        None => None,
-    };
+    let base = plan.base_info(&project.root)?;
     let icon_file = plan
         .icon_path
         .as_deref()
@@ -359,7 +384,7 @@ fn assemble(
     Ok(())
 }
 
-fn copy_recursively(source: &Path, destination: &Path) -> Result<()> {
+pub fn copy_recursively(source: &Path, destination: &Path) -> Result<()> {
     if source.is_dir() {
         std::fs::create_dir_all(destination)?;
         for entry in std::fs::read_dir(source)? {
@@ -373,14 +398,14 @@ fn copy_recursively(source: &Path, destination: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn set_executable(path: &Path) -> Result<()> {
+pub fn set_executable(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn set_executable(_path: &Path) -> Result<()> {
+pub fn set_executable(_path: &Path) -> Result<()> {
     Ok(())
 }
 

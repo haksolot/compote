@@ -148,10 +148,40 @@ impl DarwinSdk {
             .join("Toolchains/XcodeDefault.xctoolchain/usr/lib/swift")
     }
 
+    /// `swiftc` flags every compilation with this SDK needs.
+    pub fn swift_flags(&self) -> Vec<String> {
+        let bin = self.toolset_bin();
+        let exe = std::env::consts::EXE_SUFFIX;
+        let path = |p: &Path| p.to_string_lossy().into_owned();
+        let mut options: Vec<String> = vec![
+            // Cross-import overlays are on by default in Apple Swift, off in OSS Swift.
+            "-Xfrontend".into(),
+            "-enable-cross-import-overlays".into(),
+        ];
+        // OpenAppleMacrosServer reimplements Apple's proprietary macros (sdk/macros.rs): without
+        // it, @State, #Preview and the other Apple macros do not expand.
+        let macros = bin.join(format!("OpenAppleMacrosServer{exe}"));
+        if macros.is_file() {
+            options.push("-external-plugin-path".into());
+            options.push(format!(
+                "{}#{}",
+                path(&self.bundle.join("toolset/plugins")),
+                path(&macros)
+            ));
+        }
+        options
+    }
+
     /// Writes a Swift SDK bundle for `triple` under `directory`, returning the directory to pass
     /// to `swift build --swift-sdks-path`. Rewritten only when its contents change, so that
-    /// SwiftPM's incremental state survives.
-    pub fn write_swift_sdk(&self, directory: &Path, triple: &str) -> Result<PathBuf> {
+    /// SwiftPM's incremental state survives. SwiftPM makes static libraries with `archiver`,
+    /// which it calls as `ar`: a build that makes none can do without.
+    pub fn write_swift_sdk(
+        &self,
+        directory: &Path,
+        triple: &str,
+        archiver: Option<&Path>,
+    ) -> Result<PathBuf> {
         let bundle = directory.join("darwin.artifactbundle");
         std::fs::create_dir_all(&bundle)?;
         let path = |p: &Path| p.to_string_lossy().into_owned();
@@ -176,22 +206,7 @@ impl DarwinSdk {
             }
         });
         let exe = std::env::consts::EXE_SUFFIX;
-        let mut options: Vec<String> = vec![
-            // Cross-import overlays are on by default in Apple Swift, off in OSS Swift.
-            "-Xfrontend".into(),
-            "-enable-cross-import-overlays".into(),
-        ];
-        // OpenAppleMacrosServer reimplements Apple's proprietary macros (sdk/macros.rs): without
-        // it, @State, #Preview and the other Apple macros do not expand.
-        let macros = bin.join(format!("OpenAppleMacrosServer{exe}"));
-        if macros.is_file() {
-            options.push("-external-plugin-path".into());
-            options.push(format!(
-                "{}#{}",
-                path(&self.bundle.join("toolset/plugins")),
-                path(&macros)
-            ));
-        }
+        let mut options = self.swift_flags();
         options.extend([
             // Link with the SDK's ld64.lld, as Swift Build's ALTERNATE_LINKER_PATH does.
             "-use-ld=lld".into(),
@@ -208,7 +223,7 @@ impl DarwinSdk {
             "schemaVersion": "1.0",
             "rootPath": path(&bin),
             "swiftCompiler": { "extraCLIOptions": options },
-            "librarian": { "path": "llvm-lib" }
+            "librarian": { "path": archiver.map_or_else(|| "llvm-lib".to_owned(), path) }
         });
         for (name, value) in [
             ("info.json", info),
@@ -304,7 +319,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sdk = fake_sdk(dir.path());
         let out = sdk
-            .write_swift_sdk(&dir.path().join("sdks"), "arm64-apple-ios")
+            .write_swift_sdk(&dir.path().join("sdks"), "arm64-apple-ios", None)
             .unwrap();
         let bundle = out.join("darwin.artifactbundle");
         let swift_sdk: serde_json::Value =
@@ -326,7 +341,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let server = format!("OpenAppleMacrosServer{}", std::env::consts::EXE_SUFFIX);
         std::fs::write(bin.join(&server), b"").unwrap();
-        sdk.write_swift_sdk(&dir.path().join("sdks"), "arm64-apple-ios")
+        sdk.write_swift_sdk(&dir.path().join("sdks"), "arm64-apple-ios", None)
             .unwrap();
         let toolset = std::fs::read_to_string(bundle.join("toolset.json")).unwrap();
         assert!(toolset.contains("-external-plugin-path"));

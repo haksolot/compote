@@ -182,7 +182,7 @@ pub struct WrapperTarget {
 }
 
 /// A Swift string literal.
-fn swift_string(s: &str) -> Result<String> {
+pub fn swift_string(s: &str) -> Result<String> {
     if s.chars().any(char::is_control) {
         bail!("Unsupported character in {s:?}");
     }
@@ -281,6 +281,9 @@ pub struct SwiftBuild<'a> {
     pub triple: &'a str,
     pub release: bool,
     pub verbose: bool,
+    /// Where to keep the compiled Clang and Swift modules of the SDK, instead of the package's
+    /// own build directory.
+    pub module_cache: Option<&'a Path>,
 }
 
 /// lld prints this for every iOS link; the Swift implementation's builds hide it too.
@@ -298,6 +301,12 @@ impl SwiftBuild<'_> {
             .arg(self.swift_sdks)
             .args(["--swift-sdk", self.triple])
             .args(["-c", if self.release { "release" } else { "debug" }]);
+        if let Some(cache) = self.module_cache {
+            cmd.args(["-Xswiftc", "-module-cache-path", "-Xswiftc"])
+                .arg(cache)
+                .arg("-Xcc")
+                .arg(format!("-fmodules-cache-path={}", cache.display()));
+        }
         cmd
     }
 

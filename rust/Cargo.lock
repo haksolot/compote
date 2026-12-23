@@ -1073,6 +1073,7 @@ dependencies = [
  "notify",
  "p256",
  "plist",
+ "quick-xml 0.42.0",
  "reqwest 0.13.5",
  "rootcause",
  "rpassword",
