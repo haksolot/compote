@@ -1,1 +1,3 @@
 .ank/** text eol=lf
+# DemoXcode compares this file byte for byte once it runs: no CRLF on Windows.
+swift/Examples/DemoXcode/Resources/*.txt text eol=lf
