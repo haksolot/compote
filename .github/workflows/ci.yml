@@ -62,3 +62,7 @@ jobs:
           cargo build --locked
           cargo test --locked
           ./target/debug/compote --version
+      # In this job, which has built compote: a job of its own would build it again.
+      - name: Apple's CoreUI reads the asset catalogs
+        if: runner.os == 'macOS'
+        run: ../scripts/check-assets-car.sh
