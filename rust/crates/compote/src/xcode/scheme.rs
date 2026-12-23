@@ -297,7 +297,7 @@ mod tests {
             id: "T1".into(),
             name: "A & B".into(),
         };
-        assert_eq!(scheme.targets, [app.clone()]);
+        assert_eq!(scheme.targets, vec![app.clone()]);
         assert_eq!(scheme.runnable, Some(app));
         let error = find("Other", &containers).unwrap_err().to_string();
         assert!(error.contains("The project has: Main."), "{error}");

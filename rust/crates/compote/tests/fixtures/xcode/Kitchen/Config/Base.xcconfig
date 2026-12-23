@@ -1,0 +1,4 @@
+// Shared by every target.
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
+KITCHEN_SETTING = plain
+KITCHEN_SETTING[sdk=iphoneos*] = device

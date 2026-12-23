@@ -171,18 +171,7 @@ pub fn build(plan: &Plan, request: &Request) -> Result<Packages> {
         out.libraries[index] = Some(PathBuf::from(format!("lib{name}.a")));
         images.push((name, linked));
     }
-    for (at, (_, linked)) in images.iter().enumerate() {
-        for (product, _) in linked {
-            if images[..at]
-                .iter()
-                .any(|(_, other)| other.iter().any(|(p, _)| p == product))
-            {
-                println!(
-                    "warning: several binaries of the app link the package product {product}: each has its own copy of its types and globals."
-                );
-            }
-        }
-    }
+    warn_shared(plan, &images);
 
     let directory = request.directory;
     std::fs::create_dir_all(directory)?;
@@ -228,6 +217,29 @@ pub fn build(plan: &Plan, request: &Request) -> Result<Packages> {
     out.read_flags(&names)?;
     out.refuse_dynamic()?;
     Ok(out)
+}
+
+/// A framework and what loads it are one process: a package linked in both is there twice.
+/// An app and its extensions are separate ones.
+fn warn_shared(plan: &Plan, images: &[(String, Vec<(String, PackageSource)>)]) {
+    let is_framework = |name: &str| {
+        plan.units.iter().enumerate().any(|(index, unit)| {
+            unit.kind == Kind::Framework && name.ends_with(&format!("_{index}"))
+        })
+    };
+    for (name, linked) in images.iter().filter(|(name, _)| is_framework(name)) {
+        for (product, _) in linked {
+            let others = images.iter().filter(|(other, _)| other != name);
+            if others
+                .into_iter()
+                .any(|(_, l)| l.iter().any(|(p, _)| p == product))
+            {
+                println!(
+                    "warning: a framework and another binary of the app both link the package product {product}: each has its own copy of its types and globals."
+                );
+            }
+        }
+    }
 }
 
 /// The package `product` is from.

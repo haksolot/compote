@@ -444,10 +444,12 @@ impl Builder<'_> {
                 self.target_triple(unit),
                 "-isysroot".into(),
                 unix(&self.sdk.sdk_dir),
-                format!("-fmodules-cache-path={}", unix(self.module_cache)),
                 "-fmodule-name=".to_owned() + &self.module(unit),
             ];
             arguments.extend(flags::clang(&unit.settings, language));
+            if arguments.iter().any(|a| a == "-fmodules") {
+                arguments.push(format!("-fmodules-cache-path={}", unix(self.module_cache)));
+            }
             arguments.extend(search.iter().cloned());
             arguments.extend(self.packages.clang_flags.iter().cloned());
             arguments.extend(

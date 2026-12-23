@@ -12,6 +12,8 @@ mod plan;
 mod project;
 mod scheme;
 mod settings;
+#[cfg(test)]
+mod tests;
 
 use std::path::{Path, PathBuf};
 
