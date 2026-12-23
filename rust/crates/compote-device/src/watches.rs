@@ -57,7 +57,7 @@ pub fn line(watch: &Watch) -> String {
 mod tests {
     use super::*;
 
-    const UDID: &str = "00008006-001C685622A1002E";
+    const UDID: &str = "00008030-001A2B3C4D5E802E";
 
     fn values(pairs: &[(&str, plist::Value)]) -> HashMap<String, plist::Value> {
         pairs
@@ -105,22 +105,22 @@ mod tests {
         let json = serde_json::to_string(&from_values(UDID, &real())).unwrap();
         assert_eq!(
             json,
-            "{\"udid\":\"00008006-001C685622A1002E\",\"name\":\"Apple\u{a0}Watch de Sean\",\
+            "{\"udid\":\"00008030-001A2B3C4D5E802E\",\"name\":\"Apple\u{a0}Watch de Sean\",\
              \"model\":\"Watch4,1\",\"version\":\"10.6.2\"}"
         );
         let bare = serde_json::to_string(&from_values(UDID, &HashMap::new())).unwrap();
-        assert_eq!(bare, r#"{"udid":"00008006-001C685622A1002E"}"#);
+        assert_eq!(bare, r#"{"udid":"00008030-001A2B3C4D5E802E"}"#);
     }
 
     #[test]
     fn prints_one_line_per_watch() {
         assert_eq!(
             line(&from_values(UDID, &real())),
-            "Apple\u{a0}Watch de Sean  Watch4,1  watchOS 10.6.2  00008006-001C685622A1002E"
+            "Apple\u{a0}Watch de Sean  Watch4,1  watchOS 10.6.2  00008030-001A2B3C4D5E802E"
         );
         assert_eq!(
             line(&from_values(UDID, &HashMap::new())),
-            "?  ?  watchOS ?  00008006-001C685622A1002E"
+            "?  ?  watchOS ?  00008030-001A2B3C4D5E802E"
         );
     }
 }

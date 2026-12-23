@@ -1,39 +1,53 @@
 //! A `mirror-stream` session: the displayservice stream to stdout, stdin lines to HID.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result};
 use idevice::{
-    RsdService,
+    ReadWrite, RsdService,
     core_device::{
         ButtonState, CallInfoBlob, DisplayServiceClient, HevcDepacketizer, IndigoHidClient,
         RtpPacket, UniversalHidServiceClient, build_frame_ack, build_keyframe_request,
-        build_liveness, build_rctl, build_screen_audio_offer, build_screen_video_offer,
-        build_start_audio_parameters, build_start_video_parameters, is_rtcp,
+        build_liveness, build_rctl, build_screen_audio_offer, build_start_audio_parameters,
+        build_start_video_parameters, is_rtcp, negotiation::build_screen_video_offer_with,
     },
     lockdown::LockdownClient,
     notification_proxy::NotificationProxyClient,
     rsd::RsdHandshake,
     tcp::handle::AdapterHandle,
+    xpc::{Dictionary, XPCObject},
 };
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::AsyncBufReadExt;
 
 use super::{
     events::{self, Announcer, Orientation},
+    feedback::Every,
     geometry::Geometry,
     input,
     keyboard::Layout,
     lock::{self, LockGate},
+    order::{Order, Packet},
     orientation::{self, SpringBoard},
     outlet::{Offer, Outlet},
+    perform::{self, Hid, Job},
     plan::{self, Action},
     sps,
+    tuning::{self, Tuning},
+    video_out::{self, Chunk},
 };
 
-/// What the controller supports; Device Hub sends 140 for screen sharing (TASK-1d2a).
-const CLIENT_SUPPORTED_FEATURES: u64 = 140;
+use crate::timing;
+
 /// How long the device may send nothing before the session is considered over.
 const SILENCE: Duration = Duration::from_secs(10);
+/// How often the receiver control report is due, as Device Hub sends it (TASK-1d2a).
+const TICK: Duration = Duration::from_millis(50);
 /// Chunks of video (about one RTP packet each) waiting for stdout: a few seconds' worth.
 const OUTPUT_QUEUE: usize = 1024;
 /// When to ask for a second keyframe after the first: a player started with
@@ -41,18 +55,26 @@ const OUTPUT_QUEUE: usize = 1024;
 /// and the device sends no other until one is asked for.
 const SECOND_KEYFRAME: Duration = Duration::from_secs(1);
 
+/// How long to wait before asking for another keyframe after a loss: the device ignores
+/// requests that come sooner (TASK-471e).
+const ASK_AGAIN: Duration = Duration::from_millis(400);
+/// How long the gesture under way may take to end once the session has.
+const LAST_GESTURE: Duration = Duration::from_secs(2);
+/// Why the session ended when its stdin did.
+const END_OF_INPUT: &str = "end of input";
+
 pub struct Options {
     /// The hardware-keyboard layout; guessed from the device's locale when `None`.
     pub layout: Option<Layout>,
     /// Send keyboard input without knowing that the device is unlocked.
     pub allow_keyboard: bool,
+    pub tuning: Tuning,
 }
 
 fn event(json: serde_json::Value) {
     eprintln!("@compote {json}");
 }
 
-/// The size the device negotiated for the video, from `startmediastream`'s answer.
 /// An access unit delimiter (NAL type 35). Written after a picture's last packet, it
 /// lets a decoder close the picture at once instead of waiting for the next one's first
 /// unit: a whole frame sooner (17 ms measured at 60 fps, TASK-4ad9).
@@ -67,6 +89,44 @@ pub fn close_picture(mut out: Vec<u8>, marker: bool) -> Vec<u8> {
     out
 }
 
+/// RTP packets to Annex B.
+#[derive(Default)]
+pub struct Pictures {
+    order: Order,
+    depacketizer: HevcDepacketizer,
+    /// The depacketizer is given numbers without a gap: `order` deals with those.
+    seq: u16,
+}
+
+impl Pictures {
+    /// The stream one packet lets out, and whether packets before it were given up.
+    pub fn push(&mut self, packet: Packet) -> (Vec<u8>, bool) {
+        /// An aggregation packet of no unit: it only ends the unit left unfinished.
+        const NOTHING: [u8; 2] = [48 << 1, 1];
+        let through = self.order.push(packet);
+        let mut out = Vec::new();
+        if through.lost
+            && let Some(first) = through.packets.first()
+        {
+            self.feed(first.timestamp, &NOTHING);
+        }
+        for packet in &through.packets {
+            self.feed(packet.timestamp, &packet.payload);
+            out.extend(close_picture(
+                self.depacketizer.take_output(),
+                packet.marker,
+            ));
+        }
+        (out, through.lost)
+    }
+
+    fn feed(&mut self, timestamp: u32, payload: &[u8]) {
+        self.depacketizer.push(self.seq, timestamp, payload);
+        self.seq = self.seq.wrapping_add(1);
+    }
+}
+
+/// The size the device negotiated for the video, from `startmediastream`'s answer.
 pub fn negotiated_size(answer: &plist::Value) -> Option<(u32, u32)> {
     let config = stream_config(answer)?;
     let dimension = |key: &str| {
@@ -85,6 +145,18 @@ pub fn feedback_ssrc(answer: &plist::Value) -> Option<u32> {
         .get("RemoteSSRC")?
         .as_unsigned_integer()?;
     u32::try_from(ssrc).ok()
+}
+
+/// `params` with another access network type.
+fn on_network(network: i64, mut params: Dictionary) -> Dictionary {
+    if let Some(XPCObject::Dictionary(options)) = params.get_mut("options") {
+        let int = Dictionary::from_iter([("int".to_owned(), XPCObject::Int64(network))]);
+        options.insert(
+            "AVCMediaStreamNegotiatorAccessNetworkType".into(),
+            XPCObject::Dictionary(int),
+        );
+    }
+    params
 }
 
 fn stream_config(answer: &plist::Value) -> Option<&plist::Dictionary> {
@@ -157,6 +229,7 @@ pub async fn run(
         }
     }
 
+    let tuning = options.tuning;
     let mut display = DisplayServiceClient::connect_rsd(handle, handshake)
         .await
         .context("connecting to the display service; is the developer disk image mounted?")?;
@@ -182,26 +255,41 @@ pub async fn run(
             &sender_ip,
             50000,
             build_screen_audio_offer(&call_id(), &call_info)?,
-            CLIENT_SUPPORTED_FEATURES,
+            tuning.client,
             session,
         ))
         .await
         .context("starting the screen-sharing session")?;
     let our_ssrc = uuid::Uuid::new_v4().as_u128() as u32;
     let answer = display
-        .start_media_stream(build_start_video_parameters(
-            &receiver_ip,
-            video_udp.local_port(),
-            &sender_ip,
-            50001,
-            build_screen_video_offer(&call_id(), &call_info, our_ssrc)?,
-            CLIENT_SUPPORTED_FEATURES,
-            1,
-            session,
+        .start_media_stream(on_network(
+            tuning.network,
+            build_start_video_parameters(
+                &receiver_ip,
+                video_udp.local_port(),
+                &sender_ip,
+                50001,
+                build_screen_video_offer_with(
+                    &call_id(),
+                    &call_info,
+                    our_ssrc,
+                    &tuning.features,
+                    tuning.bitrate,
+                )?,
+                tuning.client,
+                1,
+                session,
+            ),
         ))
         .await
         .context("starting the video stream")?;
     let negotiated = negotiated_size(&answer).unwrap_or((0, 0));
+    if timing::stamp().is_some()
+        && let Some(config) = stream_config(&answer)
+    {
+        eprintln!("Asked: {tuning:?}");
+        eprintln!("Negotiated: {}", tuning::describe(config));
+    }
     // RTCP feedback is only honoured from the SSRC the device assigned us.
     let our_ssrc = feedback_ssrc(&answer).unwrap_or(our_ssrc);
 
@@ -215,6 +303,7 @@ pub async fn run(
         options.allow_keyboard,
         watching_lock,
         &mut lock_rx,
+        &tuning,
     )
     .await;
     if let Err(e) = display.stop_media_stream().await {
@@ -237,6 +326,7 @@ async fn stream(
     allow_keyboard: bool,
     watching_lock: bool,
     lock_rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    tuning: &Tuning,
 ) -> String {
     // Started first, to have answered by the first keyframe.
     let (answers, mut asked) = tokio::sync::watch::channel(None);
@@ -246,31 +336,126 @@ async fn stream(
     ));
     // dtuhidd needs a moment to accept the HID surfaces once the stream is up (TASK-ba08).
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let mut touch = match UniversalHidServiceClient::connect_rsd(handle, handshake).await {
+    let touch = match UniversalHidServiceClient::connect_rsd(handle, handshake).await {
         Ok(c) => c,
         Err(e) => return format!("error: connecting to the touch service: {e}"),
     };
-    let mut indigo = match IndigoHidClient::connect_rsd(handle, handshake).await {
+    let indigo = match IndigoHidClient::connect_rsd(handle, handshake).await {
         Ok(c) => c,
         Err(e) => return format!("error: connecting to the button and keyboard service: {e}"),
     };
 
+    // Input is carried out by its own task: a gesture that lasts must not stop the video.
+    let (jobs, queued) = tokio::sync::mpsc::unbounded_channel::<Job>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let performer = tokio::spawn({
+        let stop = stop.clone();
+        async move {
+            let mut hid = DeviceHid { touch, indigo };
+            perform::perform(&mut hid, queued, &stop, |job, result| {
+                if let Err(e) = result {
+                    let reason = format!("the device refused it: {e}");
+                    event(events::input_error(&job.line, &reason));
+                } else if let (Some(read), Some(sent)) = (job.read, timing::stamp()) {
+                    let line = job.line.clone();
+                    // Later, once the USB pipe has taken it.
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        event(timing::input(&line, read, sent));
+                    });
+                }
+            })
+            .await;
+        }
+    });
+    let reason = pump(
+        video,
+        negotiated,
+        our_ssrc,
+        layout,
+        allow_keyboard,
+        watching_lock,
+        lock_rx,
+        &mut asked,
+        &jobs,
+        tuning,
+    )
+    .await;
+    // At the end of input, what was asked is done first. Otherwise only the gesture under
+    // way is, so that no finger stays down.
+    drop(jobs);
+    if reason == END_OF_INPUT {
+        let _ = performer.await;
+    } else {
+        stop.store(true, Ordering::Relaxed);
+        // A device that is gone may never take it.
+        let _ = tokio::time::timeout(LAST_GESTURE, performer).await;
+    }
+    reason
+}
+
+/// The device's touch, button and keyboard services.
+struct DeviceHid {
+    touch: UniversalHidServiceClient<Box<dyn ReadWrite>>,
+    indigo: IndigoHidClient<Box<dyn ReadWrite>>,
+}
+
+impl Hid for DeviceHid {
+    async fn act(&mut self, action: Action) -> Result<(), String> {
+        match action {
+            Action::Touch { state, x, y } => self.touch.send_touchscreen(state, x, y, None).await,
+            Action::Button { usage, down } => {
+                let usage = u64::from(usage);
+                self.indigo.send_button(0x0C, usage, state(down)).await
+            }
+            Action::Key { usage, down } => {
+                self.indigo
+                    .send_keyboard(u64::from(usage), state(down))
+                    .await
+            }
+            // The session sends the one, `perform` waits for the other.
+            Action::RequestKeyframe | Action::Sleep { .. } => Ok(()),
+        }
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// Moves the video to stdout and the input lines to `jobs` until the session ends, and
+/// returns why.
+#[allow(clippy::too_many_arguments)]
+async fn pump(
+    video: &idevice::tcp::handle::UdpSocketHandle,
+    negotiated: (u32, u32),
+    our_ssrc: u32,
+    layout: Layout,
+    allow_keyboard: bool,
+    watching_lock: bool,
+    lock_rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    asked: &mut tokio::sync::watch::Receiver<Option<Orientation>>,
+    jobs: &tokio::sync::mpsc::UnboundedSender<Job>,
+    tuning: &Tuning,
+) -> String {
     let start = Instant::now();
     let mut gate = LockGate::default();
-    // stdout is written by its own task, so a viewer that stops reading can't stall input.
-    let (video_tx, mut video_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(OUTPUT_QUEUE);
-    let writer = tokio::spawn(async move {
-        let mut stdout = tokio::io::stdout();
-        while let Some(chunk) = video_rx.recv().await {
-            if stdout.write_all(&chunk).await.is_err() || stdout.flush().await.is_err() {
-                break;
+    // stdout is written by its own thread, so a viewer that stops reading can't stall input.
+    let (video_tx, video_rx) = tokio::sync::mpsc::channel::<Chunk<timing::Picture>>(OUTPUT_QUEUE);
+    let stdout = match video_out::stdout() {
+        Ok(stdout) => stdout,
+        Err(e) => return format!("error: opening the output: {e}"),
+    };
+    std::thread::spawn(move || {
+        video_out::write(video_rx, stdout, |picture: timing::Picture| {
+            if let Some(written) = timing::stamp() {
+                event(picture.event(written));
             }
-        }
+        })
     });
     let mut outlet = Outlet::default();
     let mut second_keyframe_at: Option<Instant> = None;
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-    let mut depacketizer = HevcDepacketizer::new();
+    let mut pictures = Pictures::default();
+    let mut timed = timing::Pictures::default();
+    let mut lost_asked: Option<Instant> = None;
     let mut announcer = Announcer::default();
     let mut coded: Option<(u32, u32)> = None;
     let mut device_port: Option<u16> = None;
@@ -280,10 +465,10 @@ async fn stream(
     let mut frames = 0u16;
     let mut last_ts: Option<u32> = None;
     let mut fir_seq = 0u8;
-    let mut last_rctl = Instant::now();
-    let mut last_rr = Instant::now();
+    let mut control = tuning.control.map(|period| Every::new(period, TICK, start));
+    let mut liveness = Every::new(Duration::from_secs(1), TICK, start);
     let mut last_packet = Instant::now();
-    let mut tick = tokio::time::interval(Duration::from_millis(50));
+    let mut tick = tokio::time::interval(TICK);
     let interrupted = tokio::signal::ctrl_c();
     tokio::pin!(interrupted);
 
@@ -295,7 +480,11 @@ async fn stream(
                     return "the tunnel closed".into();
                 };
                 last_packet = Instant::now();
+                let arrived = timing::stamp();
                 if is_rtcp(&datagram.data) {
+                    if let Some(report) = arrived.and_then(|at| timing::report(&datagram.data, at)) {
+                        event(report);
+                    }
                     continue;
                 }
                 let Some(packet) = RtpPacket::parse(&datagram.data) else { continue };
@@ -307,19 +496,38 @@ async fn stream(
                     last_ts = Some(packet.timestamp);
                     frames = frames.wrapping_add(1);
                 }
-                depacketizer.push(packet.sequence_number, packet.timestamp, packet.payload);
-                let out = close_picture(depacketizer.take_output(), packet.marker);
+                if let Some(at) = arrived {
+                    timed.packet(packet.timestamp, datagram.data.len(), at);
+                }
+                let (out, lost) = pictures.push(Packet {
+                    seq: packet.sequence_number,
+                    timestamp: packet.timestamp,
+                    marker: packet.marker,
+                    payload: packet.payload.to_vec(),
+                });
+                if lost
+                    && lost_asked.is_none_or(|at| at.elapsed() >= ASK_AGAIN)
+                    && let Some(port) = device_port
+                {
+                    // What follows refers to a picture that is not whole.
+                    lost_asked = Some(Instant::now());
+                    eprintln!("The device's video lost a packet: asking for a keyframe.");
+                    fir_seq = fir_seq.wrapping_add(1);
+                    let request = build_keyframe_request(our_ssrc, "compote", media_ssrc, &[], fir_seq);
+                    let _ = video.send_to(port, request).await;
+                }
                 if !out.is_empty() {
                     let scan = sps::scan(&out);
                     if let Some(size) = scan.sps_size {
                         coded = Some(size);
                     }
-                    if video_tx.is_closed() || writer.is_finished() {
+                    if video_tx.is_closed() {
                         return "output closed".into();
                     }
                     match outlet.offer(scan.vps, video_tx.capacity() > 0) {
                         Offer::Send => {
-                            if video_tx.try_send(out).is_err() {
+                            let note = arrived.and_then(|_| timed.picture(&out));
+                            if video_tx.try_send(Chunk { bytes: out, note }).is_err() {
                                 return "output closed".into();
                             }
                             if scan.keyframe && let Some(size) = coded {
@@ -343,7 +551,7 @@ async fn stream(
                         }
                     }
                 }
-                if packet.marker && let Some(port) = device_port {
+                if packet.marker && tuning.ack && let Some(port) = device_port {
                     let _ = video.send_to(port, build_frame_ack(our_ssrc, packet.timestamp)).await;
                 }
             }
@@ -359,13 +567,11 @@ async fn stream(
                         let request = build_keyframe_request(our_ssrc, "compote", media_ssrc, &[], fir_seq);
                         let _ = video.send_to(port, request).await;
                     }
-                    if last_rctl.elapsed() >= Duration::from_millis(50) {
-                        last_rctl = Instant::now();
+                    if control.as_mut().is_some_and(|c| c.due(Instant::now())) {
                         let clock = start.elapsed().as_millis() as u16;
                         let _ = video.send_to(port, build_rctl(our_ssrc, clock, frames, highest_seq)).await;
                     }
-                    if last_rr.elapsed() >= Duration::from_secs(1) {
-                        last_rr = Instant::now();
+                    if liveness.due(Instant::now()) {
                         let _ = video.send_to(port, build_liveness(our_ssrc, "compote", &[])).await;
                     }
                 }
@@ -380,9 +586,10 @@ async fn stream(
                 gate.on_notification(&name, start.elapsed().as_secs_f64());
             }
             line = lines.next_line() => {
+                let read = timing::stamp();
                 let line = match line {
                     Ok(Some(line)) => line,
-                    Ok(None) | Err(_) => return "end of input".into(),
+                    Ok(None) | Err(_) => return END_OF_INPUT.into(),
                 };
                 if line.trim().is_empty() {
                     continue;
@@ -410,31 +617,15 @@ async fn stream(
                         continue;
                     }
                 };
-                for action in actions {
-                    let sent = match action {
-                        Action::Touch { state, x, y } => touch.send_touchscreen(state, x, y, None).await,
-                        Action::Button { usage, down } => {
-                            indigo.send_button(0x0C, usage as u64, state(down)).await
-                        }
-                        Action::Key { usage, down } => indigo.send_keyboard(usage as u64, state(down)).await,
-                        Action::Sleep { ms } => {
-                            tokio::time::sleep(Duration::from_millis(ms)).await;
-                            Ok(())
-                        }
-                        Action::RequestKeyframe => {
-                            if let Some(port) = device_port {
-                                fir_seq = fir_seq.wrapping_add(1);
-                                let request = build_keyframe_request(our_ssrc, "compote", media_ssrc, &[], fir_seq);
-                                let _ = video.send_to(port, request).await;
-                            }
-                            Ok(())
-                        }
-                    };
-                    if let Err(e) = sent {
-                        event(events::input_error(&line, &format!("the device refused it: {e}")));
-                        break;
+                if actions.contains(&Action::RequestKeyframe) {
+                    if let Some(port) = device_port {
+                        fir_seq = fir_seq.wrapping_add(1);
+                        let request = build_keyframe_request(our_ssrc, "compote", media_ssrc, &[], fir_seq);
+                        let _ = video.send_to(port, request).await;
                     }
+                    continue;
                 }
+                let _ = jobs.send(Job { line, actions, read });
             }
         }
     }
@@ -487,6 +678,60 @@ mod tests {
             [0, 0, 0, 1, 0x46, 0x01, 0x50]
         );
         assert_eq!(close_picture(Vec::new(), false), Vec::<u8>::new());
+    }
+
+    /// Pushes (number, timestamp, marker, payload) and returns what came out of each.
+    fn pictures(packets: &[(u16, u32, bool, &[u8])]) -> Vec<(Vec<u8>, bool)> {
+        let mut pictures = Pictures::default();
+        let push = |&(seq, timestamp, marker, payload): &(u16, u32, bool, &[u8])| {
+            pictures.push(Packet {
+                seq,
+                timestamp,
+                marker,
+                payload: payload.to_vec(),
+            })
+        };
+        packets.iter().map(push).collect()
+    }
+
+    /// Fragments of a slice (type 1): the first, a middle one, the last.
+    const FIRST: &[u8] = &[0x62, 0x01, 0x81, 0xd0, 0xaa];
+    const MIDDLE: &[u8] = &[0x62, 0x01, 0x01, 0xbb];
+    const LAST: &[u8] = &[0x62, 0x01, 0x41, 0xcc];
+
+    #[test]
+    fn a_picture_comes_out_with_its_last_packet() {
+        let out = pictures(&[
+            (9, 1, false, FIRST),
+            (10, 1, false, MIDDLE),
+            (11, 1, true, LAST),
+        ]);
+        assert!(out[0].0.is_empty() && out[1].0.is_empty());
+        let slice = [0, 0, 0, 1, 0x02, 0x01, 0xd0, 0xaa, 0xbb, 0xcc];
+        assert_eq!(out[2], ([&slice[..], &AUD].concat(), false));
+    }
+
+    #[test]
+    fn a_lost_packet_costs_its_picture_and_two_at_most_of_waiting() {
+        let whole: &[u8] = &[0x02, 0x01, 0xd0, 0xee];
+        let out = pictures(&[
+            (9, 1, false, FIRST),
+            // 10 is lost.
+            (11, 1, true, LAST),
+            (12, 2, true, whole),
+            (13, 3, true, whole),
+        ]);
+        assert!(out[1].0.is_empty());
+        let (video, lost) = &out[2];
+        assert!(lost);
+        // Nothing of the broken slice, and the next picture whole.
+        let next = [&[0, 0, 0, 1][..], whole, &AUD].concat();
+        assert!(video.ends_with(&next), "{video:x?}");
+        assert!(
+            !video.contains(&0xaa) && !video.contains(&0xcc),
+            "{video:x?}"
+        );
+        assert!(!out[3].1 && out[3].0.ends_with(&next));
     }
 
     fn answer(width: i64, height: i64) -> plist::Value {
