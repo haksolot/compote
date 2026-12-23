@@ -19,10 +19,10 @@ struct HelperLogsTests {
     @Test func listsInstalledApps() async throws {
         let helper = try fakeHelper(#"""
         [ "$3" = apps ] || { echo "error: unexpected $*" >&2; exit 1; }
-        echo '[{"CFBundleIdentifier":"XTL-3F3S2CJARV.dev.haksolot.Hello","CFBundleExecutable":"Hello"},{"CFBundleIdentifier":"a.b"}]'
+        echo '[{"CFBundleIdentifier":"XTL-TEAMID1234.dev.haksolot.Hello","CFBundleExecutable":"Hello"},{"CFBundleIdentifier":"a.b"}]'
         """#)
         let apps = try await helper.apps(udid: "AAAA")
-        #expect(apps.map(\.bundleID) == ["XTL-3F3S2CJARV.dev.haksolot.Hello", "a.b"])
+        #expect(apps.map(\.bundleID) == ["XTL-TEAMID1234.dev.haksolot.Hello", "a.b"])
         #expect(InstalledApps.find("dev.haksolot.Hello", in: apps)?.executable == "Hello")
     }
 

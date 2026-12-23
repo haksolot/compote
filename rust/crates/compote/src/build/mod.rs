@@ -516,7 +516,13 @@ pub fn generate_xcode_project(directory: &Path) -> Result<PathBuf> {
     let package = PackageDescription::load(&swift, &project.manifest_dir)?;
     let mut bundles = Vec::new();
     for plan in project.plans(&package)? {
-        let mut info = plan.base_info(&project.root)?.unwrap_or_default();
+        let base = plan.base_info(&project.root)?;
+        // Those of the packages are known once built only.
+        let catalogs = plan.catalogs(&project.root, Path::new(""), &[])?;
+        let app_icon = plan.catalog_icon(base.as_ref(), &catalogs);
+        let accent_color =
+            assets::has_color(&catalogs, ACCENT_COLOR).then(|| ACCENT_COLOR.to_owned());
+        let mut info = base.unwrap_or_default();
         for (key, value) in plan.extra_info {
             info.insert(key, value);
         }
@@ -531,6 +537,8 @@ pub fn generate_xcode_project(directory: &Path) -> Result<PathBuf> {
             info,
             resources: plan.resources.into_iter().chain(plan.icon_path).collect(),
             entitlements: plan.entitlements_path,
+            app_icon,
+            accent_color,
         });
     }
     let deployment_target = package
@@ -655,7 +663,7 @@ fn assemble(
 /// The color set Xcode's templates have for the color of an app's controls.
 const ACCENT_COLOR: &str = "AccentColor";
 
-fn is_catalog(path: &Path) -> bool {
+pub(crate) fn is_catalog(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "xcassets") && path.is_dir()
 }
 

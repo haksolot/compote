@@ -641,8 +641,8 @@ mod tests {
     #[test]
     fn the_query_goes_in_the_body_with_the_team() {
         assert_eq!(
-            query_body(&[], "3F3S2CJARV"),
-            r#"{"urlEncodedQueryParams":"teamId=3F3S2CJARV"}"#
+            query_body(&[], "TEAMID1234"),
+            r#"{"urlEncodedQueryParams":"teamId=TEAMID1234"}"#
         );
         assert_eq!(
             query_body(&["cursor=Mg".into(), "limit=2".into()], "T"),
@@ -691,19 +691,19 @@ mod tests {
     #[test]
     fn identifiers_print_as_swift() {
         let items = [json!({ "id": "B1", "attributes": {
-            "name": "XTool sh compote wintest", "identifier": "XTL-3F3S2CJARV.sh.compote.wintest",
-            "platform": "IOS", "seedId": "3F3S2CJARV", "bundleType": "bundle"
+            "name": "XTool sh compote wintest", "identifier": "XTL-TEAMID1234.sh.compote.wintest",
+            "platform": "IOS", "seedId": "TEAMID1234", "bundleType": "bundle"
         }})];
         assert_eq!(
             Resource::Identifiers.format(&items),
             "- id: B1\n  name: XTool sh compote wintest\n  identifier: \
-             XTL-3F3S2CJARV.sh.compote.wintest\n  platform: IOS\n  seedId: 3F3S2CJARV\n"
+             XTL-TEAMID1234.sh.compote.wintest\n  platform: IOS\n  seedId: TEAMID1234\n"
         );
     }
 
     #[test]
     fn certificates_print_the_subject_of_their_content() {
-        let der = test_certificate("Apple Development: Test (ABCDE12345)", "3F3S2CJARV");
+        let der = test_certificate("Apple Development: Test (ABCDE12345)", "TEAMID1234");
         let items = [
             json!({ "id": "C1", "attributes": {
                 "name": "iOS Development: Test", "certificateType": "DEVELOPMENT",
@@ -718,7 +718,7 @@ mod tests {
             text.starts_with(
                 "- id: C1\n  name: iOS Development: Test\n  type: DEVELOPMENT\n  display name: \
                  Test\n  serial number: 0102\n  platform: IOS\n  content:\n    common name: \
-                 Apple Development: Test (ABCDE12345)\n    team id: 3F3S2CJARV\n\
+                 Apple Development: Test (ABCDE12345)\n    team id: TEAMID1234\n\
                  - id: C2\n  content: error: bad base64\n- id: C3\n  content: error: "
             ),
             "{text}"
@@ -757,14 +757,14 @@ mod tests {
     #[test]
     fn teams_print_with_their_memberships() {
         let teams: Vec<Team> = serde_json::from_value(json!([
-            { "teamId": "3F3S2CJARV", "status": "active", "name": "Test Team",
+            { "teamId": "TEAMID1234", "status": "active", "name": "Test Team",
               "memberships": [{ "name": "Free Developer Program", "platform": "ios" }] },
             { "teamId": "T2", "status": "active", "name": "Other", "memberships": [] }
         ]))
         .unwrap();
         assert_eq!(
             format_teams(&teams),
-            "Test Team [active]: 3F3S2CJARV\n- Free Developer Program (iOS)\nOther [active]: T2\n"
+            "Test Team [active]: TEAMID1234\n- Free Developer Program (iOS)\nOther [active]: T2\n"
         );
         assert_eq!(platform_case("mac"), "macOS");
         assert_eq!(platform_case("visionOS"), "unknown(\"visionOS\")");

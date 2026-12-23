@@ -521,12 +521,12 @@ mod tests {
     #[test]
     fn registered_identifier_matches_swift() {
         assert_eq!(
-            registered_identifier("dev.haksolot.Hello", "3F3S2CJARV"),
-            "XTL-3F3S2CJARV.dev.haksolot.Hello"
+            registered_identifier("dev.haksolot.Hello", "TEAMID1234"),
+            "XTL-TEAMID1234.dev.haksolot.Hello"
         );
         assert_eq!(
-            registered_identifier("XTL-3F3S2CJARV.dev.haksolot.Hello", "3F3S2CJARV"),
-            "XTL-3F3S2CJARV.dev.haksolot.Hello"
+            registered_identifier("XTL-TEAMID1234.dev.haksolot.Hello", "TEAMID1234"),
+            "XTL-TEAMID1234.dev.haksolot.Hello"
         );
     }
 

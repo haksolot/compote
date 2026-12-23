@@ -1073,7 +1073,7 @@ mod tests {
     fn team() -> isideload::dev::developer_session::DeveloperTeam {
         isideload::dev::developer_session::DeveloperTeam {
             name: Some("Test".into()),
-            team_id: "3F3S2CJARV".into(),
+            team_id: "TEAMID1234".into(),
             r#type: None,
             status: None,
         }
@@ -1092,7 +1092,7 @@ mod tests {
             |id, pw| {
                 sent = Some((id.to_owned(), pw.to_owned()));
                 Ok((
-                    auth::XcodeToken::new(id, "ad", "tok", 4_102_444_800_000, "3F3S2CJARV"),
+                    auth::XcodeToken::new(id, "ad", "tok", 4_102_444_800_000, "TEAMID1234"),
                     team(),
                 ))
             },

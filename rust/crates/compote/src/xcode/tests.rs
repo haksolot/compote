@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::plan::{Kind, Layout, Plan, Request, plan};
+use super::project::PhaseKind;
 use super::{Options, Scripts, info};
 use crate::build::sdk::tests::fake_sdk;
 
@@ -268,6 +269,7 @@ fn a_generated_project_reads_back_as_the_app_it_describes() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("My App");
     std::fs::create_dir_all(root.join("Media")).unwrap();
+    std::fs::create_dir_all(root.join("App.xcassets")).unwrap();
     std::fs::write(root.join("icon.png"), "").unwrap();
     std::fs::write(root.join("Package.swift"), "").unwrap();
     let mut widget_info = plist::Dictionary::new();
@@ -280,6 +282,8 @@ fn a_generated_project_reads_back_as_the_app_it_describes() {
         info,
         resources: resources.iter().map(|r| (*r).to_owned()).collect(),
         entitlements: None,
+        app_icon: (!is_extension).then(|| "Icon".to_owned()),
+        accent_color: None,
     };
     let workspace = write(
         &root,
@@ -289,7 +293,7 @@ fn a_generated_project_reads_back_as_the_app_it_describes() {
                 "Demo",
                 false,
                 plist::Dictionary::new(),
-                &["Media", "icon.png", "icon.png"],
+                &["Media", "App.xcassets", "icon.png", "icon.png"],
             ),
             bundle("DemoWidget", true, widget_info, &[]),
         ],
@@ -321,6 +325,13 @@ fn a_generated_project_reads_back_as_the_app_it_describes() {
         .map(|i| i.name.as_str())
         .collect();
     assert_eq!(copied, ["Media", "icon.png"]);
+    // Xcode compiles a catalog only in this phase and with this type.
+    let compiled = &app.target.phases[3];
+    assert_eq!(compiled.kind, PhaseKind::Resources);
+    assert_eq!(compiled.inputs.len(), 1);
+    assert_eq!(compiled.inputs[0].file_type, "folder.assetcatalog");
+    let icon = app.settings.string("ASSETCATALOG_COMPILER_APPICON_NAME");
+    assert_eq!(icon, "Icon");
     assert_eq!(app.target.packages[0].name, "Demo");
     let info = info::generate(&app.settings, &sdk, true).unwrap();
     assert_eq!(
@@ -347,6 +358,8 @@ fn a_generated_project_stays_in_compote() {
             info: plist::Dictionary::new(),
             resources: Vec::new(),
             entitlements: None,
+            app_icon: None,
+            accent_color: None,
         };
         let result = write(&root, "17.0", &[bundle]);
         let beside: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
