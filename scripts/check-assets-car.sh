@@ -51,7 +51,8 @@ xcrun actool --compile "$work/apple" --platform iphoneos --minimum-deployment-ta
   --target-device iphone --target-device ipad --app-icon AppIcon --include-all-app-icons \
   --output-partial-info-plist "$work/apple/Info.plist" "$work/samples/all.xcassets" >"$work/actool.txt" ||
   { cat "$work/actool.txt"; exit 1; }
-run "$work/apple/Assets.car" "${all[@]}"
+run "$work/apple/Assets.car" "${all[@]}" >"$work/apple.txt"
+cat "$work/apple.txt"
 [ "$code" = 0 ] || fail "actool's catalog exits with $code: this check asks for too much"
 
 count=0
@@ -61,8 +62,15 @@ for car in "$work"/samples/*.car; do
   count=$((count + 1))
   wanted=$(what "$name") || { fail "$name is not a sample this check knows"; continue; }
   # shellcheck disable=SC2086 # a list
-  run "$car" $wanted
+  run "$car" $wanted >"$work/ours.txt"
+  cat "$work/ours.txt"
   [ "$code" = 0 ] || fail "$name: CoreUI exits with $code"
+  # The same icons in light, dark and tinted as from actool's catalog of the same images.
+  if [ "$name" = all ]; then
+    [ "$(grep -c '^look' "$work/apple.txt")" = 12 ] || fail "actool's catalog has not 12 looks"
+    diff <(grep '^look' "$work/apple.txt") <(grep '^look' "$work/ours.txt") ||
+      fail "all: the icons are not those of actool's catalog"
+  fi
   if ! assetutil --info "$car" >"$work/info.json" 2>"$work/info.txt"; then
     cat "$work/info.txt"
     fail "$name: assetutil can't read it"

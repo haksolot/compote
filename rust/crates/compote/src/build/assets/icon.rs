@@ -25,6 +25,10 @@ const GENERATED: &[(u16, Tenths, &[u16])] = &[
     (idiom::IPAD, 835, &[2]),
 ];
 const STORE: Tenths = 10240;
+/// The devices of an icon given as one image of 1024 pixels, and the number of that size, the
+/// only one such an icon has.
+const DEVICES: [u16; 2] = [idiom::IPHONE, idiom::IPAD];
+const WHOLE: u16 = 1;
 
 /// CoreUI's number for a size; `None` for one no iOS that compote builds for shows.
 fn index(size: Tenths) -> Option<u16> {
@@ -165,6 +169,54 @@ pub fn compile(set: &Set) -> Result<Option<Icon>> {
         icon.add(*device, *size, *scale, *appearance, &source.file, bitmap)?;
         found.insert((*device, *size));
     }
+    // One image for all sizes, as actool writes it: whole, for each device, and iOS makes the
+    // others. Cut in sizes, iOS 27 shows no icon on a dark home screen.
+    if sizes.is_empty() {
+        for (appearance, master) in &masters {
+            let side = STORE / 10;
+            let resized;
+            let whole = if master.bitmap.width == side {
+                &master.bitmap
+            } else {
+                resized = image::shrink(&master.bitmap, side);
+                &resized
+            };
+            for device in DEVICES {
+                let slot = Slot {
+                    name: &set.name,
+                    idiom: device,
+                    scale: 1,
+                    appearance: *appearance,
+                    file: &master.file,
+                };
+                icon.renditions.push(Rendition::icon(&slot, whole, WHOLE)?);
+            }
+            if *appearance != Appearance::Any {
+                continue;
+            }
+            for (device, size, scales) in GENERATED {
+                for scale in *scales {
+                    if HOME.contains(&(*device, *size)) {
+                        let side = (size * u32::from(*scale)).div_ceil(10);
+                        let bitmap = image::shrink(&master.bitmap, side);
+                        icon.file(*device, *size, *scale, &bitmap)?;
+                    }
+                }
+            }
+        }
+        for device in DEVICES {
+            let slot = Slot {
+                name: &set.name,
+                idiom: device,
+                scale: 1,
+                appearance: Appearance::Any,
+                file: &set.name,
+            };
+            icon.renditions
+                .push(Rendition::icon_sizes(&slot, &[(STORE / 10, WHOLE)]));
+        }
+        return Ok(Some(icon));
+    }
     for (appearance, master) in &masters {
         let mut drawn: BTreeMap<u32, Bitmap> = BTreeMap::new();
         for (device, size, scales) in GENERATED {
@@ -243,6 +295,11 @@ impl Icon {
         if appearance != Appearance::Any || !HOME.contains(&(device, size)) {
             return Ok(());
         }
+        self.file(device, size, scale, bitmap)
+    }
+
+    /// Adds a file beside Assets.car, for what does not read the catalog.
+    fn file(&mut self, device: u16, size: Tenths, scale: u16, bitmap: &Bitmap) -> Result<()> {
         let points = points(size);
         let name = format!("{}{points}x{points}", self.name);
         let (names, suffix) = if device == idiom::IPAD {
@@ -295,7 +352,8 @@ pub fn info(primary: Option<&Icon>, alternates: &[Icon]) -> Dictionary {
         if !alternates.is_empty() {
             let mut others = Dictionary::new();
             for icon in alternates {
-                others.insert(icon.name.clone(), entry(icon, files(icon).iter().collect()));
+                // By name alone, as actool does.
+                others.insert(icon.name.clone(), entry(icon, Vec::new()));
             }
             icons.insert("CFBundleAlternateIcons".into(), Value::Dictionary(others));
         }
