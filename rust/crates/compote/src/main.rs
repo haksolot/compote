@@ -23,6 +23,7 @@ mod toolchain;
 #[cfg(target_os = "linux")]
 mod udev;
 mod watch;
+mod xcode;
 
 use std::process::ExitCode;
 
@@ -377,8 +378,13 @@ enum DevCommand {
     Run(dev::RunArgs),
     /// Build iOS app
     ///
-    /// Builds the Swift package in the current directory into compote/<Product>.app.
+    /// Builds the Xcode workspace or project, or the Swift package, in the current directory
+    /// into compote/<Product>.app.
     Build(BuildArgs),
+    /// Generate an Xcode project for a Swift package
+    ///
+    /// Writes compote/<Product>.xcworkspace, to open the app in Xcode.
+    GenerateXcodeProject,
     /// Sign a built app for a device with your Apple ID
     ///
     /// Registers the device and an App ID per bundle, gets the development certificate and
@@ -404,8 +410,24 @@ pub enum Configuration {
     Release,
 }
 
+/// Options for Xcode projects, of `dev build` and `dev run`.
+#[derive(Args, Clone, Default)]
+pub struct XcodeArgs {
+    /// Xcode scheme to build (defaults to 'scheme' in compote.yml, then to the only app)
+    #[arg(long)]
+    pub scheme: Option<String>,
+    /// What to do with the shell script phases of an Xcode project
+    ///
+    /// They run commands of the project on this computer: a build that has some stops until you
+    /// choose.
+    #[arg(long, value_enum)]
+    pub scripts: Option<xcode::Scripts>,
+}
+
 #[derive(Args)]
 struct BuildArgs {
+    #[command(flatten)]
+    xcode: XcodeArgs,
     /// Build with configuration
     #[arg(short, long, value_enum, default_value = "debug")]
     configuration: Configuration,
@@ -499,6 +521,11 @@ fn main() -> ExitCode {
             ..
         } => dev_build(args),
         Command::Dev {
+            command: Some(DevCommand::GenerateXcodeProject),
+            ..
+        } => build::generate_xcode_project(std::path::Path::new("."))
+            .map(|workspace| println!("Wrote to {}", workspace.display())),
+        Command::Dev {
             command: Some(DevCommand::Sign(args)),
             ..
         } => devsign::sign(&args.app, &args.udid, &args.device_name)
@@ -558,6 +585,8 @@ fn dev_build(args: BuildArgs) -> anyhow::Result<()> {
         verbose: args.verbose,
         environment: args.environment,
         triple: args.triple,
+        scheme: args.xcode.scheme,
+        scripts: args.xcode.scripts,
     };
     let app = build::build(std::path::Path::new("."), &options)?.app;
     if args.sign {

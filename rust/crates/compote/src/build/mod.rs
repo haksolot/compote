@@ -5,6 +5,7 @@
 //! toolchain and the installed Darwin SDK, assembles `compote/<Product>.app` and signs it ad hoc.
 
 pub mod config;
+pub mod guard;
 pub mod infoplist;
 pub mod sdk;
 pub mod swiftpm;
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use config::Config;
+pub use guard::copy_recursively;
 use infoplist::{BundleKind, InfoInput};
 use sdk::DarwinSdk;
 use swiftpm::{PackageDescription, SwiftBuild, WrapperTarget};
@@ -27,6 +29,9 @@ pub struct BuildOptions {
     /// Environment from compote.yml, defaulting to its `defaultEnvironment`.
     pub environment: Option<String>,
     pub triple: Option<String>,
+    /// Scheme of the Xcode project, before compote.yml's.
+    pub scheme: Option<String>,
+    pub scripts: Option<crate::xcode::Scripts>,
 }
 
 pub struct BuildResult {
@@ -55,6 +60,22 @@ impl BundlePlan {
             BundleKind::Extension => format!("{}-Extension", self.product.name),
         }
     }
+
+    /// The Info.plist compote.yml names.
+    fn base_info(&self, root: &Path) -> Result<Option<plist::Dictionary>> {
+        match &self.info_path {
+            Some(path) => {
+                let path = root.join(path);
+                Ok(Some(
+                    plist::Value::from_file(&path)
+                        .with_context(|| format!("Could not read {}", path.display()))?
+                        .into_dictionary()
+                        .context("Info.plist has invalid format: expected a dictionary.")?,
+                ))
+            }
+            None => Ok(None),
+        }
+    }
 }
 
 /// The project in `directory`: its compote.yml (created when missing) and Package.swift.
@@ -62,6 +83,8 @@ pub struct Project {
     pub root: PathBuf,
     pub config: Config,
     pub manifest_dir: PathBuf,
+    /// The Xcode workspace or project to build, instead of a Swift package.
+    pub xcode: Option<PathBuf>,
 }
 
 impl Project {
@@ -82,39 +105,30 @@ impl Project {
         if let Some(selected) = selected {
             println!("Environment: {selected}");
         }
-        if config.scheme.is_some() {
-            bail!("Scheme selection requires an Xcode project or workspace.");
-        }
-
+        let mut xcode = None;
         let manifest_dir = if let Some(project) = &config.project {
             let path = root.join(project);
             if !path.exists() {
                 bail!("compote.yml: Could not find project '{project}'.");
             }
-            if path.file_name().and_then(|n| n.to_str()) != Some("Package.swift") {
+            let extension = path.extension().unwrap_or_default();
+            if extension == "xcodeproj" || extension == "xcworkspace" {
+                xcode = Some(path.clone());
+            } else if path.file_name().and_then(|n| n.to_str()) != Some("Package.swift") {
                 bail!(
-                    "Xcode projects are not supported by the Rust implementation yet: use the Swift implementation."
+                    "compote.yml: 'project' must be an .xcworkspace, an .xcodeproj or a Package.swift, not '{project}'."
                 );
             }
-            path.parent()
-                .context("Package.swift has no parent")?
-                .to_owned()
+            path.parent().context("project has no parent")?.to_owned()
         } else {
-            let mut has_manifest = false;
-            for entry in std::fs::read_dir(&root)? {
-                let name = entry?.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".xcworkspace") || name.ends_with(".xcodeproj") {
-                    bail!(
-                        "Xcode projects are not supported by the Rust implementation yet: use the Swift implementation."
-                    );
-                }
-                if name == "Package.swift"
+            xcode = crate::xcode::find(&root)?;
+            let is_manifest = |name: &str| {
+                name == "Package.swift"
                     || (name.starts_with("Package@") && name.ends_with(".swift"))
-                {
-                    has_manifest = true;
-                }
-            }
-            if !has_manifest {
+            };
+            let mut names =
+                std::fs::read_dir(&root)?.filter_map(|e| e.ok()?.file_name().into_string().ok());
+            if xcode.is_none() && !names.any(|n| is_manifest(&n)) {
                 bail!(
                     "Could not find Package.swift, an Xcode workspace, or an Xcode project in this directory."
                 );
@@ -122,7 +136,9 @@ impl Project {
             root.clone()
         };
 
-        if config_path.is_none() {
+        if config_path.is_none() && xcode.is_some() {
+            // An Xcode project has its own bundle ID: nothing to ask in compote.yml.
+        } else if config_path.is_none() {
             let path = root.join("compote.yml");
             println!(
                 "warning: Could not locate configuration file '{}'. Creating a default configuration with 'com.example' organization ID.",
@@ -134,6 +150,7 @@ impl Project {
             root,
             config,
             manifest_dir,
+            xcode,
         })
     }
 
@@ -170,19 +187,43 @@ impl Project {
                 extra_info: plist::Dictionary::new(),
             });
         }
+        // Each becomes a file name in the app, and the app's is removed before a build.
+        for plan in &plans {
+            guard::plain_name("A product of the package", &plan.product.name)?;
+        }
         Ok(plans)
     }
 }
 
 pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     let project = Project::discover(directory, options.environment.as_deref())?;
-    let sdk = DarwinSdk::installed()?;
     let triple = options.triple.as_deref().unwrap_or(DEFAULT_TRIPLE);
     if !triple.contains("-apple-ios") || triple.ends_with("-simulator") {
         bail!(
             "Unsupported triple '{triple}': the Rust implementation builds for iOS devices (arm64-apple-ios)."
         );
     }
+    let scheme = options
+        .scheme
+        .as_deref()
+        .or(project.config.scheme.as_deref());
+    if let Some(container) = &project.xcode {
+        return crate::xcode::build(
+            &project.root,
+            container,
+            &crate::xcode::Options {
+                scheme,
+                release: options.release,
+                verbose: options.verbose,
+                scripts: options.scripts,
+                triple,
+            },
+        );
+    }
+    if scheme.is_some() {
+        bail!("Scheme selection requires an Xcode project or workspace.");
+    }
+    let sdk = DarwinSdk::installed()?;
     let arch = triple.split('-').next().unwrap_or("arm64");
 
     let swift = crate::toolchain::resolve();
@@ -196,7 +237,12 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     // Stable paths keep SwiftPM's incremental state reusable across builds.
     let output_dir = project.root.join("compote");
     let tmp = output_dir.join(".compote-tmp");
-    let swift_sdks = sdk.write_swift_sdk(&tmp.join("swift-sdks"), triple)?;
+    let stage = tmp.join("stage");
+    for name in ["stage", "swift-sdks", "pack"] {
+        let swiftpm = tmp.join("pack/.build");
+        guard::output(&project.root, &tmp.join(name), Some(&swiftpm))?;
+    }
+    let swift_sdks = sdk.write_swift_sdk(&tmp.join("swift-sdks"), triple, None)?;
     let wrapper_dir = tmp.join("pack");
     let targets: Vec<WrapperTarget> = plans
         .iter()
@@ -220,15 +266,13 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
         triple,
         release: options.release,
         verbose: options.verbose,
+        module_cache: None,
     };
     swift_build.run()?;
     let bin = swift_build.bin_path()?;
 
     // Assemble in a staging directory, then move the finished app into place.
-    let stage = tmp.join("stage");
-    if stage.exists() {
-        std::fs::remove_dir_all(&stage)?;
-    }
+    guard::remove_directory(&tmp, &stage)?;
     std::fs::create_dir_all(&stage)?;
     let app_plan = &plans[0];
     let app_dir = stage.join(format!("{}.app", app_plan.product.name));
@@ -267,15 +311,46 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     }
 
     let output = output_dir.join(app_dir.file_name().unwrap());
-    if output.exists() {
-        std::fs::remove_dir_all(&output)
-            .with_context(|| format!("Could not remove {}", output.display()))?;
-    }
+    guard::remove_directory(&output_dir, &output)?;
     std::fs::rename(&app_dir, &output)?;
     Ok(BuildResult {
         app: output,
         bundle_id: app_plan.bundle_id.clone(),
     })
+}
+
+/// Writes an Xcode workspace for the Swift package in `directory`; gives its path.
+pub fn generate_xcode_project(directory: &Path) -> Result<PathBuf> {
+    let project = Project::discover(directory, None)?;
+    if project.xcode.is_some() {
+        bail!("generate-xcode-project requires a SwiftPM-based project");
+    }
+    let swift = crate::toolchain::resolve();
+    let package = PackageDescription::load(&swift, &project.manifest_dir)?;
+    let mut bundles = Vec::new();
+    for plan in project.plans(&package)? {
+        let mut info = plan.base_info(&project.root)?.unwrap_or_default();
+        for (key, value) in plan.extra_info {
+            info.insert(key, value);
+        }
+        let icon = plan.icon_path.as_deref().map(Path::new);
+        if let Some(stem) = icon.and_then(Path::file_stem).and_then(|s| s.to_str()) {
+            info.insert("CFBundleIconFile".into(), stem.into());
+        }
+        bundles.push(crate::xcode::generate::Bundle {
+            product: plan.product.name,
+            bundle_id: plan.bundle_id,
+            is_extension: plan.kind == BundleKind::Extension,
+            info,
+            resources: plan.resources.into_iter().chain(plan.icon_path).collect(),
+            entitlements: plan.entitlements_path,
+        });
+    }
+    let deployment_target = package
+        .ios_deployment_target
+        .as_deref()
+        .unwrap_or(swiftpm::DEFAULT_IOS_DEPLOYMENT_TARGET);
+    crate::xcode::generate::write(&project.root, deployment_target, &bundles)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -290,18 +365,7 @@ fn assemble(
     arch: &str,
 ) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let base = match &plan.info_path {
-        Some(path) => {
-            let path = project.root.join(path);
-            Some(
-                plist::Value::from_file(&path)
-                    .with_context(|| format!("Could not read {}", path.display()))?
-                    .into_dictionary()
-                    .context("Info.plist has invalid format: expected a dictionary.")?,
-            )
-        }
-        None => None,
-    };
+    let base = plan.base_info(&project.root)?;
     let icon_file = plan
         .icon_path
         .as_deref()
@@ -323,6 +387,7 @@ fn assemble(
 
     // Executable.
     let built = bin.join(plan.target_name());
+    guard::plain_name("CFBundleExecutable", &info.executable)?;
     let executable = dir.join(&info.executable);
     std::fs::copy(&built, &executable)
         .with_context(|| format!("Could not copy {}", built.display()))?;
@@ -351,6 +416,7 @@ fn assemble(
 
     // SwiftPM resource bundles of the targets this bundle links.
     for bundle in package.resource_bundles(&plan.product) {
+        guard::plain_name("A resource bundle of the package", &bundle)?;
         let source = bin.join(&bundle);
         if source.is_dir() {
             copy_recursively(&source, &dir.join(&bundle))?;
@@ -359,28 +425,15 @@ fn assemble(
     Ok(())
 }
 
-fn copy_recursively(source: &Path, destination: &Path) -> Result<()> {
-    if source.is_dir() {
-        std::fs::create_dir_all(destination)?;
-        for entry in std::fs::read_dir(source)? {
-            let entry = entry?;
-            copy_recursively(&entry.path(), &destination.join(entry.file_name()))?;
-        }
-    } else {
-        std::fs::copy(source, destination)?;
-    }
-    Ok(())
-}
-
 #[cfg(unix)]
-fn set_executable(path: &Path) -> Result<()> {
+pub fn set_executable(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn set_executable(_path: &Path) -> Result<()> {
+pub fn set_executable(_path: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -450,4 +503,89 @@ fn with_signing_permissions(dir: &Path, body: impl FnOnce() -> Result<()>) -> Re
 #[cfg(not(unix))]
 fn with_signing_permissions(_dir: &Path, body: impl FnOnce() -> Result<()>) -> Result<()> {
     body()
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+
+    fn description(package: &str, product: &str) -> PackageDescription {
+        let json = serde_json::json!({
+            "name": package,
+            "products": [{"name": product, "targets": ["T"], "type": {"library": ["automatic"]}}],
+            "targets": [{"name": "T", "type": "regular", "dependencies": [],
+                         "resources": [{"path": "r", "rule": {"copy": {}}}]}],
+        });
+        PackageDescription::parse(json.to_string().as_bytes()).unwrap()
+    }
+
+    fn project(root: &Path, info: &str) -> Project {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(root.join("Package.swift"), "").unwrap();
+        std::fs::write(
+            root.join("compote.yml"),
+            format!("version: 1\nbundleID: com.example.app\n{info}"),
+        )
+        .unwrap();
+        Project::discover(root, None).unwrap()
+    }
+
+    #[test]
+    fn product_names_of_a_package_are_plain() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path(), "");
+        for name in ["../../victim", "C:x", "a\\b", "..", "nul"] {
+            let error = match project.plans(&description("P", name)) {
+                Ok(_) => panic!("{name} should have been refused"),
+                Err(error) => error.to_string(),
+            };
+            assert!(error.contains(name), "{error}");
+        }
+    }
+
+    /// Assembles an app in `dir/a/b/App.app`; gives what appeared in `dir/a` beside `b`.
+    fn assembled(package: &str, info: &str) -> (Result<()>, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let sdk = sdk::tests::fake_sdk(&dir.path().join("sdk"));
+        let project = project(&dir.path().join("project"), info);
+        let description = description(package, "App");
+        let bin = dir.path().join("x/y/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("App-App"), "binary").unwrap();
+        let bundle = bin.join(format!("{package}_T.bundle"));
+        std::fs::create_dir_all(bundle).unwrap();
+        let app = dir.path().join("a/b/App.app");
+        let result = project.plans(&description).and_then(|plans| {
+            assemble(
+                &project,
+                &description,
+                &sdk,
+                &plans[0],
+                &app,
+                &bin,
+                "17.0",
+                "arm64",
+            )
+        });
+        let escaped = std::fs::read_dir(dir.path().join("a"))
+            .into_iter()
+            .flatten()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "b")
+            .collect();
+        (result, escaped)
+    }
+
+    #[test]
+    fn an_app_of_a_package_is_written_in_its_bundle_only() {
+        assembled("P", "").0.unwrap();
+        for (package, info) in [
+            ("../../P", ""),
+            ("P", "info:\n  CFBundleExecutable: ../../escaped\n"),
+        ] {
+            let (result, escaped) = assembled(package, info);
+            assert!(escaped.is_empty(), "written outside: {escaped:?}");
+            assert!(result.is_err(), "{package} {info} should have been refused");
+        }
+    }
 }
