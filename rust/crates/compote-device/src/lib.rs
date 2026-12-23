@@ -306,6 +306,7 @@ pub async fn usb_device(config: &Path, udid: Option<&str>) -> Result<usb::Attach
         }
     };
     device.provider.ensure_paired().await?;
+    mirror::leftover::end_over_usb(config, &device.udid, &device.provider).await;
     Ok(device)
 }
 
@@ -834,7 +835,10 @@ pub async fn remote_tunnel(mut remote: RemoteTarget) -> Result<(AdapterHandle, R
     let adapter = Adapter::new(Box::new(tunnel.into_inner()), client_ip, server_ip);
     let mut handle = adapter.to_async_handle();
     let rsd = handle.connect_to_service_port(rsd_port).await?;
-    let handshake = RsdHandshake::new(rsd).await?;
+    let mut handshake = RsdHandshake::new(rsd).await?;
+    if let Some(config) = &remote.remember {
+        mirror::leftover::end(config, &remote.udid, &mut handle, &mut handshake).await;
+    }
     Ok((handle, handshake))
 }
 
