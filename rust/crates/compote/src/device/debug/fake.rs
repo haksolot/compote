@@ -22,7 +22,139 @@ struct Segment {
     protection: u32,
 }
 
+/// Made-up libraries of iOS, in a shared cache: one table of names for all of them.
+pub struct Libraries {
+    bytes: Vec<u8>,
+    images: Vec<serde_json::Value>,
+}
+
+/// Where the shared cache is linked.
+const CACHE: u64 = 0x1_8000_0000;
+const CACHE_ID: &str = "0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0";
+/// The size of a library's code, of which only the header is written.
+const CODE: u64 = 0x4000;
+
+impl Libraries {
+    /// `count` libraries with `symbols` functions each, `fake_<library>_<function>`.
+    pub fn new(count: usize, symbols: usize) -> Self {
+        let (linkedit, entry) = (count as u64 * CODE, 16);
+        let names_at = linkedit + (count * symbols * entry) as u64;
+        let (mut code, mut table, mut names) = (Vec::new(), Vec::new(), vec![0u8]);
+        for library in 0..count {
+            for symbol in 0..symbols {
+                table.extend_from_slice(&(names.len() as u32).to_le_bytes());
+                // Defined in the first section, and exported.
+                table.extend_from_slice(&[0x0f, 1, 0, 0]);
+                let address = CACHE + library as u64 * CODE + 0x1000 + 4 * symbol as u64 % 0x3000;
+                table.extend_from_slice(&address.to_le_bytes());
+                names.extend_from_slice(format!("_fake_{library}_{symbol}\0").as_bytes());
+            }
+        }
+        // Whole pages, as every segment.
+        let size = (names_at + names.len() as u64 - linkedit).next_multiple_of(CODE);
+        let mut images = Vec::new();
+        for library in 0..count {
+            let text = CACHE + library as u64 * CODE;
+            let mut commands = Vec::new();
+            let mut segment = |name: &str, address: u64, size: u64, offset: u64, sections: u32| {
+                commands.extend_from_slice(&0x19u32.to_le_bytes());
+                commands.extend_from_slice(&(72 + 80 * sections).to_le_bytes());
+                commands.extend_from_slice(&padded(name));
+                for value in [address, size, offset, size] {
+                    commands.extend_from_slice(&value.to_le_bytes());
+                }
+                let protection = if sections > 0 { 5u32 } else { 1 };
+                for value in [protection, protection, sections, 0] {
+                    commands.extend_from_slice(&value.to_le_bytes());
+                }
+                if sections > 0 {
+                    commands.extend_from_slice(&padded("__text"));
+                    commands.extend_from_slice(&padded(name));
+                    commands.extend_from_slice(&(address + 0x1000).to_le_bytes());
+                    commands.extend_from_slice(&(size - 0x1000).to_le_bytes());
+                    for value in [offset as u32 + 0x1000, 2, 0, 0, 0x8000_0400, 0, 0, 0] {
+                        commands.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
+            };
+            segment("__TEXT", text, CODE, text - CACHE, 1);
+            segment("__LINKEDIT", CACHE + linkedit, size, linkedit, 0);
+            let first = (library * symbols) as u32;
+            let table_at = linkedit as u32 + first * entry as u32;
+            for value in [
+                2,
+                24,
+                table_at,
+                symbols as u32,
+                names_at as u32,
+                names.len() as u32,
+            ] {
+                commands.extend_from_slice(&value.to_le_bytes());
+            }
+            let mut id = [0x11u8; 16];
+            id[..4].copy_from_slice(&(library as u32).to_le_bytes());
+            commands.extend_from_slice(&[0x1b, 0, 0, 0, 24, 0, 0, 0]);
+            commands.extend_from_slice(&id);
+            for value in [0x32u32, 24, 2, 0x1b_0300, 0x1b_0300, 0] {
+                commands.extend_from_slice(&value.to_le_bytes());
+            }
+            // A dylib, in the shared cache.
+            let header = [
+                0xfeed_facf_u32,
+                0x100_000c,
+                0,
+                6,
+                5,
+                commands.len() as u32,
+                0x8000_0000,
+                0,
+            ];
+            let mut bytes: Vec<u8> = header.iter().flat_map(|v| v.to_le_bytes()).collect();
+            bytes.extend_from_slice(&commands);
+            bytes.resize(CODE as usize, 0);
+            code.extend_from_slice(&bytes);
+            let path = match library {
+                0 => "/usr/lib/libSystem.B.dylib".to_owned(),
+                n => format!("/System/Library/Frameworks/Fake{n}.framework/Fake{n}"),
+            };
+            images.push(serde_json::json!({
+                "load_address": text + SLIDE, "mod_date": 0, "pathname": path,
+                "uuid": dashed(&id),
+                "min_version_os_name": "ios", "min_version_os_sdk": "27.3",
+                "mach_header": {
+                    "magic": 0xfeed_facf_u32, "cputype": 0x100_000c, "cpusubtype": 0,
+                    "filetype": 6, "flags": 0,
+                },
+                "segments": [
+                    { "name": "__TEXT", "vmaddr": text, "vmsize": CODE, "fileoff": text - CACHE,
+                      "filesize": CODE, "maxprot": 5 },
+                    { "name": "__LINKEDIT", "vmaddr": CACHE + linkedit, "vmsize": size,
+                      "fileoff": linkedit, "filesize": size, "maxprot": 1 },
+                ],
+            }));
+        }
+        let mut bytes = [code, table, names].concat();
+        bytes.resize((linkedit + size) as usize, 0);
+        Self { bytes, images }
+    }
+}
+
+fn padded(name: &str) -> [u8; 16] {
+    let mut padded = [0; 16];
+    padded[..name.len()].copy_from_slice(name.as_bytes());
+    padded
+}
+
+fn dashed(id: &[u8]) -> String {
+    let id = hex(id).to_uppercase();
+    [0..8, 8..12, 12..16, 16..20, 20..32]
+        .map(|r| &id[r])
+        .join("-")
+}
+
 pub struct App {
+    /// iOS's own, if any.
+    pub libraries: Option<Libraries>,
     path: String,
     uuid: String,
     segments: Vec<Segment>,
@@ -39,6 +171,8 @@ pub struct Seen {
     pub detached: bool,
     pub killed: bool,
     pub packets: Vec<String>,
+    /// How many times it read the libraries of iOS.
+    pub library_reads: usize,
 }
 
 fn word(bytes: &[u8], at: usize) -> u32 {
@@ -51,6 +185,15 @@ fn long(bytes: &[u8], at: usize) -> u64 {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn escaped(bytes: &[u8]) -> Vec<u8> {
+    let special = |byte: u8| matches!(byte, b'#' | b'$' | b'}' | b'*');
+    let escape = |&byte: &u8| match special(byte) {
+        true => vec![b'}', byte ^ 0x20],
+        false => vec![byte],
+    };
+    bytes.iter().flat_map(escape).collect()
 }
 
 fn number(text: &str) -> u64 {
@@ -79,9 +222,7 @@ impl App {
                     });
                 }
                 0x1b => {
-                    let id = hex(&file[at + 8..at + 24]).to_uppercase();
-                    let parts = [0..8, 8..12, 12..16, 16..20, 20..32].map(|r| &id[r]);
-                    uuid = parts.join("-");
+                    uuid = dashed(&file[at + 8..at + 24]);
                 }
                 _ => {}
             }
@@ -93,6 +234,7 @@ impl App {
         registers[31] = STACK + STACK_SIZE - 0x200;
         registers[32] = entry + SLIDE;
         Self {
+            libraries: None,
             path: path.to_owned(),
             uuid,
             segments,
@@ -117,6 +259,12 @@ impl App {
     fn read(&self, range: &str) -> Vec<u8> {
         let (address, size) = range.split_once(',').unwrap();
         let address = number(address);
+        if let Some(libraries) = &self.libraries
+            && let Some(from) = address.checked_sub(CACHE + SLIDE)
+            && let Some(bytes) = libraries.bytes.get(from as usize..)
+        {
+            return bytes[..bytes.len().min(number(size) as usize)].to_vec();
+        }
         (address..address.saturating_add(number(size)))
             .map_while(|a| self.byte(a))
             .collect()
@@ -154,7 +302,9 @@ impl App {
             "segments": segments,
         });
         // '}' is escaped in both directions.
-        let json = serde_json::json!({ "images": [image] }).to_string();
+        let others = self.libraries.iter().flat_map(|l| &l.images).cloned();
+        let images: Vec<_> = std::iter::once(image).chain(others).collect();
+        let json = serde_json::json!({ "images": images }).to_string();
         json.replace('}', "}]")
     }
 
@@ -199,14 +349,6 @@ impl App {
                 "name:{name};bitsize:64;offset:{};encoding:uint;format:hex;set:General Purpose Registers;ehframe:{index};dwarf:{index};{role}",
                 index * 8
             );
-        }
-        if let Some(range) = packet.strip_prefix('x') {
-            // Only its probe: lldb then reads with m.
-            return if range == "0,0" {
-                String::new()
-            } else {
-                "E01".into()
-            };
         }
         if let Some(range) = packet.strip_prefix('m') {
             let bytes = self.read(range);
@@ -256,6 +398,7 @@ impl App {
             "qProcessInfo" => {
                 "pid:1f4;parent-pid:1;cputype:100000c;cpusubtype:0;ptrsize:8;ostype:ios;vendor:apple;endian:little;".into()
             }
+            "jGetSharedCacheInfo" => format!("{{\"shared_cache_uuid\":\"{CACHE_ID}\"}}]"),
             "qC" => format!("QC{THREAD}"),
             "?" => self.stop("signal"),
             "qfThreadInfo" => format!("m{THREAD}"),
@@ -270,6 +413,13 @@ impl App {
         if packet.starts_with("vCont;s") || packet.starts_with('s') {
             self.registers[32] = pc + 4;
             return Some(self.stop("trace"));
+        }
+        let caller = self.registers[30];
+        if self.breakpoints.contains(&caller) && !self.breakpoints.contains(&pc) {
+            // A function lldb calls: it returns 0.
+            self.registers[0] = 0;
+            self.registers[32] = caller;
+            return Some(self.stop("breakpoint"));
         }
         let next = self.breakpoints.range(pc + 1..).next()?;
         self.registers[32] = *next;
@@ -332,9 +482,25 @@ impl App {
             let ack = if acks && !interrupted { "+" } else { "" };
             acks &= seen.packets.last().is_none_or(|p| p != "QStartNoAckMode");
             let Some(answer) = answer else { continue };
-            let sum = answer.bytes().fold(0u8, |sum, b| sum.wrapping_add(b));
-            let answer = format!("{ack}${answer}#{sum:02x}");
-            if stream.write_all(answer.as_bytes()).await.is_err() {
+            let last = seen.packets.last().filter(|_| !interrupted);
+            let range = last.and_then(|p| p.strip_prefix(['x', 'm']));
+            let address = range.and_then(|r| r.split(',').next()).map_or(0, number);
+            let size = self.libraries.as_ref().map_or(0, |l| l.bytes.len() as u64);
+            let inside = (CACHE + SLIDE..CACHE + SLIDE + size).contains(&address);
+            seen.library_reads += usize::from(inside);
+            let answer = match last.and_then(|p| p.strip_prefix('x')) {
+                Some("0,0") => b"OK".to_vec(),
+                Some(range) => match self.read(range) {
+                    bytes if bytes.is_empty() => b"E80".to_vec(),
+                    bytes => escaped(&bytes),
+                },
+                None => answer.into_bytes(),
+            };
+            let sum = answer.iter().fold(0u8, |sum, b| sum.wrapping_add(*b));
+            let mut framed = format!("{ack}$").into_bytes();
+            framed.extend_from_slice(&answer);
+            framed.extend_from_slice(format!("#{sum:02x}").as_bytes());
+            if stream.write_all(&framed).await.is_err() {
                 return seen;
             }
         }

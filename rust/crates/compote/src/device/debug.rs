@@ -7,6 +7,7 @@
 mod dap;
 #[cfg(test)]
 mod fake;
+mod swift;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -57,6 +58,14 @@ pub struct DebugArgs {
     /// Quit lldb after these commands
     #[arg(short, long)]
     batch: bool,
+    /// lldb command to run if the app crashes, with --batch; can be repeated
+    #[arg(
+        short = 'k',
+        long = "one-line-on-crash",
+        value_name = "command",
+        requires = "batch"
+    )]
+    on_crash: Vec<String>,
     /// Be the debug adapter of an editor, over the standard input and output
     #[arg(long, conflicts_with_all = ["commands", "source", "batch"])]
     dap: bool,
@@ -147,11 +156,19 @@ fn session(args: DebugArgs, editor: Option<Editor>) -> Result<ExitCode> {
         };
         let app = link.debug(&bundle_id, process, &consent).await?;
         eprintln!("Attached to {bundle_id} (pid {}).", app.pid);
+        let kept = compote_device::ddi::cache_directory().map(|d| d.join("debug"));
+        let mut before = speed(kept.as_deref());
+        if let Ok(sdk) = &build::sdk::DarwinSdk::installed() {
+            before.extend(swift::settings(sdk, local.as_deref()));
+        }
+        before.extend(args.before);
         let extra = Extra {
-            before: args.before,
+            libraries: kept,
+            before,
             source: args.source,
             commands: args.commands,
             batch: args.batch,
+            on_crash: args.on_crash,
         };
         if editor.is_none() && !extra.batch {
             eprintln!(
@@ -164,6 +181,20 @@ fn session(args: DebugArgs, editor: Option<Editor>) -> Result<ExitCode> {
         }
         run_debugger(debugger, local.as_deref(), app, extra, editor).await
     })
+}
+
+/// lldb settings that spare it reads and work, with what can be done again kept in `directory`.
+fn speed(directory: Option<&Path>) -> Vec<String> {
+    // The size of iOS's pages. lldb reads the names of symbols one line of its cache at a time,
+    // of 512 bytes by default.
+    let mut settings = vec!["settings set target.process.memory-cache-line-size 16384".to_owned()];
+    if let Some(directory) = directory {
+        // The symbols of each library, sorted, in a file of its own. lldb removes old ones.
+        settings.push("settings set symbols.enable-lldb-index-cache true".to_owned());
+        let index = directory.join("index");
+        settings.push(swift::set("symbols.lldb-index-cache-path", &index));
+    }
+    settings
 }
 
 /// The command that starts `name`, lldb or lldb-dap, of the toolchain compote builds with.
@@ -184,11 +215,14 @@ fn debugger(swift: &Swift, name: &str) -> Result<std::process::Command> {
 /// What to run in lldb once it is connected.
 #[derive(Default)]
 struct Extra {
+    /// Where iOS's libraries are kept, as far as lldb read them.
+    libraries: Option<PathBuf>,
     /// Before it is.
     before: Vec<String>,
     source: Option<PathBuf>,
     commands: Vec<String>,
     batch: bool,
+    on_crash: Vec<String>,
 }
 
 /// Runs `debugger` on `app` until it ends. The app is then running, or closed if the debugger
@@ -200,7 +234,10 @@ async fn run_debugger(
     extra: Extra,
     editor: Option<Editor>,
 ) -> Result<ExitCode> {
-    let proxy = Proxy::new().await?;
+    let mut proxy = Proxy::new().await?;
+    if let Some(directory) = extra.libraries {
+        proxy = proxy.keep_libraries_in(directory);
+    }
     let mut connect = extra.before.clone();
     connect.extend(connection(executable, proxy.port()));
     let mut command = tokio::process::Command::from(debugger);
@@ -236,6 +273,9 @@ async fn run_debugger(
         }
         if extra.batch {
             command.arg("--batch");
+            for line in &extra.on_crash {
+                command.arg("-k").arg(line);
+            }
         }
     }
 
@@ -373,6 +413,8 @@ mod tests {
         // A running app has its arguments already, and an editor runs its own commands.
         assert!(parse(&["--attach", "--", "x"]).is_err());
         assert!(parse(&["--dap", "-o", "bt"]).is_err());
+        assert_eq!(parse(&["-b", "-k", "bt"]).unwrap().on_crash, ["bt"]);
+        assert!(parse(&["-k", "bt"]).is_err());
     }
 
     #[test]
@@ -387,6 +429,14 @@ mod tests {
             ]
         );
         assert_eq!(connection(None, 7).len(), 2);
+    }
+
+    #[test]
+    fn keeps_what_makes_lldb_fast() {
+        assert_eq!(speed(None).len(), 1);
+        let settings = speed(Some(Path::new("/a b/debug")));
+        let index = "settings set symbols.lldb-index-cache-path \"/a b/debug";
+        assert!(settings[2].starts_with(index), "{settings:?}");
     }
 
     #[test]
@@ -514,9 +564,17 @@ int add(int a, int b) {
 
     /// The fake app under a proxy's `Debugged`, and what lldb did to it, once it leaves.
     fn fake(fixture: &Fixture) -> (Debugged, tokio::task::JoinHandle<fake::Seen>) {
+        fake_with(fixture, None)
+    }
+
+    fn fake_with(
+        fixture: &Fixture,
+        libraries: Option<fake::Libraries>,
+    ) -> (Debugged, tokio::task::JoinHandle<fake::Seen>) {
         let file = std::fs::read(&fixture.executable).unwrap();
         let path = "/private/var/containers/Bundle/Application/X/App.app/App";
-        let app = fake::App::new(path, &file, fixture.begin, fixture.caller);
+        let mut app = fake::App::new(path, &file, fixture.begin, fixture.caller);
+        app.libraries = libraries;
         let (server, theirs) = tokio::io::duplex(1 << 16);
         let (output, printed) = tokio::io::duplex(1 << 16);
         let seen = tokio::spawn(app.serve(theirs, printed, "printed by the app\r\n"));
@@ -548,10 +606,12 @@ int add(int a, int b) {
             "frame info",
         ];
         let extra = Extra {
+            libraries: None,
             before: vec!["settings set stop-line-count-before 0".into()],
             source: None,
             commands: commands.map(str::to_owned).to_vec(),
             batch: true,
+            on_crash: Vec::new(),
         };
         let run = run_debugger(lldb, Some(&fixture.executable), app, extra, None);
         let run = tokio::time::timeout(std::time::Duration::from_secs(60), run).await;
@@ -573,6 +633,41 @@ int add(int a, int b) {
         }
         assert!(!seen.breakpoints.is_empty());
         assert!(seen.detached && !seen.killed);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lldb_reads_the_libraries_of_ios_from_the_device_once() {
+        let kept = tempfile::tempdir().unwrap();
+        for session in 0..2 {
+            let (fixture, mut lldb) = match fixture("lldb") {
+                Ok(fixture) => fixture,
+                Err(why) => return eprintln!("skipped: {why:#}"),
+            };
+            let log = fixture.directory.path().join("lldb.txt");
+            let file = std::fs::File::create(&log).unwrap();
+            lldb.arg("--no-lldbinit")
+                .stdin(Stdio::null())
+                .stderr(file.try_clone().unwrap())
+                .stdout(file);
+            let libraries = fake::Libraries::new(3, 200);
+            let (app, seen) = fake_with(&fixture, Some(libraries));
+            // Without lldb's own index, which would spare it these reads too.
+            let extra = Extra {
+                libraries: Some(kept.path().to_owned()),
+                before: speed(None),
+                commands: vec!["image lookup -n fake_2_7".into()],
+                batch: true,
+                ..Extra::default()
+            };
+            let run = run_debugger(lldb, Some(&fixture.executable), app, extra, None);
+            let run = tokio::time::timeout(std::time::Duration::from_secs(60), run).await;
+            let text = std::fs::read_to_string(&log).unwrap();
+            run.unwrap_or_else(|_| panic!("lldb hangs: {text}"))
+                .unwrap();
+            assert!(text.contains("Fake2`fake_2_7"), "{text}");
+            let reads = seen.await.unwrap().library_reads;
+            assert_eq!(reads > 0, session == 0, "session {session}: {reads} reads");
+        }
     }
 
     /// What an editor sends and receives.

@@ -3,6 +3,7 @@
 use std::{
     io::Write,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    path::PathBuf,
     time::Duration,
 };
 
@@ -14,7 +15,7 @@ use tokio::{
     time::Instant,
 };
 
-use super::{Debugged, packets, peer};
+use super::{Debugged, memory::Memory, packets, peer};
 
 /// What the app printed just before it stopped can arrive after the stop. Past this delay it
 /// is shown without waiting for the app to run again.
@@ -32,6 +33,7 @@ const OUTPUT_CHUNK: usize = 1024;
 pub struct Proxy {
     listener: TcpListener,
     address: SocketAddrV4,
+    libraries: Option<PathBuf>,
 }
 
 impl Proxy {
@@ -42,7 +44,18 @@ impl Proxy {
         let SocketAddr::V4(address) = listener.local_addr()? else {
             unreachable!("bound to an IPv4 address");
         };
-        Ok(Self { listener, address })
+        Ok(Self {
+            listener,
+            address,
+            libraries: None,
+        })
+    }
+
+    /// Keeps the code and the symbols of iOS's libraries that the debugger reads in
+    /// `directory`, for the next sessions.
+    pub fn keep_libraries_in(mut self, directory: PathBuf) -> Self {
+        self.libraries = Some(directory);
+        self
     }
 
     pub fn port(&self) -> u16 {
@@ -81,13 +94,14 @@ impl Proxy {
         // Nobody else gets in.
         drop(self.listener);
         client.set_nodelay(true)?;
-        carry(client, app, late).await
+        carry(client, app, Memory::new(self.libraries), late).await
     }
 }
 
 async fn carry(
     mut client: TcpStream,
     app: Debugged,
+    mut memory: Memory,
     mut late: Option<&mut (dyn Write + Send)>,
 ) -> Result<()> {
     let Debugged {
@@ -109,9 +123,17 @@ async fn carry(
                     break;
                 }
                 for piece in from_client.feed(&buffers.0[..read]) {
+                    if state.idle()
+                        && let Some(packet) = packets::payload(&piece)
+                        && let Some(answer) =
+                            memory.answer(packet, &mut *server, &mut from_server).await
+                    {
+                        let _ = client.write_all(&answer).await;
+                        continue;
+                    }
                     state.sent(&piece);
+                    server.write_all(&piece).await.context("the device hung up")?;
                 }
-                server.write_all(&buffers.0[..read]).await.context("the device hung up")?;
                 server.flush().await.context("the device hung up")?;
                 if state.running {
                     print(&mut client, &mut printed).await;
@@ -124,12 +146,21 @@ async fn carry(
                     state.gone = true;
                     break;
                 }
-                for piece in from_server.feed(&buffers.1[..read]) {
+                for mut piece in from_server.feed(&buffers.1[..read]) {
                     if state.running && packets::payload(&piece).is_some_and(packets::stops) {
                         print(&mut client, &mut printed).await;
                         show_at = Instant::now() + LATE_OUTPUT;
                     }
-                    state.received(&piece);
+                    let question = state.received(&piece);
+                    if let (Some(question), Some(answer)) = (question, packets::payload(&piece)) {
+                        if question == b"x0,0" {
+                            memory.binary = answer == b"OK";
+                        } else if question.starts_with(b"jGetLoadedDynamicLibrariesInfos:") {
+                            memory.learn(answer, &mut *server, &mut from_server).await;
+                        } else if question.starts_with(b"qSupported") {
+                            piece = packets::packet(&packets::uncompressed(answer));
+                        }
+                    }
                     // A client that is gone reads as such above.
                     let _ = client.write_all(&piece).await;
                 }
@@ -168,9 +199,18 @@ struct State {
     running: bool,
     /// The app is no longer debugged: it ended, or lldb detached from it or closed it.
     gone: bool,
+    /// Packets are no longer acknowledged.
+    quiet: bool,
+    /// The packet debugserver has yet to answer.
+    question: Option<Vec<u8>>,
 }
 
 impl State {
+    /// Whether the proxy may ask debugserver something itself.
+    fn idle(&self) -> bool {
+        self.quiet && !self.running && self.question.is_none()
+    }
+
     fn sent(&mut self, piece: &[u8]) {
         let Some(payload) = packets::payload(piece) else {
             return;
@@ -180,16 +220,22 @@ impl State {
         } else if matches!(payload, b"k" | b"D") || payload.starts_with(b"D;") {
             self.gone = true;
         }
+        self.question = Some(payload.to_vec());
     }
 
-    fn received(&mut self, piece: &[u8]) {
-        let Some(payload) = packets::payload(piece) else {
-            return;
-        };
+    /// Returns the packet that `piece` answers.
+    fn received(&mut self, piece: &[u8]) -> Option<Vec<u8>> {
+        let payload = packets::payload(piece)?;
         if self.running && packets::stops(payload) {
             self.running = false;
             self.gone |= matches!(payload.first(), Some(b'W' | b'X'));
         }
+        if self.running {
+            return None;
+        }
+        let question = self.question.take()?;
+        self.quiet |= question == b"QStartNoAckMode" && payload == b"OK";
+        Some(question)
     }
 }
 

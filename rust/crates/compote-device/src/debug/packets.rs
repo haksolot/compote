@@ -22,6 +22,41 @@ pub fn payload(piece: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// `bytes` as binary data of a payload.
+pub fn escape(bytes: &[u8]) -> Vec<u8> {
+    let mut escaped = Vec::with_capacity(bytes.len() + bytes.len() / 16);
+    for &byte in bytes {
+        if matches!(byte, b'#' | b'$' | b'}' | b'*') {
+            escaped.extend_from_slice(&[b'}', byte ^ 0x20]);
+        } else {
+            escaped.push(byte);
+        }
+    }
+    escaped
+}
+
+pub fn unescape(payload: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(payload.len());
+    let mut payload = payload.iter();
+    while let Some(&byte) = payload.next() {
+        match byte {
+            b'}' => bytes.extend(payload.next().map(|escaped| escaped ^ 0x20)),
+            byte => bytes.push(byte),
+        }
+    }
+    bytes
+}
+
+/// `payload`, debugserver's answer to `qSupported`, without the compressions it offers: the
+/// proxy reads the packets, and answers most of the large ones itself.
+pub fn uncompressed(payload: &[u8]) -> Vec<u8> {
+    let kept: Vec<&[u8]> = payload
+        .split(|byte| *byte == b';')
+        .filter(|feature| !feature.starts_with(b"SupportedCompressions="))
+        .collect();
+    kept.join(&b';')
+}
+
 /// Cuts a stream into whole packets and the single bytes between them, changing nothing.
 #[derive(Default)]
 pub struct Splitter {
@@ -92,6 +127,18 @@ mod tests {
         assert_eq!(payload(b"$#00"), Some(&b""[..]));
         assert_eq!(payload(b"+"), None);
         assert_eq!(packet(b"OK"), b"$OK#9a");
+    }
+
+    #[test]
+    fn escapes_binary_data() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        let escaped = escape(&bytes);
+        assert_eq!(escaped.len(), 260);
+        assert!(!escaped.contains(&b'#') && !escaped.contains(&b'$'));
+        assert_eq!(unescape(&escaped), bytes);
+        assert_eq!(unescape(b"a}"), b"a");
+        let features = b"PacketSize=20000;SupportedCompressions=lzfse,zlib-deflate;x+";
+        assert_eq!(uncompressed(features), b"PacketSize=20000;x+");
     }
 
     #[test]

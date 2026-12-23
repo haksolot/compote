@@ -6,6 +6,7 @@
 //! compote attaches before lldb connects: what goes wrong is then said by compote, and lldb
 //! finds the app stopped, as with a debugserver started on a process.
 
+mod memory;
 mod packets;
 mod peer;
 mod proxy;
