@@ -1,0 +1,5 @@
+The asset catalog compiler in src/build/assets is ported from AssetKit
+9947a90b8e99b6459e85503230408dfbcd7b8d46 (https://github.com/xtool-org/AssetKit, MIT, see
+LICENSE.AssetKit): the format of Assets.car, the names of Swift symbols and the lists behind
+them. src/build/assets/backwards.swift and src/build/assets/fixtures are copied from its
+reference files.

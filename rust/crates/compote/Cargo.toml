@@ -32,6 +32,11 @@ lzxd = "0.2"
 # The MSVC runtime pieces from Microsoft (toolchain/msvc.rs) are VSIX, zip archives.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 ureq = "3"
+# Asset catalogs (build/assets): PNG in, LZFSE out, and SVG images drawn without librsvg. All
+# three are MIT or Apache-2.0. No feature of resvg's: no fonts and no images in an SVG.
+png = "0.18"
+lzfse_rust = "0.2.1"
+resvg = { version = "0.51", default-features = false }
 compote-anisette = { path = "../compote-anisette" }
 # Devices: list, launch, logs, crash reports (ADR-b2de).
 compote-device = { path = "../compote-device" }
