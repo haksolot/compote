@@ -322,9 +322,13 @@ enum SdkCommand {
     Install {
         /// Path to Xcode.xip, Xcode.app, or a darwin.xtoolsdk of `compote sdk build`
         path: std::path::PathBuf,
-        /// Install a slim SDK, with only the iOS, iOS Simulator and macOS SDKs and the Swift
-        /// libraries. It uses less disk space, but cannot be updated in place
+        /// Keep all of Xcode's developer files, so that `compote sdk update` works. It uses
+        /// about four times the disk space
         #[arg(long)]
+        full: bool,
+        /// Install a slim SDK, with only the iOS, iOS Simulator and macOS SDKs and the Swift
+        /// libraries. This is the default
+        #[arg(long, conflicts_with = "full")]
         slim: bool,
         /// Report what would be installed, writing nothing
         #[arg(long)]
@@ -603,13 +607,14 @@ fn main() -> ExitCode {
         Command::Sdk { command } => match command {
             SdkCommand::Install {
                 path,
-                slim,
+                full,
+                slim: _,
                 dry_run,
                 toolset,
                 verbose,
             } => sdk::install(&sdk::InstallOptions {
                 path,
-                slim,
+                slim: !full,
                 dry_run,
                 toolset,
                 verbose,

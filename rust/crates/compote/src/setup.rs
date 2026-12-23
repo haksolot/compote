@@ -155,7 +155,7 @@ fn ensure_sdk(quiet: bool) -> Result<()> {
     }
     crate::sdk::install(&crate::sdk::InstallOptions {
         path: expand_tilde(&path),
-        slim: false,
+        slim: true,
         dry_run: false,
         toolset: None,
         verbose: false,

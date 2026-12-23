@@ -181,7 +181,7 @@ To remove the helper: `sudo rm -r /usr/local/libexec/compote-awdl /var/lib/compo
 | Path | Content |
 |---|---|
 | `~/.config/compote/data/` | Login token, Anisette provisioning state, team data. Readable only by you. |
-| `~/.config/compote/darwin.xtoolsdk/` | The iOS SDK (~7 GB, or ~2 GB with `--slim`). |
+| `~/.config/compote/darwin.xtoolsdk/` | The iOS SDK (~2 GB, or ~7 GB with `--full`). |
 | `~/.config/compote/devices/<udid>/` | The device's Remote Pairing record, saved by `compote wifi enable`, the address it last answered at over Wi-Fi, and an empty file `used` once you agreed to [work with the device](commands.md#devices-compote-doesnt-know). Readable only by you. |
 | `~/.cache/compote/` | Anisette runtime files (~100 MB), the developer disk image (~17 MB), the linker (~60 to 90 MB) and the macro server. Safe to delete; downloaded again when needed. |
 | `<project>/compote/crashes/` | Crash reports saved by `compote dev`. |

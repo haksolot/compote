@@ -12,7 +12,7 @@ compote itself, your Apple ID, and the iOS SDK.
 | `usbmuxd` (Linux, released versions) | talks to the iPhone over USB; the Rust version of compote does without it | `usbmuxd --version` |
 | An Apple ID | signs your apps (a free account works) | |
 | An iPhone or iPad | runs your apps | |
-| About 10 GB of free disk space | iOS SDK (~7 GB) and build files | `df -h ~` |
+| About 10 GB of free disk space | iOS SDK (~2 GB) and build files | `df -h ~` |
 
 Install Swift from <https://swift.org/install/linux>, and Rust from <https://rustup.rs>
 (or your distribution's `rust` package) if you build compote from source.
@@ -139,8 +139,8 @@ The iOS SDK ships only inside Xcode, so compote extracts it from `Xcode.xip`.
    compote sdk install ~/Downloads/Xcode_27.3.xip
    ```
 
-   Add `--slim` to use less disk space (1.7 GB instead of 6.9 GB for Xcode 27.3); a slim SDK
-   can't be updated in place. An extracted `Xcode.app` or a `darwin.xtoolsdk` made by
+   It takes 1.7 GB for Xcode 27.3. Add `--full` to keep all of Xcode's developer files
+   (6.9 GB), which `compote sdk update` needs. An extracted `Xcode.app` or a `darwin.xtoolsdk` made by
    `compote sdk build` works too.
 
 You can delete `Xcode.xip` afterwards. Check the result with `compote sdk status`.

@@ -42,8 +42,8 @@ fn fits(bytes: u64, free: u64) -> Result<()> {
     let needed = bytes.saturating_add(bytes / 5);
     if free < needed {
         bail!(
-            "The SDK needs about {:.1} GB and the disk has {:.1} GB free. Free some space, or \
-             install a smaller SDK with --slim.",
+            "The SDK needs about {:.1} GB and the disk has {:.1} GB free. Free some space; \
+             an SDK installed without --full is smaller.",
             needed as f64 / 1e9,
             free as f64 / 1e9
         );

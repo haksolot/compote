@@ -75,6 +75,12 @@ pub fn install(options: &InstallOptions) -> Result<()> {
     let start = Instant::now();
     let bundle = bundle_path()?;
     let source = Source::open(&options.path)?;
+    if !options.slim && source.is_slim() {
+        bail!(
+            "{} is a slim SDK: --full needs Xcode.xip, Xcode.app or a full SDK",
+            options.path.display()
+        );
+    }
     if !write_bundle(&source, &bundle, options, Arch::Auto)? {
         return Ok(());
     }
@@ -248,7 +254,8 @@ pub fn update(toolset: Option<&Path>) -> Result<()> {
     if !is_full(&bundle) {
         bail!(
             "The installed SDK was built in 'slim' mode and cannot be updated in place. \
-             Please install a new copy with `compote sdk install`."
+             Install a new copy with `compote sdk install`, or one that can be updated with \
+             `compote sdk install --full`."
         );
     }
     DarwinSdk::load(bundle.clone()).context(
