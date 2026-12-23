@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
@@ -13,17 +13,35 @@ use crate::appid::{
     self, Bundle, Destination, Private, Terminal, cli::AppIdArgs, limits, offer, store::Choices,
 };
 use crate::auth::{self, Developer};
+use crate::refresh::store::{Installed, SignedBundle, Store};
 
 /// The bundle ID of the bundle at `dir`, as its Info.plist has it.
 pub fn bundle_id(dir: &Path) -> Result<String> {
+    info_string(dir, "CFBundleIdentifier")
+}
+
+/// When a provisioning profile ends, in seconds since 1970.
+pub fn profile_end(profile: &[u8]) -> Result<i64> {
+    end_in(&compote_sign::decode_profile(profile)?)
+}
+
+fn end_in(profile: &plist::Dictionary) -> Result<i64> {
+    let date = profile
+        .get("ExpirationDate")
+        .and_then(|date| date.as_date())
+        .context("The provisioning profile has no ExpirationDate")?;
+    Ok(crate::refresh::seconds(date.into()))
+}
+
+fn info_string(dir: &Path, key: &str) -> Result<String> {
     let info = dir.join("Info.plist");
     plist::Value::from_file(&info)
         .with_context(|| format!("Could not read {}", info.display()))?
         .as_dictionary()
-        .and_then(|d| d.get("CFBundleIdentifier"))
+        .and_then(|d| d.get(key))
         .and_then(|v| v.as_string())
         .map(str::to_owned)
-        .with_context(|| format!("{} has no CFBundleIdentifier", info.display()))
+        .with_context(|| format!("{} has no {key}", info.display()))
 }
 
 /// Signs `app` in place for the device. Each bundle gets its own App ID and is signed with its
@@ -54,6 +72,9 @@ pub struct Signer {
     destination: Option<Destination>,
     private: Private,
     choices: Mutex<Choices>,
+    /// Whether the App IDs were made for another app.
+    reused: bool,
+    config: PathBuf,
 }
 
 /// Registers the device, when given, and gets the certificate and profiles to sign `app` with.
@@ -84,13 +105,13 @@ pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -
         eprintln!("Fetching the development certificate...");
         let identity = developer.certificate(confirm_revocation).await?;
         let mut plan = BTreeMap::new();
-        for (bundle, app_id) in bundles.iter().zip(placement.ids) {
+        for (bundle, app_id) in bundles.iter().zip(&placement.ids) {
             eprintln!(
                 "Provisioning {} as {}...",
                 bundle.original,
                 appid::short(&app_id.identifier)
             );
-            let profile = developer.profile(&app_id).await?;
+            let profile = developer.profile(app_id).await?;
             let mut entitlements = compote_sign::profile_entitlements(&profile)?;
             if placement.reused {
                 let (kept, lacks) = offer::fit(entitlements, &bundle.entitlements);
@@ -106,15 +127,15 @@ pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -
             plan.insert(
                 bundle.path.clone(),
                 BundleSigning {
-                    bundle_id: Some(app_id.identifier),
+                    bundle_id: Some(app_id.identifier.clone()),
                     profile: Some(profile),
                     entitlements: Some(entitlements),
                 },
             );
         }
-        anyhow::Ok((identity, plan, team))
+        anyhow::Ok((identity, plan, team, placement.reused))
     });
-    let (identity, plan, team) = prepared.map_err(|error| private.hide(error))?;
+    let (identity, plan, team, reused) = prepared.map_err(|error| private.hide(error))?;
     Ok(Signer {
         certificate_der: identity.certificate_der,
         private_key_pem: identity.private_key_pem,
@@ -124,6 +145,8 @@ pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -
         destination,
         private,
         choices: Mutex::new(choices),
+        reused,
+        config,
     })
 }
 
@@ -149,8 +172,52 @@ impl Signer {
         }
     }
 
-    /// Remembers which app is on the device now, to know it again when it is updated.
-    pub fn installed(&self) {
+    /// Remembers that `app`, signed, is on the device now: to know it again when it is updated,
+    /// and to refresh it before its profile ends.
+    pub fn installed(&self, app: &Path) {
+        self.remember_occupant();
+        let remembered = self
+            .record(app)
+            .and_then(|record| Store::new(&self.config).remember(record, app));
+        if let Err(error) = remembered {
+            eprintln!("warning: compote refresh won't be able to refresh this app: {error:#}");
+        }
+    }
+
+    fn record(&self, app: &Path) -> Result<Installed> {
+        let device = self.destination.as_ref().context("signed for no device")?;
+        let mut ends = i64::MAX;
+        let mut bundles = Vec::new();
+        for (path, _) in &self.bundles {
+            let signing = self.plan.get(path).context("a bundle was not signed")?;
+            let profile = signing
+                .profile
+                .as_deref()
+                .context("signed with no profile")?;
+            ends = ends.min(profile_end(profile)?);
+            bundles.push(SignedBundle {
+                path: path.clone(),
+                identifier: signing
+                    .bundle_id
+                    .clone()
+                    .context("signed under no App ID")?,
+            });
+        }
+        Ok(Installed {
+            udid: device.udid.clone(),
+            device: device.name.clone(),
+            identifier: bundles[0].identifier.clone(),
+            app: appid::short(&self.bundles[0].1).to_owned(),
+            executable: info_string(app, "CFBundleExecutable").ok(),
+            team: self.team.clone(),
+            bundles,
+            reused: self.reused,
+            ends,
+            copy: None,
+        })
+    }
+
+    fn remember_occupant(&self) {
         let identifier = self.plan.get("").and_then(|b| b.bundle_id.as_deref());
         let (Some(device), Some(identifier)) = (&self.destination, identifier) else {
             return;
@@ -200,4 +267,19 @@ async fn confirm_revocation(
         .get(choice.wrapping_sub(1))
         .and_then(|c| c.serial_number.clone())
         .map(|serial| vec![serial]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_end_of_a_profile_is_read() {
+        let day = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let date = plist::Value::Date(day.into());
+        let profile = plist::Dictionary::from_iter([("ExpirationDate".to_owned(), date)]);
+        assert_eq!(end_in(&profile).unwrap(), 1_800_000_000);
+        assert!(end_in(&plist::Dictionary::new()).is_err());
+        assert!(profile_end(b"not a profile").is_err());
+    }
 }

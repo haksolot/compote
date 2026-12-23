@@ -40,6 +40,13 @@ You're building an unpatched swift-anisette. compote vendors a fixed copy in
 Apple's login service is having trouble. compote already retries six times; if it still
 fails, wait a few minutes and run `compote auth` again.
 
+### `-29004`, "possible environment mismatch"
+
+Apple refused the login before checking the password. Since December 2026 it answers this to many
+tools that log in as compote does, at times and not always; the cause isn't known. Repeated
+failures may lock your Apple ID, so wait a few hours before you run `compote auth login` again. A
+login that was saved before is kept.
+
 ### `HTTP 502 Bad Gateway` from an Anisette server
 
 You're using a remote Anisette server (`XTL_ANISETTE_PROVIDER=omnisette`). Unset the
@@ -112,7 +119,7 @@ Unlock the iPhone and run the command again.
 - **Developer Mode required**: Settings › Privacy & Security › Developer Mode → on, then
   restart.
 - **The app opened before but not anymore**: with a free Apple ID, apps expire after
-  7 days. Run `compote dev` again.
+  7 days. Run `compote dev` again, or [`compote refresh`](commands.md#refreshing-apps).
 
 ### The app installs but doesn't launch
 
@@ -135,6 +142,7 @@ the same with Xcode:
 - **3 apps on a device**, all tools together; extensions don't count. Past that, iOS refuses
   to install. Remove one with `compote uninstall <bundle ID>`, which deletes its data.
 - **7 days per signature.** The app then stops launching: run `compote dev` or
-  `compote install` again.
+  `compote install` again, or let [`compote refresh`](commands.md#refreshing-apps) do it
+  before.
 
 A paid Apple Developer account goes well beyond them.

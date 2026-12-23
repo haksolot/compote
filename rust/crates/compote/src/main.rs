@@ -17,6 +17,7 @@ mod ipa;
 mod metal;
 mod new;
 mod paths;
+mod refresh;
 #[cfg(target_os = "linux")]
 mod root;
 mod sdk;
@@ -135,6 +136,17 @@ enum Command {
     /// Only for apps signed for development, as compote signs them: apps from the App Store
     /// can't be fetched. A file that is already there is never replaced.
     Fetch(device::fetch::FetchArgs),
+    /// Sign again and reinstall the apps whose signature is about to end
+    ///
+    /// Apps signed with a free Apple account stop opening after 7 days. This signs those that
+    /// compote installed from this computer and that end within a day, as they were last
+    /// installed, without building them, and installs them over themselves: they keep their
+    /// data. An app you removed from the device is not put back.
+    ///
+    /// It asks nothing and registers no App ID, so it can run on a timer: docs/commands.md has
+    /// examples. Exits with 0 when nothing is left to refresh, 1 when an app could not be
+    /// refreshed, and 3 when you must log in again.
+    Refresh(refresh::RefreshArgs),
     /// Uninstall an installed app
     Uninstall(device::manage::UninstallArgs),
     /// Show a device's name, model, iOS version, battery and storage
@@ -561,6 +573,10 @@ fn main() -> ExitCode {
             Err(error) => Err(error),
         },
         Command::Fetch(args) => device::fetch::fetch(args),
+        Command::Refresh(args) => match refresh::run(args) {
+            Ok(code) => return code,
+            Err(error) => Err(error),
+        },
         Command::Uninstall(args) => device::manage::uninstall(args),
         Command::Info(args) => device::info::info(args),
         Command::Photos { command } => device::photos::photos(command),

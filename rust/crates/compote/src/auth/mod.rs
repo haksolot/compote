@@ -40,7 +40,39 @@ pub const MACHINE_NAME: &str = "compote";
 
 /// Turns an isideload report into an anyhow error, keeping its whole chain.
 fn report(error: Report) -> anyhow::Error {
-    anyhow!("{error}")
+    match login_refused(&error) {
+        true => LoginRefused(error.to_string()).into(),
+        false => anyhow!("{error}"),
+    }
+}
+
+/// Apple no longer takes the saved login: only logging in again helps.
+#[derive(Debug)]
+pub struct LoginRefused(String);
+
+impl std::fmt::Display for LoginRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LoginRefused {}
+
+/// Apple's code for "Your session has expired. Please log in."
+const SESSION_EXPIRED: i64 = 1100;
+
+fn login_refused(error: &Report) -> bool {
+    error.iter_reports().any(|node| {
+        let refused = match node.downcast_current_context::<SideloadError>() {
+            Some(SideloadError::DeveloperError(code, _)) => *code == SESSION_EXPIRED,
+            Some(SideloadError::AuthWithMessage(..)) => true,
+            _ => false,
+        };
+        let status = node
+            .downcast_current_context::<reqwest::Error>()
+            .and_then(|error| error.status());
+        refused || status == Some(reqwest::StatusCode::UNAUTHORIZED)
+    })
 }
 
 /// isideload's storage, as files under `<config>/isideload`: the Anisette provisioning
@@ -229,6 +261,24 @@ fn is_transient(error: &str) -> bool {
     .any(|status| error.contains(status))
 }
 
+/// Apple's code for "This action could not be completed due to possible environment mismatch."
+const ENVIRONMENT_MISMATCH: i64 = -29004;
+
+const MISMATCH_HELP: &str = "Apple refused the login before checking the password (-29004, \
+\"possible environment mismatch\"). This is not about your password. Since December 2026 Apple \
+answers this to many tools like compote, at times and not always. Don't try again right away, as \
+repeated failures may lock your Apple ID: wait a few hours, then run `compote auth login` again. \
+A login that was saved before is kept.";
+
+fn mismatch(error: &Report) -> bool {
+    error.iter_reports().any(|node| {
+        matches!(
+            node.downcast_current_context::<SideloadError>(),
+            Some(SideloadError::AuthWithMessage(ENVIRONMENT_MISMATCH, _))
+        )
+    })
+}
+
 /// Logs in with a password and, when asked, a two-factor code; returns the token to save.
 ///
 /// `two_factor` answers Apple's two-factor challenge. A transient server error before the
@@ -272,7 +322,10 @@ where
                     tokio::time::sleep(std::time::Duration::from_secs(attempt * 2)).await;
                     continue;
                 }
-                return Err(anyhow!("{text}"));
+                return Err(match mismatch(&error) {
+                    true => anyhow!(MISMATCH_HELP),
+                    false => anyhow!("{text}"),
+                });
             }
         }
     };
@@ -337,9 +390,9 @@ impl Developer {
         let team = teams
             .into_iter()
             .find(|t| t.team_id == token.team_id)
-            .context(
-                "The team saved with your login is no longer available. Log in again with `compote auth login`.",
-            )?;
+            .ok_or_else(|| LoginRefused(
+                "The team saved with your login is no longer available. Log in again with `compote auth login`.".into(),
+            ))?;
         Ok(Self {
             session,
             team,
@@ -478,6 +531,21 @@ mod tests {
     }
 
     #[test]
+    fn an_environment_mismatch_is_told_from_a_wrong_password() {
+        use rootcause::prelude::ResultExt;
+        let error = |code, message: &str| {
+            let refused = SideloadError::AuthWithMessage(code, message.into());
+            let result: Result<(), Report> = Err(Report::new_sendsync(refused).into_dynamic());
+            let error = result
+                .context("GrandSlam error during initial login request")
+                .context("Failed to log in to Apple ID");
+            error.unwrap_err().into_dynamic()
+        };
+        assert!(mismatch(&error(-29004, "possible environment mismatch")));
+        assert!(!mismatch(&error(-20101, "incorrect password (-29004)")));
+    }
+
+    #[test]
     fn apple_s_code_is_found_under_the_context_isideload_adds() {
         use rootcause::prelude::ResultExt;
         let refused = SideloadError::DeveloperError(9120, "Your maximum App ID limit".into());
@@ -488,6 +556,24 @@ mod tests {
         assert_eq!(developer_error(&error.into_dynamic()), Some(APP_ID_LIMIT));
         let other = Report::new_sendsync(std::io::Error::other("9120")).into_dynamic();
         assert_eq!(developer_error(&other), None);
+    }
+
+    #[test]
+    fn a_refused_login_is_told_from_other_errors() {
+        use rootcause::prelude::ResultExt;
+        let error = |error: SideloadError| {
+            let result: Result<(), Report> = Err(Report::new_sendsync(error).into_dynamic());
+            let error = result
+                .context("Failed to list developer teams")
+                .unwrap_err();
+            report(error.into_dynamic()).context("more")
+        };
+        let expired = SideloadError::DeveloperError(1100, "Your session has expired.".into());
+        assert!(error(expired).is::<LoginRefused>());
+        let limit = SideloadError::DeveloperError(APP_ID_LIMIT, "limit".into());
+        assert!(!error(limit).is::<LoginRefused>());
+        let network = Report::new_sendsync(std::io::Error::other("no route")).into_dynamic();
+        assert!(!report(network).is::<LoginRefused>());
     }
 
     #[test]

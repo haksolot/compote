@@ -78,7 +78,7 @@ Developer Mode and trust your certificate on the iPhone: the
 ## Free Apple ID limits
 
 These are Apple's rules: apps signed with a free Apple ID expire after **7 days** (run
-`compote dev` again to refresh them), with up to 3 sideloaded apps per device and 10 App
+`compote dev` again, or [`compote refresh`](docs/commands.md#refreshing-apps)), with up to 3 sideloaded apps per device and 10 App
 IDs per 7 days. A paid Apple Developer account removes these limits.
 
 ## Project status

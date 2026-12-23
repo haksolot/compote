@@ -9,7 +9,7 @@ pub mod limits;
 pub mod offer;
 pub mod store;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 use std::fmt;
 use std::io::{IsTerminal, Write};
@@ -314,7 +314,7 @@ impl Private {
         Self::of(&token.team_id, &token.apple_id, udid)
     }
 
-    fn of(team: &str, apple_id: &str, udid: Option<&str>) -> Self {
+    pub fn of(team: &str, apple_id: &str, udid: Option<&str>) -> Self {
         let mut hidden = vec![
             (auth::registered_identifier("", team), ""),
             (team.to_owned(), "<team>"),
