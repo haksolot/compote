@@ -112,7 +112,7 @@ Unlock the iPhone and run the command again.
 - **Developer Mode required**: Settings › Privacy & Security › Developer Mode → on, then
   restart.
 - **The app opened before but not anymore**: with a free Apple ID, apps expire after
-  7 days. Run `compote dev` again.
+  7 days. Run `compote dev` again, or [`compote refresh`](commands.md#refreshing-apps).
 
 ### The app installs but doesn't launch
 
@@ -135,6 +135,7 @@ the same with Xcode:
 - **3 apps on a device**, all tools together; extensions don't count. Past that, iOS refuses
   to install. Remove one with `compote uninstall <bundle ID>`, which deletes its data.
 - **7 days per signature.** The app then stops launching: run `compote dev` or
-  `compote install` again.
+  `compote install` again, or let [`compote refresh`](commands.md#refreshing-apps) do it
+  before.
 
 A paid Apple Developer account goes well beyond them.

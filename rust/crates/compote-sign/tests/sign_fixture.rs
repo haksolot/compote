@@ -163,6 +163,49 @@ fn signs_an_app_and_its_extension() {
     ));
 }
 
+/// `compote refresh` signs again an app that is signed already.
+#[test]
+fn signs_a_signed_app_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = fixture_app(tmp.path());
+    let identity = || {
+        let identity = SigningIdentity::new(CERTIFICATE, KEY).unwrap();
+        Identity::Certificate(Box::new(identity))
+    };
+    let signing = |profile: &[u8], entitlement: &str| {
+        let bundle = |id: &str| BundleSigning {
+            bundle_id: Some(id.into()),
+            profile: Some(profile.to_vec()),
+            entitlements: Some(plist::Dictionary::from_iter([(
+                entitlement.to_owned(),
+                plist::Value::from(true),
+            )])),
+        };
+        BTreeMap::from([
+            (String::new(), bundle("dev.compote.fixture")),
+            (
+                "PlugIns/Widget.appex".to_owned(),
+                bundle("dev.compote.fixture.widget"),
+            ),
+        ])
+    };
+    sign_app(&app, &identity(), &signing(b"former", "former")).unwrap();
+    let former = fs::read_to_string(app.join("_CodeSignature/CodeResources")).unwrap();
+    sign_app(&app, &identity(), &signing(PROFILE, "get-task-allow")).unwrap();
+
+    let ext = app.join("PlugIns/Widget.appex");
+    for (bundle, executable) in [(&app, "Fixture"), (&ext, "Widget")] {
+        assert_eq!(fs::read(bundle.join(EMBEDDED_PROFILE)).unwrap(), PROFILE);
+        let entitlements = read_entitlements(bundle).unwrap().unwrap();
+        assert_eq!(entitlements.keys().collect::<Vec<_>>(), ["get-task-allow"]);
+        let certificates = signer_certificates(&bundle.join(executable));
+        assert!(certificates.contains(&CERTIFICATE.to_vec()));
+    }
+    // The seal is the new profile's.
+    let resources = fs::read_to_string(app.join("_CodeSignature/CodeResources")).unwrap();
+    assert_ne!(resources, former);
+}
+
 #[test]
 fn ad_hoc_signing_keeps_requested_entitlements() {
     let tmp = tempfile::tempdir().unwrap();
