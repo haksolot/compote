@@ -16,12 +16,14 @@ use super::sdk::{self, DarwinSdk};
 pub enum BundleKind {
     App,
     Extension,
+    /// The Apple Watch app in the `Watch` directory of the iOS app.
+    Watch,
 }
 
 impl BundleKind {
     pub fn package_type(self) -> &'static str {
         match self {
-            BundleKind::App => "APPL",
+            BundleKind::App | BundleKind::Watch => "APPL",
             BundleKind::Extension => "XPC!",
         }
     }
@@ -37,6 +39,8 @@ pub struct InfoInput<'a> {
     pub base: Option<Dictionary>,
     /// compote.yml's `info` and `displayName`, applied over `base`.
     pub extra: Dictionary,
+    /// Keys compote generates for this bundle; those of `base` and `extra` win.
+    pub generated: Dictionary,
     /// File name of the icon, if any, for CFBundleIconFile.
     pub icon_file: Option<&'a str>,
     /// iOS deployment target, e.g. `17.0`.
@@ -111,6 +115,11 @@ pub fn generate(input: InfoInput<'_>, sdk: &DarwinSdk) -> Result<InfoOutput> {
             .unwrap_or(icon);
         plist.insert("CFBundleIconFile".into(), Value::String(stem.to_owned()));
     }
+    for (key, value) in input.generated {
+        if !plist.contains_key(&key) {
+            plist.insert(key, value);
+        }
+    }
 
     // ...and the build settings derived from it.
     let mut settings: BTreeMap<&str, String> = BTreeMap::new();
@@ -142,8 +151,8 @@ pub fn generate(input: InfoInput<'_>, sdk: &DarwinSdk) -> Result<InfoOutput> {
             .iter()
             .map(|v| v.as_signed_integer())
             .collect::<Option<Vec<_>>>()
-            .unwrap_or_else(|| vec![1, 2]),
-        _ => vec![1, 2],
+            .unwrap_or_else(|| sdk.device_families.clone()),
+        _ => sdk.device_families.clone(),
     };
     settings.insert(
         "EXECUTABLE_NAME",
@@ -199,7 +208,10 @@ pub fn generate(input: InfoInput<'_>, sdk: &DarwinSdk) -> Result<InfoOutput> {
         is_app && !plist.contains_key("UISupportedInterfaceOrientations~ipad");
 
     // Swift Build: required device capabilities.
-    set_required_device_capabilities(&mut plist, input.arch)?;
+    // Not for a watch app, whose two architectures no watch has both.
+    if input.kind != BundleKind::Watch {
+        set_required_device_capabilities(&mut plist, input.arch)?;
+    }
 
     // Swift Build: the platform's AdditionalInfo, for keys not already present.
     for (k, v) in &sdk.additional_info {
@@ -507,6 +519,7 @@ mod tests {
             bundle_id,
             base: None,
             extra: Dictionary::new(),
+            generated: Dictionary::new(),
             icon_file: None,
             deployment_target: "17.0",
             arch: "arm64",

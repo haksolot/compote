@@ -71,6 +71,7 @@ pub fn run(args: RunArgs) -> Result<bool> {
         triple: None,
         scheme: args.xcode.scheme.clone(),
         scripts: args.xcode.scripts,
+        signed: true,
     };
     let root = build::Project::discover(Path::new("."), options.environment.as_deref())?.root;
     let root = std::path::absolute(&root)?;

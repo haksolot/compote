@@ -113,6 +113,7 @@ fn session(args: DebugArgs, editor: Option<Editor>) -> Result<ExitCode> {
             triple: None,
             scheme: args.xcode.scheme.clone(),
             scripts: args.xcode.scripts,
+            signed: true,
         };
         Some(build::build(Path::new("."), &options)?.app)
     } else {

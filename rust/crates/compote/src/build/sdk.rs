@@ -110,6 +110,8 @@ pub struct DarwinSdk {
     pub device_families: Vec<i64>,
     /// `27.3`
     pub version: Option<String>,
+    /// The lowest system version the SDK builds for.
+    pub minimum_deployment_target: Option<String>,
 }
 
 fn read_dict(path: &Path) -> Result<plist::Dictionary> {
@@ -155,6 +157,15 @@ impl DarwinSdk {
         Self::load_platform(self.bundle.clone(), Platform::Watch).map(Some)
     }
 
+    /// The watchOS SDK, for a project with a watch app.
+    pub fn required_watch(&self) -> Result<Self> {
+        self.watch()?.with_context(|| {
+            format!(
+                "compote.yml has a watch app, and the installed SDK has no watchOS. {ADD_WATCHOS}"
+            )
+        })
+    }
+
     fn load_platform(bundle: PathBuf, platform: Platform) -> Result<Self> {
         let developer_dir = bundle.join("Xcode.app/Contents/Developer");
         let platform_dir = platform_dir(&developer_dir, platform);
@@ -163,11 +174,16 @@ impl DarwinSdk {
         let settings_path = sdk_dir.join("SDKSettings.plist");
         let settings = read_dict(&settings_path)?;
         let canonical_name = string_at(&settings, "CanonicalName", &settings_path)?;
-        let device_families = settings
+        let target = settings
             .get("SupportedTargets")
             .and_then(|t| t.as_dictionary())
             .and_then(|t| t.get(platform.target()))
-            .and_then(|t| t.as_dictionary())
+            .and_then(|t| t.as_dictionary());
+        let minimum_deployment_target = target
+            .and_then(|t| t.get("MinimumDeploymentTarget"))
+            .and_then(|v| v.as_string())
+            .map(str::to_owned);
+        let device_families = target
             .and_then(|t| t.get("DeviceFamilies"))
             .and_then(|f| f.as_array())
             .map(|families| {
@@ -218,6 +234,7 @@ impl DarwinSdk {
             additional_info,
             device_families,
             version,
+            minimum_deployment_target,
         })
     }
 
@@ -413,6 +430,7 @@ pub(crate) mod tests {
             "<dict><key>CanonicalName</key><string>watchos27.3</string>
             <key>Version</key><string>27.3</string>
             <key>SupportedTargets</key><dict><key>watchos</key><dict>
+            <key>MinimumDeploymentTarget</key><string>9.0</string>
             <key>DeviceFamilies</key><array><dict><key>Identifier</key><string>4</string></dict></array>
             </dict></dict></dict>",
         );
@@ -437,11 +455,14 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sdk = fake_sdk(dir.path());
         assert!(sdk.watch().unwrap().is_none());
+        let error = sdk.required_watch().unwrap_err().to_string();
+        assert!(error.contains("compote sdk install"), "{error}");
         let watch = add_fake_watch(&sdk);
         assert_eq!(watch.canonical_name, "watchos27.3");
         assert_eq!(watch.version.as_deref(), Some("27.3"));
         assert_eq!(watch.sdk_build, "24S70");
         assert_eq!(watch.device_families, vec![4]);
+        assert_eq!(watch.minimum_deployment_target.as_deref(), Some("9.0"));
         assert!(watch.sdk_dir.ends_with("WatchOS.sdk"));
         std::fs::remove_file(watch.sdk_dir.join("SDKSettings.plist")).unwrap();
         assert!(sdk.watch().is_err());
