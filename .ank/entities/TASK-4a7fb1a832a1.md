@@ -5,7 +5,7 @@ slug: re-sign-installed-apps-before-the-7-day-expiry
 title: Re-sign installed apps before the 7-day expiry
 created: 2026-12-18T20:46:49Z
 author: haksolot@omarchy
-status: in_progress
+status: open
 scope:
   - swift/Sources/XToolSupport/**
   - rust/**
@@ -16,5 +16,5 @@ done_criteria: |
 criteria_by: creator
 verify: [swift-test]
 schema: 4
-version: 2
+version: 3
 ---
