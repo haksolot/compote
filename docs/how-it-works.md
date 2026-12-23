@@ -7,7 +7,7 @@
 | Step | What happens | Built on |
 |---|---|---|
 | Build | Cross-compiles your package for `arm64-apple-ios` with the Swift toolchain and the iOS SDK extracted from `Xcode.xip`. | SwiftPM, swift-build |
-| Asset catalogs | Compiles `.xcassets` (app icons, colour sets, image sets) into `Assets.car`, the app icon PNGs and the `CFBundleIcons` keys, in place of Xcode's `actool`, which only runs on macOS. **Stopped for now: the build refuses a catalog that has content**, because iOS's icon service crashes on the `Assets.car` it writes. See [Asset catalogs](#asset-catalogs). | A Rust port of [AssetKit](https://github.com/xtool-org/AssetKit); [resvg](https://github.com/linebender/resvg) for SVG |
+| Asset catalogs | Compiles `.xcassets` (app icons, colour sets, image sets) into `Assets.car`, the app icon PNGs and the `CFBundleIcons` keys, in place of Xcode's `actool`, which only runs on macOS. See [Asset catalogs](#asset-catalogs). | A Rust port of [AssetKit](https://github.com/xtool-org/AssetKit); [resvg](https://github.com/linebender/resvg) for SVG |
 | Provision | Registers the device, an App ID, a development certificate and a provisioning profile with your Apple account. | Apple Developer Services |
 | Sign | Signs the app bundle with the certificate and entitlements. | rcodesign |
 | Install | Uploads the app to the device over USB, or over Wi-Fi through a Remote Pairing tunnel, and installs it, through `compote-device`. | compote's own usbmux (usbmuxd on macOS), [idevice](https://github.com/jkcoxson/idevice) (Rust) |
@@ -45,8 +45,6 @@ list is now as Apple's `actool` writes it, and two things watch over it:
   (`rust/crates/compote/src/build/assets/check.rs`).
 - `scripts/check-assets-car.sh`, run by CI on macOS, has Apple's own CoreUI look up icons, images
   and colours in catalogs compiled by compote. The file that crashed the iPhone must crash it.
-
-compote still refuses catalogs that have content until that check has passed on a Mac.
 
 ### Metal shaders
 

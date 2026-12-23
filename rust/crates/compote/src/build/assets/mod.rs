@@ -47,18 +47,6 @@ pub struct Compiled {
 impl Compiled {
     /// Writes Assets.car and the icon files; gives their paths.
     pub fn write(&self, bundle: &Path) -> Result<Vec<PathBuf>> {
-        // On iOS 27.3 an Assets.car of ours, with an app icon, aborted iconservicesagent in a
-        // loop as soon as it was sent to the iPhone: no app kept its icon, and the home screen
-        // froze until the app was removed. The cause is fixed (`Rendition::icon_sizes`), but none
-        // leaves compote before Apple's CoreUI has read one: scripts/check-assets-car.sh.
-        if self.car.is_some() && !cfg!(test) {
-            bail!(
-                "compote can't compile asset catalogs for a device yet: the Assets.car it writes \
-                 makes iOS's icon service crash, which freezes the home screen. Remove the icons, \
-                 colors and images from the .xcassets, and give the icon with iconPath in \
-                 compote.yml"
-            );
-        }
         let car = self.car.iter().map(|data| ("Assets.car", data));
         let files = self.files.iter().map(|(name, data)| (name.as_str(), data));
         let mut out = Vec::new();
