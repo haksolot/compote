@@ -94,6 +94,40 @@ pub fn run(args: RunArgs) -> Result<bool> {
     })
 }
 
+/// Signs the built `app` for the device `connection` designates and installs it, for
+/// `compote debug`. Gives the bundle ID it is installed under.
+pub async fn install(
+    connection: &ConnectionArgs,
+    app: PathBuf,
+    config: &Path,
+) -> Result<(Link, Consent, String)> {
+    let mut session = Session {
+        crash_directory: PathBuf::new(),
+        config: config.to_owned(),
+        args: RunArgs {
+            connection: connection.clone(),
+            xcode: crate::XcodeArgs::default(),
+            configuration: crate::Configuration::Debug,
+            verbose: false,
+            environment: None,
+            disable_console: true,
+            enable_console: false,
+            no_launch: false,
+            frameworks: false,
+            watch: false,
+        },
+        target: None,
+        consent: None,
+        link: None,
+        signer: None,
+    };
+    let bundle_id = session.deploy(app).await?;
+    let consent = session.consent()?;
+    session.link().await?;
+    let link = session.link.take().expect("connected above");
+    Ok((link, consent, bundle_id))
+}
+
 /// The app followed after a launch, until it ends or is dropped.
 type Console = Pin<Box<dyn Future<Output = Result<RunEnd>>>>;
 

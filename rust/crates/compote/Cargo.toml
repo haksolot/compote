@@ -55,12 +55,11 @@ x509-cert = "0.2"
 # program to install (ADR-4d50, ADR-594c).
 notify = "8"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "signal"] }
+# The commands compote debug --dap gives lldb-dap.
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "signal", "process", "io-util", "net"] }
 tungstenite = "0.30"
 
 # `compote setup --airdrop`: the Wi-Fi card, on Linux only so far.
 [target.'cfg(target_os = "linux")'.dependencies]
 compote-airdrop = { path = "../compote-airdrop" }
-
-[dev-dependencies]
-tempfile = "3"

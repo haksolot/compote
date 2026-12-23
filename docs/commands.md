@@ -101,7 +101,7 @@ This mounts Apple's developer disk image on it, until it restarts. Continue? [y/
 ```
 
 - This holds for every command that mounts the image: `compote dev`, `compote launch`,
-  `compote fetch`, `compote-device ddi-mount`, `launch` and `mirror-stream`, and
+  `compote debug`, `compote fetch`, `compote-device ddi-mount`, `launch` and `mirror-stream`, and
   `compote-mirror`. `compote dev` asks before it installs the app.
 - compote asks once per device, and doesn't ask about one you name with `--udid`, one paired
   for [Wi-Fi](#wi-fi), or, except to mirror it, one that already has the image mounted.
@@ -168,6 +168,78 @@ WATCH-MARK v5
 Changes are seen through the operating system's own file notifications (inotify on Linux,
 ReadDirectoryChangesW on Windows, FSEvents on macOS), with nothing to install.
 
+### Debugging
+
+`compote debug` builds the project, installs it, launches it stopped before its first
+instruction, and opens the lldb of the Swift toolchain on it, over USB or [Wi-Fi](#wi-fi):
+
+```console
+$ compote debug
+(lldb) breakpoint set --file ContentView.swift --line 26
+(lldb) continue
+(lldb) frame variable        # the variables of the function
+(lldb) bt                    # where it was called from
+(lldb) next                  # the next line; step enters the function, finish leaves it
+(lldb) continue
+```
+
+| Command | What it debugs |
+|---|---|
+| `compote debug` | The project in the current directory, built and installed first. |
+| `compote debug <app>` | An installed app, restarted. |
+| `compote debug --attach [app]` | The app that is running, not restarted. |
+
+| Option | Description |
+|---|---|
+| `--executable <path>` | The executable or `.app` built on this computer, for the source lines. By default, the one in `compote/` when it is this app. |
+| `-o, --one-line <command>` | Run an lldb command once the app is stopped. Can be repeated. |
+| `-O, --one-line-before-file <command>` | Run an lldb command before it reaches the app, such as `settings set`. |
+| `-s, --source <file>` | Run the lldb commands of a file, before those of `-o`. |
+| `-b, --batch` | Quit after these commands. |
+| `-- args…` | Arguments for the app. |
+
+It also takes `--configuration`, `--env`, `--scheme` and `--scripts`, as `compote dev` does.
+
+- Ctrl-C stops the app where it is, and gives the prompt back. `kill` closes the app.
+- **`quit` leaves the app running**, without the debugger. Nothing is left running on the computer.
+- A crash stops in lldb, on the line that crashed: `bt` shows how the app got there.
+- What the app prints is shown in lldb, except with `--attach`: it only goes to who launched the app. `compote logs` shows the messages of Logger and `os_log`.
+- The device must be unlocked, with Developer Mode on, and the app signed for development, as compote signs them. **iOS lets no debugger attach to an app from the App Store.**
+- lldb finds the source lines through the object files of the build, in `compote/.compote-tmp`: keep them, and build again if you change the sources.
+- lldb reads iOS's own libraries from the device's memory, so the first stop takes longer.
+- The debugger's port is only open on 127.0.0.1, until lldb is connected. compote hangs up on any other program that connects to it, on Windows and Linux; on macOS it takes the first that comes.
+- This command is only in the Rust compote.
+
+#### In VS Code and other editors
+
+With `--dap`, compote is a debug adapter: the editor starts it, and it builds, installs and
+launches the app before it hands over to the toolchain's lldb-dap. In VS Code, install the
+[LLDB DAP](https://marketplace.visualstudio.com/items?itemName=llvm-vs-code-extensions.lldb-dap)
+extension and write `.vscode/launch.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug on the iPhone",
+      "type": "lldb-dap",
+      "request": "attach",
+      "debugAdapterExecutable": "/home/you/.cargo/bin/compote",
+      "debugAdapterArgs": ["debug", "--dap"],
+      "attachCommands": ["compote-attach"],
+      "timeout": 120
+    }
+  ]
+}
+```
+
+- `debugAdapterExecutable` is the absolute path of compote: `where compote` gives it on Windows, `which compote` elsewhere.
+- Add the options of `compote debug` to `debugAdapterArgs`: `--udid` with several devices, `--attach`, or an app.
+- `compote-attach` is a command compote gives lldb-dap. It opens the build and connects to the app.
+- VS Code shows nothing while the app builds. If something fails, it says why.
+- Any editor that speaks the Debug Adapter Protocol can do the same: its adapter is `compote debug --dap`, with an `attach` request whose `attachCommands` is `["compote-attach"]`.
+
 ### Creating a project
 
 ```bash
@@ -222,6 +294,7 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote install <path>` | Install an `.app` or `.ipa`. `--keep-ipa` also leaves the `.ipa` on the device. See [Getting an app back](#getting-an-app-back). |
 | `compote fetch <app> [directory]` | Copy an installed app back from the device. See [Getting an app back](#getting-an-app-back). |
 | `compote launch <app> [-- args…]` | Launch an installed app. `--console` follows it like `compote dev`. |
+| `compote debug [app]` | Debug an app with lldb, the project's by default. See [Debugging](#debugging). |
 | `compote crashes [app]` | List the app's crash reports and show the latest one. |
 | `compote uninstall <bundle-id>` | Uninstall an app. |
 | `compote info` | Show the device's name, model, iOS version, battery and storage. See [Device information](#device-information). |
@@ -234,7 +307,7 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote wifi enable` | Pair the device on USB for Wi-Fi. See [Wi-Fi](#wi-fi). |
 | `compote wifi status` | Show which devices are paired for Wi-Fi. |
 
-`compote install`, `fetch`, `launch`, `crashes`, `info`, `photos`, `capture`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
+`compote install`, `fetch`, `launch`, `debug`, `crashes`, `info`, `photos`, `capture`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
 
 ### Device information
 
