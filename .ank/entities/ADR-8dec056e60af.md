@@ -5,15 +5,20 @@ slug: an-app-is-fetched-from-the-device-from-the-signe
 title: compote fetch has the installed app copy itself through the debugger; kept files are an option
 created: 2026-12-22T13:07:15Z
 author: worker-3963-fetch
-status: proposed
+status: accepted
 scope:
   - rust/crates/compote-device/src/container.rs
   - rust/crates/compote/src/device/fetch.rs
   - rust/crates/compote-device/src/bundle.rs
 constraint: |
   compote fetch copies the installed .app with nothing prepared: it restarts the app, has it copy its own bundle to its tmp through the debugger, closes it, fetches the copy and removes it from the device. The .ipa and debug symbols are left on the device only when compote install --keep-ipa asks for it, in Library/compote of the app's data container, with a manifest written last that holds each file's size and SHA-256 and the installed bundle's path; compote fetch --kept copies them, checking the hashes and warning when the bundle's path changed, and --remove-kept removes them. No local file is ever replaced, and only apps signed for development are handled.
+ratified: 87363b6943ac
+anchor: 2c2d4bea28552c551b3b14bc3c5af37892a0b47f
+verified:
+  - by: seanl@sean-laptop
+    at: 2026-12-23T02:02:21Z
 schema: 4
-version: 3
+version: 4
 ---
 
 Decided by Sean on 2026-12-22, after the orchestrator's tries on an iPhone (iPhone16,1, iOS 27.3; TASK-39635a28d3c8, LOG-14c3f90663dc). It replaces the first proposal, where the kept .ipa was the normal way.
