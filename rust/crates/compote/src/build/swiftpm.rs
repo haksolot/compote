@@ -25,6 +25,16 @@ pub struct LibraryProduct {
     pub targets: Vec<String>,
 }
 
+/// Where the files of a target are, as its manifest says.
+#[derive(Debug, Clone, Default)]
+pub struct TargetFiles {
+    pub name: String,
+    pub path: Option<String>,
+    pub exclude: Vec<String>,
+    /// Resources copied as they are, `.copy("x")`.
+    pub copied: Vec<String>,
+}
+
 /// What the build needs from `swift package dump-package`.
 #[derive(Debug, Clone)]
 pub struct PackageDescription {
@@ -36,6 +46,7 @@ pub struct PackageDescription {
     pub targets_with_resources: Vec<String>,
     /// Each target's dependencies on other targets of the package, by name.
     pub target_dependencies: Vec<(String, Vec<String>)>,
+    pub targets: Vec<TargetFiles>,
 }
 
 /// SwiftPM's default iOS deployment target when a manifest declares none.
@@ -98,6 +109,23 @@ impl PackageDescription {
             .filter(|t| t["resources"].as_array().is_some_and(|r| !r.is_empty()))
             .filter_map(|t| t["name"].as_str().map(str::to_owned))
             .collect();
+        let files = targets
+            .iter()
+            .filter_map(|t| {
+                let text = |v: &Value| v.as_str().map(str::to_owned);
+                let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+                Some(TargetFiles {
+                    name: text(&t["name"])?,
+                    path: text(&t["path"]),
+                    exclude: list(&t["exclude"]).iter().filter_map(text).collect(),
+                    copied: list(&t["resources"])
+                        .iter()
+                        .filter(|r| r["rule"].get("copy").is_some())
+                        .filter_map(|r| text(&r["path"]))
+                        .collect(),
+                })
+            })
+            .collect();
         let target_dependencies = targets
             .iter()
             .filter_map(|t| {
@@ -121,6 +149,7 @@ impl PackageDescription {
             products,
             targets_with_resources,
             target_dependencies,
+            targets: files,
         })
     }
 
@@ -149,8 +178,8 @@ impl PackageDescription {
         Ok(product)
     }
 
-    /// Resource bundles SwiftPM produces for the targets `product` links, in this package.
-    pub fn resource_bundles(&self, product: &LibraryProduct) -> Vec<String> {
+    /// The targets of this package that `product` links.
+    pub fn linked_targets(&self, product: &LibraryProduct) -> Vec<String> {
         let mut seen: Vec<String> = Vec::new();
         let mut pending = product.targets.clone();
         while let Some(target) = pending.pop() {
@@ -162,7 +191,13 @@ impl PackageDescription {
             }
             seen.push(target);
         }
-        let mut bundles: Vec<String> = seen
+        seen
+    }
+
+    /// Resource bundles SwiftPM produces for the targets `product` links, in this package.
+    pub fn resource_bundles(&self, product: &LibraryProduct) -> Vec<String> {
+        let mut bundles: Vec<String> = self
+            .linked_targets(product)
             .into_iter()
             .filter(|t| self.targets_with_resources.contains(t))
             .map(|t| format!("{}_{}.bundle", self.name, t))

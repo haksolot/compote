@@ -36,7 +36,7 @@ resources:
 | `iconPath` | string | App icon. Must be a `.png`. Comes before the app icon of an asset catalog. |
 | `displayName` | string | Name shown under the app icon (`CFBundleDisplayName`). |
 | `info` | dictionary | Info.plist keys, written in YAML. Take precedence over `infoPath`. |
-| `resources` | list of strings | Files or folders copied into the app bundle. Asset catalogs (`.xcassets`) are compiled. |
+| `resources` | list of strings | Files or folders copied into the app bundle. Asset catalogs (`.xcassets`) are compiled, and `.metal` files too, into the app's `default.metallib`. |
 | `extensions` | list | App extensions (widgets, share extensions, …). See below. |
 | `environments` | dictionary | Variants of the app, such as dev and prod. See [Environments](#environments). |
 | `defaultEnvironment` | string | Environment used when `--env` isn't given. |
