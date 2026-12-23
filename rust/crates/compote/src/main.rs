@@ -690,6 +690,7 @@ fn dev_build(args: BuildArgs) -> anyhow::Result<()> {
         triple: args.triple,
         scheme: args.xcode.scheme,
         scripts: args.xcode.scripts,
+        signed: args.sign,
     };
     let app = build::build(std::path::Path::new("."), &options)?.app;
     if args.sign {
