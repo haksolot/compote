@@ -1,7 +1,6 @@
 //! Xcode projects and workspaces, built without Xcode: compote reads the project itself and
 //! runs the Swift toolchain on its targets (ADR-9a85).
 
-mod assets;
 mod compile;
 mod filetype;
 mod flags;
