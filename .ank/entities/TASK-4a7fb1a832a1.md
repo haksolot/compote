@@ -16,5 +16,5 @@ done_criteria: |
 criteria_by: creator
 verify: [swift-test]
 schema: 4
-version: 5
+version: 7
 ---
