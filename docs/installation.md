@@ -139,7 +139,9 @@ The iOS SDK ships only inside Xcode, so compote extracts it from `Xcode.xip`.
    compote sdk install ~/Downloads/Xcode_27.3.xip
    ```
 
-   Add `--slim` to use less disk space; a slim SDK can't be updated in place.
+   Add `--slim` to use less disk space (1.7 GB instead of 6.9 GB for Xcode 27.3); a slim SDK
+   can't be updated in place. An extracted `Xcode.app` or a `darwin.xtoolsdk` made by
+   `compote sdk build` works too.
 
 You can delete `Xcode.xip` afterwards. Check the result with `compote sdk status`.
 

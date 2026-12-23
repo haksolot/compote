@@ -128,6 +128,12 @@ fn ensure_sdk(quiet: bool) -> Result<()> {
             }
             return Ok(());
         }
+        if crate::sdk::is_full(&bundle)
+            && crate::build::sdk::DarwinSdk::load(bundle.clone()).is_ok()
+        {
+            println!("Darwin SDK is incomplete: updating it.\n");
+            return crate::sdk::update(None);
+        }
         if versioned {
             println!("Darwin SDK is incomplete: reinstalling it.\n");
         } else {
@@ -148,7 +154,8 @@ fn ensure_sdk(quiet: bool) -> Result<()> {
         bail!("No path given to Xcode.xip.");
     }
     crate::sdk::install(&crate::sdk::InstallOptions {
-        xip: expand_tilde(&path),
+        path: expand_tilde(&path),
+        slim: false,
         dry_run: false,
         toolset: None,
         verbose: false,

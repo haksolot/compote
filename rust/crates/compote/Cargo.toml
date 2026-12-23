@@ -68,3 +68,10 @@ tungstenite = "0.30"
 # `compote setup --airdrop`: the Wi-Fi card, on Linux only so far.
 [target.'cfg(target_os = "linux")'.dependencies]
 compote-airdrop = { path = "../compote-airdrop" }
+
+# The room left on the disk (sdk/space.rs). Both were in the lock file already.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }

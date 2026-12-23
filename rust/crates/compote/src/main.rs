@@ -307,24 +307,49 @@ struct NewArgs {
 
 #[derive(Subcommand)]
 enum SdkCommand {
-    /// Install the Darwin SDK from Xcode.xip
+    /// Install the Darwin SDK from Xcode.xip, Xcode.app or a darwin.xtoolsdk
     ///
-    /// Extracts the iOS, iOS Simulator and macOS SDKs and the Swift libraries of Xcode.xip
-    /// (download it from https://developer.apple.com/download/all/?q=Xcode) into compote's
-    /// config directory, without extracting the rest of Xcode.
+    /// Copies the developer files of Xcode (download Xcode.xip from
+    /// https://developer.apple.com/download/all/?q=Xcode) into compote's config directory. An
+    /// SDK that is already installed stays in place until the new one is complete.
     Install {
-        /// Path to Xcode.xip
+        /// Path to Xcode.xip, Xcode.app, or a darwin.xtoolsdk of `compote sdk build`
         path: std::path::PathBuf,
-        /// Read the xip and report what would be installed, writing nothing
+        /// Install a slim SDK, with only the iOS, iOS Simulator and macOS SDKs and the Swift
+        /// libraries. It uses less disk space, but cannot be updated in place
+        #[arg(long)]
+        slim: bool,
+        /// Report what would be installed, writing nothing
         #[arg(long)]
         dry_run: bool,
         /// Directory with bin/ld64.lld (and optionally OpenAppleMacrosServer and plugins/)
-        /// to use instead of the installed Swift toolchain's linker
+        /// to use instead of compote's
         #[arg(long)]
         toolset: Option<std::path::PathBuf>,
         /// List every path left out
         #[arg(short, long)]
         verbose: bool,
+    },
+    /// Build a slim darwin.xtoolsdk from Xcode.xip or Xcode.app, to install elsewhere
+    Build {
+        /// Path to Xcode.xip or Xcode.app
+        path: std::path::PathBuf,
+        /// Directory to write darwin.xtoolsdk in
+        output_dir: std::path::PathBuf,
+        /// The processor of the computers the SDK is for, which run the same system as this one
+        #[arg(long, value_enum, default_value = "auto")]
+        arch: sdk::Arch,
+        /// Directory with bin/ld64.lld (and optionally OpenAppleMacrosServer and plugins/)
+        /// to use instead of compote's
+        #[arg(long)]
+        toolset: Option<std::path::PathBuf>,
+    },
+    /// Update the installed Darwin SDK to this version of compote (not a slim one)
+    Update {
+        /// Directory with bin/ld64.lld (and optionally OpenAppleMacrosServer and plugins/)
+        /// to use instead of compote's
+        #[arg(long)]
+        toolset: Option<std::path::PathBuf>,
     },
     /// Show the installed Darwin SDK
     Status,
@@ -556,15 +581,24 @@ fn main() -> ExitCode {
         Command::Sdk { command } => match command {
             SdkCommand::Install {
                 path,
+                slim,
                 dry_run,
                 toolset,
                 verbose,
             } => sdk::install(&sdk::InstallOptions {
-                xip: path,
+                path,
+                slim,
                 dry_run,
                 toolset,
                 verbose,
             }),
+            SdkCommand::Build {
+                path,
+                output_dir,
+                arch,
+                toolset,
+            } => sdk::build(&path, &output_dir, arch, toolset),
+            SdkCommand::Update { toolset } => sdk::update(toolset.as_deref()),
             SdkCommand::Status => sdk::status(),
             SdkCommand::Remove => sdk::remove(),
         },
