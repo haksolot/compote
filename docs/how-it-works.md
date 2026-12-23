@@ -34,6 +34,20 @@ icon and `AccentColor` are found in either. The app icon is the set `Info.plist`
 can change to. `iconPath` comes before a catalog. The generated Swift symbols are for Xcode
 projects only: use `Image("Logo", bundle: .module)`.
 
+iOS reads `Assets.car` in processes of its own, outside the app, so a wrong file harms the whole
+phone. On 23 December 2026 one of compote's stopped iOS 27.3's icon service in a loop, and every
+icon went until the app was removed. The list of an icon's sizes had the device beside the index
+of each size; CoreUI reads both as one number, which did not fit where it goes, and aborts. The
+list is now as Apple's `actool` writes it, and two things watch over it:
+
+- compote reads back each `Assets.car` before writing it, and stops the build when it breaks a
+  rule kept by 25 catalogs of iOS apps made with `actool`
+  (`rust/crates/compote/src/build/assets/check.rs`).
+- `scripts/check-assets-car.sh`, run by CI on macOS, has Apple's own CoreUI look up icons, images
+  and colours in catalogs compiled by compote. The file that crashed the iPhone must crash it.
+
+compote still refuses catalogs that have content until that check has passed on a Mac.
+
 ### Metal shaders
 
 compote compiles `.metal` files with Apple's own compiler, which Apple publishes for Windows.

@@ -145,7 +145,7 @@ pub fn compile(set: &Set) -> Result<Option<Icon>> {
         phone: Vec::new(),
         pad: Vec::new(),
     };
-    let mut found: BTreeSet<(u16, u16, Tenths)> = BTreeSet::new();
+    let mut found: BTreeSet<(u16, Tenths)> = BTreeSet::new();
     for ((device, size, scale, appearance), source) in &sizes {
         let side = (size * u32::from(*scale)).div_ceil(10);
         let bitmap = &source.bitmap;
@@ -163,7 +163,7 @@ pub fn compile(set: &Set) -> Result<Option<Icon>> {
             &resized
         };
         icon.add(*device, *size, *scale, *appearance, &source.file, bitmap)?;
-        found.insert((*device, *scale, *size));
+        found.insert((*device, *size));
     }
     for (appearance, master) in &masters {
         let mut drawn: BTreeMap<u32, Bitmap> = BTreeMap::new();
@@ -181,7 +181,7 @@ pub fn compile(set: &Set) -> Result<Option<Icon>> {
                     .entry(side)
                     .or_insert_with(|| image::shrink(&master.bitmap, side));
                 icon.add(*device, *size, *scale, *appearance, &master.file, bitmap)?;
-                found.insert((*device, *scale, *size));
+                found.insert((*device, *size));
             }
         }
         let side = STORE / 10;
@@ -198,23 +198,20 @@ pub fn compile(set: &Set) -> Result<Option<Icon>> {
             &master.file,
             &store,
         )?;
-        found.insert((idiom::MARKETING, 1, STORE));
+        found.insert((idiom::MARKETING, STORE));
     }
 
-    // The sizes there are, for each device and scale.
-    let mut groups: BTreeMap<(u16, u16), Vec<(u32, u16)>> = BTreeMap::new();
-    for (device, scale, size) in found {
+    // The sizes there are for each device, at any scale: CoreUI asks for them at the scale 1.
+    let mut groups: BTreeMap<u16, Vec<(u32, u16)>> = BTreeMap::new();
+    for (device, size) in found {
         let number = index(size).context("an icon size without a number")?;
-        groups
-            .entry((device, scale))
-            .or_default()
-            .push((size / 10, number));
+        groups.entry(device).or_default().push((size / 10, number));
     }
-    for ((device, scale), sizes) in groups {
+    for (device, sizes) in groups {
         let slot = Slot {
             name: &icon.name,
             idiom: device,
-            scale,
+            scale: 1,
             appearance: Appearance::Any,
             file: &icon.name,
         };

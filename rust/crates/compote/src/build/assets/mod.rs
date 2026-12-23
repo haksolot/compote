@@ -7,6 +7,7 @@
 mod bom;
 mod car;
 mod catalog;
+mod check;
 mod icon;
 mod image;
 mod symbol_names;
@@ -48,7 +49,8 @@ impl Compiled {
     pub fn write(&self, bundle: &Path) -> Result<Vec<PathBuf>> {
         // On iOS 27.3 an Assets.car of ours, with an app icon, aborted iconservicesagent in a
         // loop as soon as it was sent to the iPhone: no app kept its icon, and the home screen
-        // froze until the app was removed. None leaves compote before that is understood.
+        // froze until the app was removed. The cause is fixed (`Rendition::icon_sizes`), but none
+        // leaves compote before Apple's CoreUI has read one: scripts/check-assets-car.sh.
         if self.car.is_some() && !cfg!(test) {
             bail!(
                 "compote can't compile asset catalogs for a device yet: the Assets.car it writes \
@@ -171,7 +173,12 @@ pub fn compile(catalogs: &[Catalog], options: &Options) -> Result<Compiled> {
     let car = if renditions.is_empty() {
         None
     } else {
-        Some(car::write(renditions, options.deployment_target)?)
+        let car = car::write(renditions, options.deployment_target)?;
+        check::check(&car).context(
+            "The Assets.car compote made could stop a process of iOS, and was not written: \
+             please report it",
+        )?;
+        Some(car)
     };
     Ok(Compiled { car, files, info })
 }
