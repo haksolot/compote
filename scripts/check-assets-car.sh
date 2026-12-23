@@ -45,15 +45,23 @@ what() {
   esac
 }
 
-echo "== the same catalog compiled by actool"
-mkdir "$work/apple"
-xcrun actool --compile "$work/apple" --platform iphoneos --minimum-deployment-target 17.0 \
-  --target-device iphone --target-device ipad --app-icon AppIcon --include-all-app-icons \
-  --output-partial-info-plist "$work/apple/Info.plist" "$work/samples/all.xcassets" >"$work/actool.txt" ||
-  { cat "$work/actool.txt"; exit 1; }
-run "$work/apple/Assets.car" "${all[@]}" >"$work/apple.txt"
-cat "$work/apple.txt"
-[ "$code" = 0 ] || fail "actool's catalog exits with $code: this check asks for too much"
+echo "== the same catalogs compiled by actool"
+# Its Assets.car for the sample $1, in $work/apple-$1. What CoreUI says of it is in apple-$1.txt.
+apple() {
+  mkdir "$work/apple-$1"
+  xcrun actool --compile "$work/apple-$1" --platform iphoneos --minimum-deployment-target 17.0 \
+    --target-device iphone --target-device ipad --app-icon AppIcon --include-all-app-icons \
+    --output-partial-info-plist "$work/apple-$1/Info.plist" "$work/samples/$1.xcassets" \
+    >"$work/actool.txt" || { cat "$work/actool.txt"; exit 1; }
+  # shellcheck disable=SC2046 # a list
+  run "$work/apple-$1/Assets.car" $(what "$1") >"$work/apple-$1.txt"
+  cat "$work/apple-$1.txt"
+  [ "$code" = 0 ] || fail "$1: actool's catalog exits with $code: this check asks for too much"
+}
+for name in icon variants alternates all; do
+  echo "== $name, by actool"
+  apple "$name"
+done
 
 count=0
 for car in "$work"/samples/*.car; do
@@ -66,10 +74,10 @@ for car in "$work"/samples/*.car; do
   cat "$work/ours.txt"
   [ "$code" = 0 ] || fail "$name: CoreUI exits with $code"
   # The same icons in light, dark and tinted as from actool's catalog of the same images.
-  if [ "$name" = all ]; then
-    [ "$(grep -c '^look' "$work/apple.txt")" = 12 ] || fail "actool's catalog has not 12 looks"
-    diff <(grep '^look' "$work/apple.txt") <(grep '^look' "$work/ours.txt") ||
-      fail "all: the icons are not those of actool's catalog"
+  if [ -e "$work/apple-$name.txt" ]; then
+    grep -q '^look' "$work/apple-$name.txt" || fail "$name: actool's catalog has no look"
+    diff <(grep '^look' "$work/apple-$name.txt") <(grep '^look' "$work/ours.txt") ||
+      fail "$name: the icons are not those of actool's catalog"
   fi
   if ! assetutil --info "$car" >"$work/info.json" 2>"$work/info.txt"; then
     cat "$work/info.txt"

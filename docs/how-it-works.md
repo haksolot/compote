@@ -46,7 +46,6 @@ list is now as Apple's `actool` writes it, and two things watch over it:
 - `scripts/check-assets-car.sh`, run by CI on macOS, has Apple's own CoreUI look up icons, images
   and colours in catalogs compiled by compote. The file that crashed the iPhone must crash it.
 
-
 ### Metal shaders
 
 compote compiles `.metal` files with Apple's own compiler, which Apple publishes for Windows.

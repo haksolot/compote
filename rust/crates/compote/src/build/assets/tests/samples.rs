@@ -139,10 +139,8 @@ fn writes_the_samples() {
     for (name, fixture, compiled) in all() {
         std::fs::write(out.join(format!("{name}.car")), compiled.car.unwrap()).unwrap();
         // For actool.
-        if name == "all" {
-            let sources = fixture.0.path().join("A.xcassets");
-            copy(&sources, &out.join("all.xcassets"));
-        }
+        let sources = fixture.0.path().join("A.xcassets");
+        copy(&sources, &out.join(format!("{name}.xcassets")));
     }
 }
 
