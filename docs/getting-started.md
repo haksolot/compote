@@ -81,7 +81,8 @@ follow an app that is already running, use `compote logs`; to see its last crash
 
 > [!WARNING]
 > With a free Apple ID, installed apps stop launching after **7 days**. Run `compote dev`
-> again to re-sign and reinstall them.
+> again to re-sign and reinstall them, or let
+> [`compote refresh`](commands.md#refreshing-apps) do it.
 
 ## Going further
 

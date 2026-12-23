@@ -306,6 +306,7 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote launch <app> [-- args…]` | Launch an installed app. `--console` follows it like `compote dev`. |
 | `compote debug [app]` | Debug an app with lldb, the project's by default. See [Debugging](#debugging). |
 | `compote crashes [app]` | List the app's crash reports and show the latest one. |
+| `compote refresh [app…]` | Sign again and reinstall the apps whose signature is about to end. See [Refreshing apps](#refreshing-apps). |
 | `compote uninstall <bundle-id>` | Uninstall an app. |
 | `compote info` | Show the device's name, model, iOS version, battery and storage. See [Device information](#device-information). |
 | `compote photos list` | List the photos and videos on the device. See [Photos and videos](#photos-and-videos). |
@@ -538,6 +539,130 @@ Installing to device: iPhone (Wi-Fi, udid: 00008030-001A2B3C4D5E802E)
 - compote finds the iPhone with mDNS (Bonjour), then remembers its address in `~/.config/compote/devices/<udid>/last-address`. An iPhone that sleeps stops answering mDNS but still answers at that address.
 - `--usb` and `--network` force one transport.
 - If the network blocks mDNS, give the address yourself once: `compote dev --host 192.168.1.18`. compote remembers it. The port defaults to 49152, the port iOS used in our tests; give another one as `192.168.1.18:PORT`.
+
+## Refreshing apps
+
+An app signed with a free Apple account stops opening after 7 days. `compote refresh` signs
+again the apps that compote installed and whose signature ends within a day, and installs them
+over themselves. It builds nothing, and the apps keep their data. An app that is open is closed.
+
+```console
+$ compote refresh
+com.yourname.Hello on iPhone: ends 2026-12-24 09:12
+com.yourname.Notes on iPhone: ends 2026-12-28 18:40
+com.yourname.Hello on iPhone: refreshed, ends 2026-12-30 21:05
+```
+
+| Option | Description |
+|---|---|
+| `[app…]` | Only these apps, by bundle ID or executable name. |
+| `--within <days>` | Refresh the apps whose signature ends within this many days (1 by default). |
+| `--dry-run` | Say what would be done. Reads the devices, changes nothing, doesn't call Apple. |
+
+- What comes back is the app **as you last installed it from this computer**, with `compote
+  dev`, `install` or `debug`. compote keeps a copy of it, so you can build again, clean or
+  delete the project meanwhile. The copy takes the size of the app; it goes when you
+  uninstall the app.
+- Apps installed by a compote without this command, or from another computer, are not known:
+  install them once more. An app installed since from another computer, under the same App ID
+  and with the same executable name, can't be told from yours and would be replaced by your copy.
+- An app you removed from the device is not put back: compote forgets it.
+- It connects only to the devices it installed an app on, over USB or [Wi-Fi](#wi-fi), even if
+  others are plugged in. A device that is absent or locked is left for next time, and the
+  others go on.
+- The apps keep their App IDs, and no new one is registered. If your account no longer has
+  one of them, compote says so: install that app once more.
+- It asks nothing and never logs in. When Apple no longer takes the saved login, it stops and
+  says to run `compote auth login --force`.
+- This command is only in the Rust compote.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Every app that was due is refreshed, or none was. |
+| 1 | An app that was due could not be refreshed: its device was away or locked, for example. |
+| 3 | You must log in again. |
+
+### Refreshing on a timer
+
+`compote refresh` calls neither Apple nor a device while no app is due, so it can run every few
+hours: the device only has to be reachable, and unlocked, at one of them during the last day.
+Pair it [for Wi-Fi](#wi-fi) first. Try the command by hand before you put it on a timer.
+
+**Linux**, with a systemd user timer. `~/.config/systemd/user/compote-refresh.service`:
+
+```ini
+[Unit]
+Description=Refresh the apps compote installed
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/compote refresh
+```
+
+`~/.config/systemd/user/compote-refresh.timer`:
+
+```ini
+[Unit]
+Description=Refresh the apps compote installed, every 4 hours
+
+[Timer]
+OnCalendar=00/4:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now compote-refresh.timer
+journalctl --user -u compote-refresh    # what the last runs said
+```
+
+Correct `ExecStart` if `command -v compote` gives another path. User timers run while you are
+logged in; `loginctl enable-linger` keeps them running after that.
+
+**macOS**, with launchd. `~/Library/LaunchAgents/compote.refresh.plist`, with your own paths:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>compote.refresh</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/you/.local/bin/compote</string>
+    <string>refresh</string>
+  </array>
+  <key>StartInterval</key><integer>14400</integer>
+  <key>StandardOutPath</key><string>/Users/you/Library/Logs/compote-refresh.log</string>
+  <key>StandardErrorPath</key><string>/Users/you/Library/Logs/compote-refresh.log</string>
+</dict>
+</plist>
+```
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/compote.refresh.plist
+launchctl bootout gui/$(id -u)/compote.refresh    # to remove it
+```
+
+**Windows**, with the Task Scheduler, in PowerShell:
+
+```powershell
+$compote = (Get-Command compote).Source
+$log = "$env:LOCALAPPDATA\compote-refresh.log"
+$action = New-ScheduledTaskAction -Execute cmd.exe -Argument "/c `"`"$compote`" refresh >> `"$log`" 2>&1`""
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Hours 4)
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+Register-ScheduledTask -TaskName 'compote refresh' -Action $action -Trigger $trigger -Settings $settings
+
+Get-ScheduledTaskInfo 'compote refresh'      # LastTaskResult is the exit code
+Unregister-ScheduledTask 'compote refresh'   # to remove it
+```
+
+The task runs while you are logged in, and a console window shows for as long as it runs.
 
 ## App IDs of a free account
 

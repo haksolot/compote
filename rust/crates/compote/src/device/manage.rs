@@ -74,7 +74,7 @@ pub fn install(args: InstallArgs) -> Result<bool> {
     };
     match result {
         Ok(()) => {
-            signer.installed();
+            signer.installed(&app);
             println!("\nSuccessfully installed!");
             if args.keep_ipa {
                 super::fetch::keep(&app, args.symbols.as_deref(), device, config)
@@ -172,6 +172,10 @@ pub fn uninstall(args: UninstallArgs) -> Result<()> {
         let app = select(&args.bundle_id, &apps)?.bundle_id.clone();
         link.uninstall(&app).await?;
         println!("Uninstalled {app}.");
+        let store = crate::refresh::store::Store::new(&crate::paths::config_directory()?);
+        if let Err(error) = store.forget(&device.udid, &app) {
+            eprintln!("warning: compote still has a copy of it: {error:#}");
+        }
         Ok(())
     })
 }

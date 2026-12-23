@@ -222,7 +222,10 @@ impl Session {
         link.install(&app, install_progress)
             .await
             .map_err(|error| signer.explain_install(error))?;
-        signer.installed();
+        {
+            let (signer, app) = (signer.clone(), app.clone());
+            off_runtime(move || signer.installed(&app)).await;
+        }
         eprintln!("\rInstalled.          ");
         Ok(bundle_id)
     }

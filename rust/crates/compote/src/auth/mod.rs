@@ -40,7 +40,39 @@ pub const MACHINE_NAME: &str = "compote";
 
 /// Turns an isideload report into an anyhow error, keeping its whole chain.
 fn report(error: Report) -> anyhow::Error {
-    anyhow!("{error}")
+    match login_refused(&error) {
+        true => LoginRefused(error.to_string()).into(),
+        false => anyhow!("{error}"),
+    }
+}
+
+/// Apple no longer takes the saved login: only logging in again helps.
+#[derive(Debug)]
+pub struct LoginRefused(String);
+
+impl std::fmt::Display for LoginRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LoginRefused {}
+
+/// Apple's code for "Your session has expired. Please log in."
+const SESSION_EXPIRED: i64 = 1100;
+
+fn login_refused(error: &Report) -> bool {
+    error.iter_reports().any(|node| {
+        let refused = match node.downcast_current_context::<SideloadError>() {
+            Some(SideloadError::DeveloperError(code, _)) => *code == SESSION_EXPIRED,
+            Some(SideloadError::AuthWithMessage(..)) => true,
+            _ => false,
+        };
+        let status = node
+            .downcast_current_context::<reqwest::Error>()
+            .and_then(|error| error.status());
+        refused || status == Some(reqwest::StatusCode::UNAUTHORIZED)
+    })
 }
 
 /// isideload's storage, as files under `<config>/isideload`: the Anisette provisioning
@@ -337,9 +369,9 @@ impl Developer {
         let team = teams
             .into_iter()
             .find(|t| t.team_id == token.team_id)
-            .context(
-                "The team saved with your login is no longer available. Log in again with `compote auth login`.",
-            )?;
+            .ok_or_else(|| LoginRefused(
+                "The team saved with your login is no longer available. Log in again with `compote auth login`.".into(),
+            ))?;
         Ok(Self {
             session,
             team,
@@ -488,6 +520,24 @@ mod tests {
         assert_eq!(developer_error(&error.into_dynamic()), Some(APP_ID_LIMIT));
         let other = Report::new_sendsync(std::io::Error::other("9120")).into_dynamic();
         assert_eq!(developer_error(&other), None);
+    }
+
+    #[test]
+    fn a_refused_login_is_told_from_other_errors() {
+        use rootcause::prelude::ResultExt;
+        let error = |error: SideloadError| {
+            let result: Result<(), Report> = Err(Report::new_sendsync(error).into_dynamic());
+            let error = result
+                .context("Failed to list developer teams")
+                .unwrap_err();
+            report(error.into_dynamic()).context("more")
+        };
+        let expired = SideloadError::DeveloperError(1100, "Your session has expired.".into());
+        assert!(error(expired).is::<LoginRefused>());
+        let limit = SideloadError::DeveloperError(APP_ID_LIMIT, "limit".into());
+        assert!(!error(limit).is::<LoginRefused>());
+        let network = Report::new_sendsync(std::io::Error::other("no route")).into_dynamic();
+        assert!(!report(network).is::<LoginRefused>());
     }
 
     #[test]
