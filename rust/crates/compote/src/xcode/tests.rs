@@ -310,3 +310,27 @@ fn a_generated_project_reads_back_as_the_app_it_describes() {
     let widget = info::generate(&plan.units[0].settings, &sdk, false).unwrap();
     assert_eq!(widget["CFBundleVersion"].as_string(), Some("7"));
 }
+
+#[test]
+fn a_generated_project_stays_in_compote() {
+    use super::generate::{Bundle, write};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    for name in ["../../../escaped", "..", "a/b", "C:x"] {
+        let bundle = Bundle {
+            product: name.into(),
+            bundle_id: "com.example.app".into(),
+            is_extension: false,
+            info: plist::Dictionary::new(),
+            resources: Vec::new(),
+            entitlements: None,
+        };
+        let result = write(&root, "17.0", &[bundle]);
+        let beside: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(beside.len(), 1, "{name}: {beside:?}");
+        let error = result.expect_err("it should have been refused").to_string();
+        assert!(error.contains(name), "{error}");
+    }
+}

@@ -6,6 +6,8 @@ mod compile;
 mod filetype;
 mod flags;
 pub mod generate;
+#[cfg(test)]
+mod hostile;
 mod info;
 mod packages;
 mod pbxproj;
@@ -22,7 +24,7 @@ use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 
 use crate::build::sdk::DarwinSdk;
-use crate::build::{BuildResult, sign_ad_hoc};
+use crate::build::{BuildResult, guard, sign_ad_hoc};
 use compile::Builder;
 use plan::{Kind, Layout, Plan};
 
@@ -62,13 +64,22 @@ pub fn find(directory: &Path) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-/// Builds the app of `container` into `<root>/compote/<Product>.app`.
-pub fn build(root: &Path, container: &Path, options: &Options) -> Result<BuildResult> {
-    let sdk = DarwinSdk::installed()?;
+/// A planned build, whose directories are ready.
+struct Prepared {
+    plan: Plan,
+    layout: Layout,
+    /// `compote/.compote-tmp/xcode/<configuration>`.
+    directory: PathBuf,
+    arch: String,
+}
+
+/// Plans the build, then removes the bundles of the last one: they are made again each time,
+/// and what is compiled stays.
+fn prepare(root: &Path, container: &Path, options: &Options, sdk: &DarwinSdk) -> Result<Prepared> {
     let arch = options.triple.split('-').next().unwrap_or("arm64");
     let configuration = if options.release { "Release" } else { "Debug" };
-    let output_dir = root.join("compote");
-    let directory = output_dir
+    let directory = root
+        .join("compote")
         .join(".compote-tmp")
         .join("xcode")
         .join(configuration);
@@ -82,7 +93,7 @@ pub fn build(root: &Path, container: &Path, options: &Options) -> Result<BuildRe
         configuration,
         arch,
         scripts: options.scripts,
-        sdk: &sdk,
+        sdk,
         layout: &layout,
     })?;
     for unit in &plan.units {
@@ -97,16 +108,31 @@ pub fn build(root: &Path, container: &Path, options: &Options) -> Result<BuildRe
     }
     warn_not_embedded(&plan);
 
-    // Bundles are made again each time; what is compiled stays.
+    // The project may have brought a compote/ of its own.
+    let swiftpm = directory.join("Packages/.build");
+    guard::output(root, &directory, Some(&swiftpm))?;
     std::fs::create_dir_all(&layout.products)?;
     std::fs::create_dir_all(&layout.intermediates)?;
     for unit in plan.units.iter().filter(|u| u.kind.is_bundle()) {
-        let bundle = layout.products.join(&unit.product);
-        if bundle.exists() {
-            std::fs::remove_dir_all(&bundle)
-                .with_context(|| format!("Could not remove {}", bundle.display()))?;
-        }
+        guard::remove_directory(&layout.products, &layout.products.join(&unit.product))?;
     }
+    Ok(Prepared {
+        plan,
+        layout,
+        directory,
+        arch: arch.to_owned(),
+    })
+}
+
+/// Builds the app of `container` into `<root>/compote/<Product>.app`.
+pub fn build(root: &Path, container: &Path, options: &Options) -> Result<BuildResult> {
+    let sdk = DarwinSdk::installed()?;
+    let Prepared {
+        plan,
+        layout,
+        directory,
+        arch,
+    } = prepare(root, container, options, &sdk)?;
 
     // Compiling the SDK's modules takes minutes: once for every project.
     let module_cache = compote_anisette::compote_cache_directory()
@@ -138,7 +164,7 @@ pub fn build(root: &Path, container: &Path, options: &Options) -> Result<BuildRe
         packages: &packages,
         layout: &layout,
         module_cache: &module_cache,
-        arch,
+        arch: &arch,
         scripts: options.scripts,
         verbose: options.verbose,
     };
@@ -148,11 +174,8 @@ pub fn build(root: &Path, container: &Path, options: &Options) -> Result<BuildRe
 
     let app = &plan.units[plan.app];
     let built = layout.products.join(&app.product);
-    let output = output_dir.join(&app.product);
-    if output.exists() {
-        std::fs::remove_dir_all(&output)
-            .with_context(|| format!("Could not remove {}", output.display()))?;
-    }
+    let output = root.join("compote").join(&app.product);
+    guard::remove_directory(&root.join("compote"), &output)?;
     crate::build::copy_recursively(&built, &output)?;
     sign(&plan, &output, &directory)?;
     let info = plist::Value::from_file(output.join("Info.plist"))?;
@@ -208,6 +231,7 @@ fn sign(plan: &Plan, app: &Path, temporary: &Path) -> Result<()> {
                 let value = plist::Value::from_file(&path)
                     .with_context(|| format!("Could not read {path} (CODE_SIGN_ENTITLEMENTS)"))?;
                 let file = temporary.join(format!("{name}.entitlements"));
+                guard::inside(temporary, &file)?;
                 info::expand(value, &unit.settings).to_file_xml(&file)?;
                 Some(file)
             }

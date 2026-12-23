@@ -5,6 +5,7 @@
 //! toolchain and the installed Darwin SDK, assembles `compote/<Product>.app` and signs it ad hoc.
 
 pub mod config;
+pub mod guard;
 pub mod infoplist;
 pub mod sdk;
 pub mod swiftpm;
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use config::Config;
+pub use guard::copy_recursively;
 use infoplist::{BundleKind, InfoInput};
 use sdk::DarwinSdk;
 use swiftpm::{PackageDescription, SwiftBuild, WrapperTarget};
@@ -185,6 +187,10 @@ impl Project {
                 extra_info: plist::Dictionary::new(),
             });
         }
+        // Each becomes a file name in the app, and the app's is removed before a build.
+        for plan in &plans {
+            guard::plain_name("A product of the package", &plan.product.name)?;
+        }
         Ok(plans)
     }
 }
@@ -231,6 +237,11 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     // Stable paths keep SwiftPM's incremental state reusable across builds.
     let output_dir = project.root.join("compote");
     let tmp = output_dir.join(".compote-tmp");
+    let stage = tmp.join("stage");
+    for name in ["stage", "swift-sdks", "pack"] {
+        let swiftpm = tmp.join("pack/.build");
+        guard::output(&project.root, &tmp.join(name), Some(&swiftpm))?;
+    }
     let swift_sdks = sdk.write_swift_sdk(&tmp.join("swift-sdks"), triple, None)?;
     let wrapper_dir = tmp.join("pack");
     let targets: Vec<WrapperTarget> = plans
@@ -261,10 +272,7 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     let bin = swift_build.bin_path()?;
 
     // Assemble in a staging directory, then move the finished app into place.
-    let stage = tmp.join("stage");
-    if stage.exists() {
-        std::fs::remove_dir_all(&stage)?;
-    }
+    guard::remove_directory(&tmp, &stage)?;
     std::fs::create_dir_all(&stage)?;
     let app_plan = &plans[0];
     let app_dir = stage.join(format!("{}.app", app_plan.product.name));
@@ -303,10 +311,7 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     }
 
     let output = output_dir.join(app_dir.file_name().unwrap());
-    if output.exists() {
-        std::fs::remove_dir_all(&output)
-            .with_context(|| format!("Could not remove {}", output.display()))?;
-    }
+    guard::remove_directory(&output_dir, &output)?;
     std::fs::rename(&app_dir, &output)?;
     Ok(BuildResult {
         app: output,
@@ -382,6 +387,7 @@ fn assemble(
 
     // Executable.
     let built = bin.join(plan.target_name());
+    guard::plain_name("CFBundleExecutable", &info.executable)?;
     let executable = dir.join(&info.executable);
     std::fs::copy(&built, &executable)
         .with_context(|| format!("Could not copy {}", built.display()))?;
@@ -410,23 +416,11 @@ fn assemble(
 
     // SwiftPM resource bundles of the targets this bundle links.
     for bundle in package.resource_bundles(&plan.product) {
+        guard::plain_name("A resource bundle of the package", &bundle)?;
         let source = bin.join(&bundle);
         if source.is_dir() {
             copy_recursively(&source, &dir.join(&bundle))?;
         }
-    }
-    Ok(())
-}
-
-pub fn copy_recursively(source: &Path, destination: &Path) -> Result<()> {
-    if source.is_dir() {
-        std::fs::create_dir_all(destination)?;
-        for entry in std::fs::read_dir(source)? {
-            let entry = entry?;
-            copy_recursively(&entry.path(), &destination.join(entry.file_name()))?;
-        }
-    } else {
-        std::fs::copy(source, destination)?;
     }
     Ok(())
 }
@@ -509,4 +503,89 @@ fn with_signing_permissions(dir: &Path, body: impl FnOnce() -> Result<()>) -> Re
 #[cfg(not(unix))]
 fn with_signing_permissions(_dir: &Path, body: impl FnOnce() -> Result<()>) -> Result<()> {
     body()
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+
+    fn description(package: &str, product: &str) -> PackageDescription {
+        let json = serde_json::json!({
+            "name": package,
+            "products": [{"name": product, "targets": ["T"], "type": {"library": ["automatic"]}}],
+            "targets": [{"name": "T", "type": "regular", "dependencies": [],
+                         "resources": [{"path": "r", "rule": {"copy": {}}}]}],
+        });
+        PackageDescription::parse(json.to_string().as_bytes()).unwrap()
+    }
+
+    fn project(root: &Path, info: &str) -> Project {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(root.join("Package.swift"), "").unwrap();
+        std::fs::write(
+            root.join("compote.yml"),
+            format!("version: 1\nbundleID: com.example.app\n{info}"),
+        )
+        .unwrap();
+        Project::discover(root, None).unwrap()
+    }
+
+    #[test]
+    fn product_names_of_a_package_are_plain() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path(), "");
+        for name in ["../../victim", "C:x", "a\\b", "..", "nul"] {
+            let error = match project.plans(&description("P", name)) {
+                Ok(_) => panic!("{name} should have been refused"),
+                Err(error) => error.to_string(),
+            };
+            assert!(error.contains(name), "{error}");
+        }
+    }
+
+    /// Assembles an app in `dir/a/b/App.app`; gives what appeared in `dir/a` beside `b`.
+    fn assembled(package: &str, info: &str) -> (Result<()>, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let sdk = sdk::tests::fake_sdk(&dir.path().join("sdk"));
+        let project = project(&dir.path().join("project"), info);
+        let description = description(package, "App");
+        let bin = dir.path().join("x/y/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("App-App"), "binary").unwrap();
+        let bundle = bin.join(format!("{package}_T.bundle"));
+        std::fs::create_dir_all(bundle).unwrap();
+        let app = dir.path().join("a/b/App.app");
+        let result = project.plans(&description).and_then(|plans| {
+            assemble(
+                &project,
+                &description,
+                &sdk,
+                &plans[0],
+                &app,
+                &bin,
+                "17.0",
+                "arm64",
+            )
+        });
+        let escaped = std::fs::read_dir(dir.path().join("a"))
+            .into_iter()
+            .flatten()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "b")
+            .collect();
+        (result, escaped)
+    }
+
+    #[test]
+    fn an_app_of_a_package_is_written_in_its_bundle_only() {
+        assembled("P", "").0.unwrap();
+        for (package, info) in [
+            ("../../P", ""),
+            ("P", "info:\n  CFBundleExecutable: ../../escaped\n"),
+        ] {
+            let (result, escaped) = assembled(package, info);
+            assert!(escaped.is_empty(), "written outside: {escaped:?}");
+            assert!(result.is_err(), "{package} {info} should have been refused");
+        }
+    }
 }

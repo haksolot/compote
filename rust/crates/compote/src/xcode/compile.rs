@@ -17,7 +17,7 @@ use super::plan::{Kind, Layout, Plan, Unit, is_compiled};
 use super::project::{Input, Location, Phase, PhaseKind, normalize};
 use super::{Scripts, info};
 use crate::build::sdk::{DarwinSdk, write_if_changed};
-use crate::build::{copy_recursively, infoplist, set_executable};
+use crate::build::{copy_recursively, guard, infoplist, set_executable};
 use crate::toolchain::Swift;
 
 pub struct Builder<'a> {
@@ -48,7 +48,8 @@ impl Builder<'_> {
             wrapper: self.layout.products.join(&unit.product),
             written: BTreeSet::new(),
         };
-        std::fs::create_dir_all(self.temporary(unit))?;
+        self.guard(&self.derived(unit))?;
+        self.guard(&state.wrapper)?;
         std::fs::create_dir_all(self.derived(unit))?;
         if unit.kind.is_bundle() {
             std::fs::create_dir_all(&state.wrapper)?;
@@ -80,6 +81,16 @@ impl Builder<'_> {
             bail!("Target {} has no source files to build.", unit.target.name);
         }
         Ok(())
+    }
+
+    /// Checked before writing or removing where a name of the project leads.
+    fn guard(&self, path: &Path) -> Result<()> {
+        let zone = if path.starts_with(&self.layout.intermediates) {
+            &self.layout.intermediates
+        } else {
+            &self.layout.products
+        };
+        guard::inside(zone, path)
     }
 
     fn temporary(&self, unit: &Unit) -> PathBuf {
@@ -166,6 +177,7 @@ impl Builder<'_> {
                 continue;
             };
             if let Some(path) = input.path() {
+                self.guard(&directory.join(&input.name))?;
                 std::fs::create_dir_all(&directory)?;
                 place(path, &directory.join(&input.name))?;
             }
@@ -175,6 +187,7 @@ impl Builder<'_> {
         }
         let map = self.module_map(unit)?;
         let framework = self.underlying(unit).join(&unit.product);
+        self.guard(&framework)?;
         std::fs::create_dir_all(framework.join("Modules"))?;
         write_if_changed(&framework.join("Modules/module.modulemap"), map.as_bytes())?;
         for folder in ["Headers", "PrivateHeaders"] {
@@ -389,6 +402,7 @@ impl Builder<'_> {
             _ => return Ok(objects),
         };
         let directory = modules.join(format!("{module}.swiftmodule"));
+        self.guard(&directory)?;
         std::fs::create_dir_all(&directory)?;
         place(
             &built_module,
@@ -532,6 +546,7 @@ impl Builder<'_> {
         }
         if unit.kind == Kind::StaticLibrary {
             let output = self.layout.products.join(&unit.product);
+            self.guard(&output)?;
             if output.exists() {
                 std::fs::remove_file(&output)?;
             }
@@ -550,6 +565,7 @@ impl Builder<'_> {
         let resources = self.sdk.swift_resources();
         let exe = std::env::consts::EXE_SUFFIX;
         let output = state.wrapper.join(self.executable(unit));
+        self.guard(&output)?;
         let mut arguments: Vec<String> = vec![
             "-target".into(),
             self.target_triple(unit),
@@ -715,8 +731,8 @@ impl Builder<'_> {
     // MARK: Resources and copies
 
     fn resources(&self, unit: &Unit, phase: &Phase, state: &mut State) -> Result<()> {
-        let info = unit.settings.string("INFOPLIST_FILE");
-        let info = normalize(Path::new(&flags::from_root(&unit.settings, &info)));
+        let file = unit.settings.string("INFOPLIST_FILE");
+        let info = normalize(Path::new(&flags::from_root(&unit.settings, &file)));
         for input in &phase.inputs {
             let source = match &input.location {
                 Location::File(path) => path.clone(),
@@ -726,7 +742,7 @@ impl Builder<'_> {
                     .join(&self.dependency(unit, id)?.product),
                 _ => bail!("{} is not a resource", input.name),
             };
-            if source == info {
+            if !file.is_empty() && source == info {
                 println!(
                     "warning: {}: {} is the target's Info.plist and is not copied as a resource too.",
                     unit.target.name, input.name
@@ -744,7 +760,9 @@ impl Builder<'_> {
             if let Some(region) = &input.region {
                 to.push(format!("{region}.lproj"));
             }
-            state.copy(&source, &to.join(&input.name), unit)?;
+            let to = to.join(&input.name);
+            self.guard(&to)?;
+            state.copy(&source, &to, unit)?;
         }
         Ok(())
     }
@@ -799,6 +817,7 @@ impl Builder<'_> {
                 to.push(format!("{region}.lproj"));
             }
             let to = to.join(name);
+            self.guard(&to)?;
             state.copy(&source, &to, unit)?;
             if input.attributes.iter().any(|a| a == "RemoveHeadersOnCopy")
                 || source.extension().is_some_and(|e| e == "framework")
@@ -841,7 +860,10 @@ impl Builder<'_> {
             return Ok(());
         }
         println!("Running script '{}' of {}", phase.name, unit.target.name);
-        let file = self.temporary(unit).join(format!("Script-{}.sh", phase.id));
+        let file = self
+            .temporary(unit)
+            .join(format!("Script-{}.sh", guard::directory_name(&phase.id)));
+        self.guard(&file)?;
         std::fs::write(&file, script)?;
         let shell = if shell.is_empty() { "/bin/sh" } else { shell };
         let program = find_shell(shell).with_context(|| {

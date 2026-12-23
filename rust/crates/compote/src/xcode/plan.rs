@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use super::project::{Dependency, Location, PhaseKind, Project, Target, normalize};
 use super::settings::{Scope, Settings};
 use super::{Scripts, assets, filetype, scheme};
+use crate::build::guard;
 use crate::build::sdk::{self, DarwinSdk};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,8 +315,8 @@ impl Planner<'_> {
             Kind::StaticLibrary => "EXECUTABLE_NAME",
             _ => "WRAPPER_NAME",
         });
-        if kind != Kind::Aggregate && settings.string("PRODUCT_NAME").is_empty() {
-            bail!("Target {} has an empty PRODUCT_NAME.", target.name);
+        if kind != Kind::Aggregate {
+            check_names(&target, kind, &settings)?;
         }
         Ok(Unit {
             target,
@@ -340,8 +341,8 @@ impl Planner<'_> {
         let temporary = request
             .layout
             .intermediates
-            .join(project.name())
-            .join(&target.name);
+            .join(guard::directory_name(&project.name()))
+            .join(guard::directory_name(&target.name));
         for (name, value) in [
             ("ACTION", "build".to_owned()),
             ("ARCHS", request.arch.to_owned()),
@@ -474,8 +475,51 @@ impl Planner<'_> {
             );
         }
         s.set("SDKROOT", path(&sdk.sdk_dir));
+        // Where compote writes is not the project's to say.
+        let products = path(&request.layout.products);
+        for name in [
+            "BUILT_PRODUCTS_DIR",
+            "CONFIGURATION_BUILD_DIR",
+            "SYMROOT",
+            "TARGET_BUILD_DIR",
+        ] {
+            s.set(name, products.clone());
+        }
+        s.set("OBJROOT", path(&request.layout.intermediates));
+        s.set("TARGET_TEMP_DIR", path(&temporary));
+        s.set("DERIVED_FILE_DIR", path(&temporary.join("DerivedSources")));
         Ok(s)
     }
+}
+
+/// Refuses the names that become files unless each is one plain file name.
+fn check_names(target: &Target, kind: Kind, settings: &Settings) -> Result<()> {
+    let mut names = vec!["PRODUCT_NAME"];
+    if kind.is_bundle() {
+        names.push("WRAPPER_NAME");
+    }
+    if kind != Kind::Bundle {
+        names.extend(["EXECUTABLE_NAME", "PRODUCT_MODULE_NAME"]);
+        if !settings
+            .string("SWIFT_OBJC_INTERFACE_HEADER_NAME")
+            .is_empty()
+        {
+            names.push("SWIFT_OBJC_INTERFACE_HEADER_NAME");
+        }
+    }
+    for name in names {
+        let what = format!("Target {}: the build setting {name}", target.name);
+        guard::plain_name(&what, &settings.string(name))?;
+    }
+    // The app is moved to compote/, beside what else is there: only over another app.
+    let wrapper = settings.string("WRAPPER_NAME");
+    if kind == Kind::App && !wrapper.ends_with(".app") {
+        bail!(
+            "Target {}: the build setting WRAPPER_NAME is '{wrapper}', and an app's must end with .app.",
+            target.name
+        );
+    }
+    Ok(())
 }
 
 fn kind(target: &Target) -> Result<Kind> {
@@ -586,6 +630,12 @@ impl Plan {
                     _ => {}
                 }
                 for input in &phase.inputs {
+                    if let Some(path) = input.path()
+                        && let Err(error) = guard::plain_name("a file of the project", &input.name)
+                    {
+                        problems.push(format!("{name}: {}: {error}", path.display()));
+                        continue;
+                    }
                     if input.path().is_some_and(|p| !p.exists()) {
                         problems.push(format!(
                             "{name}: {} is in the project but not on the disk",

@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::plan::{Kind, Plan};
 use super::project::{PackageProduct, PackageSource};
+use crate::build::guard;
 use crate::build::sdk::{DarwinSdk, write_if_changed};
 use crate::build::swiftpm::{PackageDescription, SwiftBuild, swift_string};
 use crate::toolchain::Swift;
@@ -180,6 +181,7 @@ pub fn build(plan: &Plan, request: &Request) -> Result<Packages> {
         manifest(&deployment_target, &sources, &images)?.as_bytes(),
     )?;
     for (name, _) in &images {
+        guard::inside(directory, &directory.join(name))?;
         std::fs::create_dir_all(directory.join(name))?;
         write_if_changed(
             &directory.join(name).join("Packages.swift"),
@@ -374,6 +376,7 @@ impl Packages {
                     "The package resource bundle {name} holds {found}, which needs a compiler of Xcode's that compote does not have."
                 );
             }
+            guard::inside(bundle, &bundle.join(&name))?;
             crate::build::copy_recursively(&entry.path(), &bundle.join(&name))?;
         }
         Ok(())

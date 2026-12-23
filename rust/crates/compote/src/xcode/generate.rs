@@ -10,6 +10,7 @@ use plist::{Dictionary, Value};
 use sha2::{Digest, Sha256};
 
 use super::pbxproj::{self, Dict, Node};
+use crate::build::guard;
 use crate::build::infoplist::plist_setting;
 use crate::build::sdk::write_if_changed;
 
@@ -470,7 +471,17 @@ pub fn write(root: &Path, deployment_target: &str, bundles: &[Bundle]) -> Result
     let output = root.join("compote");
     let directory = output.join(".compote-tmp");
     for bundle in bundles {
+        guard::plain_name("A product of the package", &bundle.product)?;
+    }
+    for path in [
+        directory.join(format!("{}.xcodeproj", app.product)),
+        output.join(format!("{}.xcworkspace", app.product)),
+    ] {
+        guard::output(root, &path, None)?;
+    }
+    for bundle in bundles {
         let sources = directory.join(&bundle.product);
+        guard::output(root, &sources, None)?;
         std::fs::create_dir_all(&sources)?;
         write_if_changed(&sources.join("empty.c"), b"// leave this file empty\n")?;
         Value::Dictionary(bundle.info.clone()).to_file_xml(sources.join("Info.plist"))?;
