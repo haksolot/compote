@@ -126,6 +126,15 @@ Unlock the iPhone and run the command again.
 
 ## Apple account limits
 
-Free Apple IDs are limited by Apple to 3 sideloaded apps per device and 10 App IDs
-created per 7 days. If you hit these limits, uninstall apps you no longer use, wait,
-or use a paid Apple Developer account.
+A free Apple ID is enough to run your apps on your devices, within Apple's limits, which are
+the same with Xcode:
+
+- **10 new App IDs in 7 days.** An app takes one, and each of its extensions another. Past
+  that, Apple answers error 9120. compote then offers to sign the app under an App ID it made
+  before: see [App IDs of a free account](commands.md#app-ids-of-a-free-account).
+- **3 apps on a device**, all tools together; extensions don't count. Past that, iOS refuses
+  to install. Remove one with `compote uninstall <bundle ID>`, which deletes its data.
+- **7 days per signature.** The app then stops launching: run `compote dev` or
+  `compote install` again.
+
+A paid Apple Developer account goes well beyond them.
