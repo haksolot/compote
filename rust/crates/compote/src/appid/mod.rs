@@ -7,6 +7,7 @@
 pub mod cli;
 pub mod limits;
 pub mod offer;
+pub mod store;
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +21,7 @@ use isideload::dev::developer_session::{AppId, ListAppIdsResponse};
 
 use crate::auth;
 use cli::{AppIdArgs, OWN};
+use store::Choices;
 
 /// What compote asks Apple about App IDs. A fake answers in the tests.
 pub trait Apple {
@@ -181,6 +183,7 @@ pub struct Placement {
 pub async fn place(
     apple: &mut impl Apple,
     person: &mut impl Person,
+    choices: &mut Choices,
     request: &Request<'_>,
 ) -> Result<Placement> {
     let mut account = apple.list().await?;
@@ -189,7 +192,19 @@ pub async fn place(
         None | Some(OWN) => None,
         Some(wanted) => Some(named(wanted, &account, request)?),
     };
-    let mut names = chosen.clone().unwrap_or_else(|| own.clone());
+    let app = short(&own[0]);
+    let mut names = match &chosen {
+        Some(names) => names.clone(),
+        None if request.args.app_id.is_some() => own.clone(),
+        None => usual(&account, choices, request),
+    };
+    if chosen.is_none() && names != own {
+        person.say(&format!(
+            "Signing {app} under the App ID {}, as you chose (compote app-id forget {app} undoes it).",
+            short(&names[0])
+        ));
+    }
+    let mut remember = request.args.remember_app_id;
     if let Some(limit) = register(apple, person, request, &mut account, &names).await? {
         if chosen.is_some() {
             return Err(Refused(format!(
@@ -199,6 +214,28 @@ pub async fn place(
             .into());
         }
         names = choose(person, &account, request, &limit)?;
+        let answer = person.ask(&format!(
+            "Use {} for {app} this once, or each time you sign it with this account? [once/always] (once) ",
+            short(&names[0])
+        ))?;
+        remember = matches!(answer.to_lowercase().as_str(), "a" | "always");
+    }
+    if remember && names == own {
+        choices.forget(app)?;
+    } else if remember {
+        let by_bundle = request
+            .bundles
+            .iter()
+            .map(|b| short(&b.original).to_owned());
+        choices.remember(
+            request.team,
+            app,
+            by_bundle.zip(names.iter().cloned()).collect(),
+        )?;
+        person.say(&format!(
+            "Remembered in {}, outside the project. compote app-id forget {app} undoes it.",
+            choices.path().display()
+        ));
     }
     Ok(Placement {
         ids: resolved(&account, &names),
@@ -209,6 +246,23 @@ pub async fn place(
 const PLAN: &str = "compote app-id plan <app>";
 
 const OTHER_DEVICES: &str = "Other devices may still have an app under that App ID: installing this one there would replace it, with its data.";
+
+/// The identifiers an app is signed under when nothing else is asked: those the user chose for
+/// it, else its own.
+fn usual(account: &ListAppIdsResponse, choices: &Choices, request: &Request<'_>) -> Vec<String> {
+    let own = request.own();
+    let Some(chosen) = choices.remembered(request.team, short(&own[0])) else {
+        return own;
+    };
+    let Some(base) = chosen.get(short(&own[0])) else {
+        return own;
+    };
+    let assigned = offer::assign(base, account, request);
+    let bundles = request.bundles.iter().zip(assigned);
+    bundles
+        .map(|(bundle, name)| chosen.get(short(&bundle.original)).cloned().unwrap_or(name))
+        .collect()
+}
 
 /// The identifiers under the App ID given with `--app-id`.
 fn named(wanted: &str, account: &ListAppIdsResponse, request: &Request<'_>) -> Result<Vec<String>> {
@@ -261,14 +315,17 @@ fn choose(
 }
 
 /// What signing the app would do, from what Apple and the device say. Changes nothing.
-pub fn plan(account: &ListAppIdsResponse, request: &Request<'_>) -> String {
-    let own = request.own();
+pub fn plan(account: &ListAppIdsResponse, choices: &Choices, request: &Request<'_>) -> String {
+    let own = usual(account, choices, request);
     let missing = missing(account, &own);
     let mut lines = vec![format!(
         "This app needs {} App ID{}:",
         own.len(),
         limits::plural(own.len())
     )];
+    if own != request.own() {
+        lines[0].push_str(" You chose them; compote app-id forget goes back to its own.");
+    }
     for name in &own {
         let state = match missing.contains(name) {
             true => "would be new",

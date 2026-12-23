@@ -8,7 +8,9 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow};
 use compote_sign::{BundleSigning, Identity};
 
-use crate::appid::{self, Bundle, Destination, Terminal, cli::AppIdArgs, limits, offer};
+use crate::appid::{
+    self, Bundle, Destination, Terminal, cli::AppIdArgs, limits, offer, store::Choices,
+};
 use crate::auth::{self, Developer};
 
 /// The bundle ID of the bundle at `dir`, as its Info.plist has it.
@@ -56,6 +58,7 @@ pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -
     let config = crate::paths::config_directory()?;
     let token = auth::token::saved(&config)?;
     let bundles = appid::bundles(app)?;
+    let mut choices = Choices::load(&config)?;
     let runtime = auth::runtime()?;
     runtime.block_on(async {
         let mut developer = Developer::restore(&config, &token).await?;
@@ -73,7 +76,7 @@ pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -
             args,
         };
         // Before the certificate, which may ask to revoke another.
-        let placement = appid::place(&mut developer, &mut Terminal, &request).await?;
+        let placement = appid::place(&mut developer, &mut Terminal, &mut choices, &request).await?;
         eprintln!("Fetching the development certificate...");
         let identity = developer.certificate(confirm_revocation).await?;
         let mut plan = BTreeMap::new();

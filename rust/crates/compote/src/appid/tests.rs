@@ -112,7 +112,10 @@ pub fn phone(ids: &[&str]) -> Destination {
 }
 
 fn request<'a>(bundles: &'a [Bundle], destination: Option<&'a Destination>) -> Request<'a> {
-    static NONE: AppIdArgs = AppIdArgs { app_id: None };
+    static NONE: AppIdArgs = AppIdArgs {
+        app_id: None,
+        remember_app_id: false,
+    };
     Request {
         team: TEAM,
         bundles,
@@ -124,7 +127,17 @@ fn request<'a>(bundles: &'a [Bundle], destination: Option<&'a Destination>) -> R
 fn under(app_id: &str) -> AppIdArgs {
     AppIdArgs {
         app_id: Some(app_id.into()),
+        ..Default::default()
     }
+}
+
+/// [`place`], with nothing chosen before.
+async fn place_new(
+    apple: &mut FakeApple,
+    person: &mut FakePerson,
+    request: &Request<'_>,
+) -> Result<Placement> {
+    place(apple, person, &mut Choices::default(), request).await
 }
 
 fn names(placement: &Placement) -> Vec<&str> {
@@ -139,7 +152,7 @@ fn names(placement: &Placement) -> Vec<&str> {
 async fn registers_only_what_the_account_lacks() {
     let bundles = app(&["dev.you.Hello", "dev.you.Hello.Widget"]);
     let mut apple = apple(&["dev.you.Hello"], None, 5);
-    let ids = place(
+    let ids = place_new(
         &mut apple,
         &mut FakePerson::default(),
         &request(&bundles, None),
@@ -155,7 +168,7 @@ async fn registers_only_what_the_account_lacks() {
 async fn the_last_app_id_is_not_spent_on_half_an_app() {
     let bundles = app(&["dev.you.Hello", "dev.you.Hello.Widget"]);
     let mut apple = apple(&[], Some((10, 1)), 1);
-    let error = place(
+    let error = place_new(
         &mut apple,
         &mut FakePerson::default(),
         &request(&bundles, None),
@@ -176,7 +189,7 @@ async fn the_last_app_id_is_not_spent_on_half_an_app() {
 async fn without_a_count_the_refusal_says_what_was_made() {
     let bundles = app(&["dev.you.Hello", "dev.you.Hello.Widget"]);
     let mut apple = apple(&[], None, 1);
-    let text = place(
+    let text = place_new(
         &mut apple,
         &mut FakePerson::default(),
         &request(&bundles, None),
@@ -215,7 +228,7 @@ async fn a_full_device_is_said_before_app_ids_are_spent() {
     let bundles = app(&["dev.you.Hello"]);
     let phone = phone(&["dev.a", "dev.b", "dev.c"]);
     let mut full = apple(&[], Some((10, 4)), 4);
-    let text = place(
+    let text = place_new(
         &mut full,
         &mut FakePerson::default(),
         &request(&bundles, Some(&phone)),
@@ -230,18 +243,22 @@ async fn a_full_device_is_said_before_app_ids_are_spent() {
     // Said yes to, or only updating an app that is there.
     let mut person = answering(&["y"]);
     let request_new = request(&bundles, Some(&phone));
-    place(&mut full, &mut person, &request_new).await.unwrap();
+    place_new(&mut full, &mut person, &request_new)
+        .await
+        .unwrap();
     let update = app(&["dev.a"]);
     let mut account = apple(&["dev.a"], Some((10, 4)), 4);
     let mut nobody = FakePerson::default();
-    place(&mut account, &mut nobody, &request(&update, Some(&phone)))
+    place_new(&mut account, &mut nobody, &request(&update, Some(&phone)))
         .await
         .unwrap();
     assert_eq!(nobody.seen, "");
 
     // An account whose App IDs aren't counted isn't taken for a free one.
     let mut paid = apple(&[], None, 4);
-    place(&mut paid, &mut nobody, &request_new).await.unwrap();
+    place_new(&mut paid, &mut nobody, &request_new)
+        .await
+        .unwrap();
 }
 
 #[test]
@@ -281,8 +298,8 @@ async fn at_the_limit_the_user_chooses_among_the_unused_ones_of_compote() {
     mine.name = "My own".into();
     apple.account.app_ids.push(mine);
     let phone = phone(&["dev.Old"]);
-    let mut person = answering(&["1"]);
-    let placement = place(&mut apple, &mut person, &request(&bundles, Some(&phone)))
+    let mut person = answering(&["1", ""]);
+    let placement = place_new(&mut apple, &mut person, &request(&bundles, Some(&phone)))
         .await
         .unwrap();
     assert!(placement.reused);
@@ -309,7 +326,7 @@ async fn at_the_limit_the_user_chooses_among_the_unused_ones_of_compote() {
 async fn compote_never_chooses_by_itself() {
     let bundles = app(&["dev.you.Hello"]);
     let mut apple = apple(&["dev.Old"], Some((10, 0)), 0);
-    let text = place(
+    let text = place_new(
         &mut apple,
         &mut FakePerson::default(),
         &request(&bundles, None),
@@ -320,7 +337,7 @@ async fn compote_never_chooses_by_itself() {
     assert!(text.contains("pass --app-id <App ID>"), "{text}");
     assert!(text.contains("[1] dev.Old"), "{text}");
     for answer in ["", "0", "2", "x"] {
-        let error = place(
+        let error = place_new(
             &mut apple,
             &mut answering(&[answer]),
             &request(&bundles, None),
@@ -344,7 +361,7 @@ async fn app_id_names_one_that_compote_made() {
             args: &args,
             ..request(&bundles, None)
         };
-        let placement = place(&mut account, nobody, &request).await.unwrap();
+        let placement = place_new(&mut account, nobody, &request).await.unwrap();
         assert_eq!(names(&placement), ["dev.Old", "dev.Old.Widget"]);
     }
     for refused in ["dev.Lone", "dev.Missing"] {
@@ -353,7 +370,7 @@ async fn app_id_names_one_that_compote_made() {
             args: &args,
             ..request(&bundles, None)
         };
-        assert!(place(&mut account, nobody, &request).await.is_err());
+        assert!(place_new(&mut account, nobody, &request).await.is_err());
     }
 }
 
@@ -366,7 +383,7 @@ fn a_plan_says_what_is_needed_and_offered() {
         0,
     )
     .account;
-    let text = plan(&account, &request(&bundles, None));
+    let text = plan(&account, &Choices::default(), &request(&bundles, None));
     assert!(text.contains("dev.you.Hello: registered already"), "{text}");
     assert!(
         text.contains("dev.you.Hello.Widget: would be new"),
@@ -400,7 +417,7 @@ fn capabilities_are_compared_before_and_after_the_choice() {
     account.app_ids[0]
         .features
         .insert("push".into(), false.into());
-    let text = plan(&account, &request(&bundles, None));
+    let text = plan(&account, &Choices::default(), &request(&bundles, None));
     assert!(
         text.contains(
             "dev.Old: lacks aps-environment; Apple's list doesn't say if it has com.apple.new-thing"
@@ -421,4 +438,59 @@ fn capabilities_are_compared_before_and_after_the_choice() {
     let mut keys: Vec<_> = kept.keys().cloned().collect();
     keys.sort();
     assert_eq!(keys, ["aps-environment", "get-task-allow"]);
+}
+
+#[tokio::test]
+async fn a_choice_is_remembered_for_the_app_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut choices = Choices::load(dir.path()).unwrap();
+    let bundles = app(&HELLO);
+    let mut account = apple(&["dev.Old", "dev.Old.Face"], Some((10, 0)), 0);
+    let plain = request(&bundles, None);
+
+    let mut once = answering(&["1", "once"]);
+    place(&mut account, &mut once, &mut choices, &plain)
+        .await
+        .unwrap();
+    assert!(!choices.path().exists());
+
+    let mut always = answering(&["1", "always"]);
+    place(&mut account, &mut always, &mut choices, &plain)
+        .await
+        .unwrap();
+    assert!(
+        always
+            .seen
+            .contains("compote app-id forget dev.you.Hello undoes it")
+    );
+
+    // From then on nobody is asked, and the plan says so.
+    let mut choices = Choices::load(dir.path()).unwrap();
+    let mut nobody = FakePerson::default();
+    let placement = place(&mut account, &mut nobody, &mut choices, &plain)
+        .await
+        .unwrap();
+    assert_eq!(names(&placement), ["dev.Old", "dev.Old.Face"]);
+    assert!(nobody.seen.contains("under the App ID dev.Old"));
+    let text = plan(&account.account, &choices, &plain);
+    assert!(text.contains("You chose them"), "{text}");
+    assert!(text.contains("would register nothing"), "{text}");
+
+    // --app-id own is for once, and with --remember-app-id for good.
+    let mut own = apple(&["dev.Old", "dev.Old.Face"], None, 9);
+    for remember_app_id in [false, true] {
+        let args = AppIdArgs {
+            app_id: Some(OWN.into()),
+            remember_app_id,
+        };
+        let request = Request {
+            args: &args,
+            ..request(&bundles, None)
+        };
+        let placement = place(&mut own, &mut nobody, &mut choices, &request)
+            .await
+            .unwrap();
+        assert!(!placement.reused);
+        assert_eq!(choices.all().count(), usize::from(!remember_app_id));
+    }
 }
