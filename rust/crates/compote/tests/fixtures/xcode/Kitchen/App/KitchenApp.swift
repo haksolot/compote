@@ -2,6 +2,7 @@ import CPantry
 import Mixed
 import Pantry
 import SwiftUI
+import UIKit
 
 @main
 struct KitchenApp: App {
@@ -9,6 +10,8 @@ struct KitchenApp: App {
         WindowGroup { ContentView() }
     }
 }
+
+func found(_ asset: Any?) -> String { asset == nil ? "missing" : "found" }
 
 /// One line per part of the project, so that a missing one shows.
 @MainActor func report() -> [String] {
@@ -19,6 +22,7 @@ struct KitchenApp: App {
         "Pantry: \(Pantry.shelf) / \(cpantry_count())",
         "Condition: \(condition)",
         "Setting: \(Bundle.main.object(forInfoDictionaryKey: "KitchenSetting") as? String ?? "missing")",
+        "Catalogs: \(found(UIImage(resource: .pan))) / \(found(UIColor.tile)) / \(found(MixedGreeting.bowl)) / \(found(Pantry.jar))",
         "Localized: \(NSLocalizedString("greeting", comment: ""))",
         "Script: \((try? String(contentsOf: Bundle.main.bundleURL.appending(path: "script.txt"), encoding: .utf8)) ?? "not run")",
     ]

@@ -58,20 +58,7 @@ pub struct Installed {
 
 impl Link {
     pub async fn installed(&mut self, bundle_id: &str) -> Result<Installed> {
-        let mut proxy = match self {
-            Link::Usb(provider) => InstallationProxyClient::connect(provider).await?,
-            Link::Wifi { handle, handshake } => {
-                InstallationProxyClient::connect_rsd(handle, handshake).await?
-            }
-        };
-        let apps = proxy
-            .get_apps(Some("User"), Some(vec![bundle_id.to_owned()]))
-            .await
-            .with_context(|| format!("looking for {bundle_id}"))?;
-        let info = apps
-            .get(bundle_id)
-            .and_then(|info| info.as_dictionary())
-            .with_context(|| format!("{bundle_id} is not installed"))?;
+        let info = self.app_info(bundle_id).await?;
         let path = |key: &str| {
             info.get(key)
                 .and_then(|v| v.as_string())
@@ -82,6 +69,23 @@ impl Link {
             bundle: path("Path")?,
             data: path("Container")?,
         })
+    }
+
+    /// What installation_proxy says of the user app `bundle_id`.
+    pub(crate) async fn app_info(&mut self, bundle_id: &str) -> Result<plist::Dictionary> {
+        let mut proxy = match self {
+            Link::Usb(provider) => InstallationProxyClient::connect(provider).await?,
+            Link::Wifi { handle, handshake } => {
+                InstallationProxyClient::connect_rsd(handle, handshake).await?
+            }
+        };
+        let mut apps = proxy
+            .get_apps(Some("User"), Some(vec![bundle_id.to_owned()]))
+            .await
+            .with_context(|| format!("looking for {bundle_id}"))?;
+        apps.remove(bundle_id)
+            .and_then(|info| info.into_dictionary())
+            .with_context(|| format!("{bundle_id} is not installed"))
     }
 
     pub(crate) async fn container(&mut self, bundle_id: &str) -> Result<Afc> {

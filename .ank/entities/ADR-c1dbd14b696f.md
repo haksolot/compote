@@ -5,15 +5,20 @@ slug: compote-s-device-protocols-become-its-own-rust-l
 title: compote's device protocols become its own Rust library, replacing idevice piece by piece
 created: 2026-12-21T23:54:52Z
 author: seanl@sean-laptop
-status: proposed
+status: accepted
 scope:
   - rust/crates/compote-device/**
   - rust/Cargo.toml
 constraint: |
   Each Apple device protocol compote uses (usbmux, lockdown and pairing, RemoteXPC/RSD, AFC, installation_proxy, the image mounter, debugserver, syslog and crash reports) moves from idevice into compote's own crate, one protocol at a time and only with tests against a fake peer and a check on a real device, until compote depends on no idevice; until then idevice stays pinned, and a fix it lacks is a patch in vendor/ with its upstream issue named.
 amends: [ADR-b2dec362e62b]
+ratified: 7a4860a835a1
+anchor: 86cb729839577341517a30c7d8d8bf981c1bc5cf
+verified:
+  - by: seanl@sean-laptop
+    at: 2026-12-23T02:02:27Z
 schema: 4
-version: 1
+version: 2
 ---
 
 Context: Sean asked on 2026-12-22 that compote become its own Rust library in time, after TASK-273d had to vendor and patch idevice 0.1.68 to fix an AFC panic (upstream issue jkcoxson/idevice#155). ADR-4d50 already asks compote to need nothing installed beside it; TASK-26e3 already writes compote's own usbmux. This ADR extends that to every protocol compote-device speaks.

@@ -33,10 +33,10 @@ resources:
 | `scheme` | string | Xcode scheme to build, for Xcode projects. Overridden by `--scheme`. |
 | `infoPath` | string | `Info.plist` whose keys are merged into the generated one. |
 | `entitlementsPath` | string | Entitlements file to sign the app with. |
-| `iconPath` | string | App icon. Must be a `.png`. |
+| `iconPath` | string | App icon. Must be a `.png`. Comes before the app icon of an asset catalog. |
 | `displayName` | string | Name shown under the app icon (`CFBundleDisplayName`). |
 | `info` | dictionary | Info.plist keys, written in YAML. Take precedence over `infoPath`. |
-| `resources` | list of strings | Files or folders copied into the app bundle. |
+| `resources` | list of strings | Files or folders copied into the app bundle. Asset catalogs (`.xcassets`) are compiled, and `.metal` files too, into the app's `default.metallib`. |
 | `extensions` | list | App extensions (widgets, share extensions, …). See below. |
 | `environments` | dictionary | Variants of the app, such as dev and prod. See [Environments](#environments). |
 | `defaultEnvironment` | string | Environment used when `--env` isn't given. |

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use super::llvm::{download, unpack_checked};
+use super::llvm::{cache_name, download, host, unpack_checked};
 
 pub const VERSION: &str = "1.4.1";
 /// The releases `oam-<version>` are under it.
@@ -79,26 +79,32 @@ fn server_name(windows: bool) -> &'static str {
 }
 
 /// The pinned archive built for this machine, if the release has one.
-pub fn for_host() -> Option<&'static Archive> {
-    let host = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+#[cfg(test)]
+fn for_host() -> Option<&'static Archive> {
+    for_arch(std::env::consts::ARCH)
+}
+
+/// The pinned archive built for this system on `arch`, if the release has one.
+pub fn for_arch(arch: &str) -> Option<&'static Archive> {
+    let host = host(arch);
     ARCHIVES
         .iter()
         .find(|archive| archive.host == host && archive.sha256.is_some())
 }
 
 /// `<cache>/oam-<version>`, kept across SDK installs.
-pub fn directory() -> Result<PathBuf> {
+fn directory(archive: &Archive) -> Result<PathBuf> {
     let cache = compote_anisette::compote_cache_directory()
         .context("Could not find compote's cache directory")?;
-    Ok(cache.join(format!("oam-{VERSION}")))
+    Ok(cache.join(cache_name(format!("oam-{VERSION}"), archive.host)))
 }
 
-/// The directory with this host's server, downloaded and checked first if it is not there.
+/// The directory with that host's server, downloaded and checked first if it is not there.
 pub fn ensure(archive: &Archive) -> Result<PathBuf> {
     let sha256 = archive
         .sha256
         .with_context(|| format!("{} is not pinned", archive.name()))?;
-    let dir = directory()?;
+    let dir = directory(archive)?;
     let complete = archive.files().iter().all(|file| dir.join(file).is_file());
     let stamp = std::fs::read_to_string(dir.join(".sha256"));
     if complete && stamp.is_ok_and(|s| s.trim() == sha256) {

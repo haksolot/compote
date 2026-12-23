@@ -5,6 +5,7 @@
 
 pub mod capture;
 pub mod crash;
+pub mod debug;
 pub mod fetch;
 pub mod info;
 pub mod manage;

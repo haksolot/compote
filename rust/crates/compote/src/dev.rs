@@ -21,6 +21,7 @@ use compote_device::{
     no_events,
 };
 
+use crate::appid::{Destination, Refused, cli::AppIdArgs};
 use crate::build::{self, BuildOptions};
 use crate::device::{self, AppRunner, ConnectionArgs, RunEnd, Target};
 use crate::devsign::{self, Signer};
@@ -32,6 +33,8 @@ pub struct RunArgs {
     connection: ConnectionArgs,
     #[command(flatten)]
     xcode: crate::XcodeArgs,
+    #[command(flatten)]
+    app_ids: AppIdArgs,
     /// Build with configuration
     #[arg(short, long, value_enum, default_value = "debug")]
     configuration: crate::Configuration,
@@ -92,6 +95,42 @@ pub fn run(args: RunArgs) -> Result<bool> {
             None => Ok(true),
         }
     })
+}
+
+/// Signs the built `app` for the device `connection` designates and installs it, for
+/// `compote debug`. Gives the bundle ID it is installed under.
+pub async fn install(
+    connection: &ConnectionArgs,
+    app: PathBuf,
+    app_ids: AppIdArgs,
+    config: &Path,
+) -> Result<(Link, Consent, String)> {
+    let mut session = Session {
+        crash_directory: PathBuf::new(),
+        config: config.to_owned(),
+        args: RunArgs {
+            connection: connection.clone(),
+            xcode: crate::XcodeArgs::default(),
+            app_ids,
+            configuration: crate::Configuration::Debug,
+            verbose: false,
+            environment: None,
+            disable_console: true,
+            enable_console: false,
+            no_launch: false,
+            frameworks: false,
+            watch: false,
+        },
+        target: None,
+        consent: None,
+        link: None,
+        signer: None,
+    };
+    let bundle_id = session.deploy(app).await?;
+    let consent = session.consent()?;
+    session.link().await?;
+    let link = session.link.take().expect("connected above");
+    Ok((link, consent, bundle_id))
 }
 
 /// The app followed after a launch, until it ends or is dropped.
@@ -161,20 +200,29 @@ impl Session {
             Some(signer) if signer.covers(&app)? => signer.clone(),
             _ => {
                 let app = app.clone();
+                let app_ids = self.args.app_ids.clone();
+                let destination = Destination {
+                    udid: target.udid,
+                    name: target.name,
+                    installed: Some(self.link().await?.apps().await?),
+                };
                 let signer = off_runtime(move || {
-                    devsign::prepare(&app, Some((&target.udid, &target.name))).map(Arc::new)
+                    devsign::prepare(&app, Some(destination), &app_ids).map(Arc::new)
                 })
                 .await?;
                 self.signer = Some(signer.clone());
                 signer
             }
         };
-        let signed = app.clone();
-        off_runtime(move || signer.sign(&signed)).await?;
+        let (signed, signing) = (app.clone(), signer.clone());
+        off_runtime(move || signing.sign(&signed)).await?;
         let bundle_id = devsign::bundle_id(&app)?;
 
         let link = self.link().await?;
-        link.install(&app, install_progress).await?;
+        link.install(&app, install_progress)
+            .await
+            .map_err(|error| signer.explain_install(error))?;
+        signer.installed();
         eprintln!("\rInstalled.          ");
         Ok(bundle_id)
     }
@@ -296,7 +344,11 @@ impl Session {
                 Event::Deployed(Ok(None)) => {
                     eprintln!("Watching for changes... (Ctrl-C to stop)");
                 }
-                Event::Deployed(Err(error)) if error.is::<NotAllowed>() => return Err(error),
+                Event::Deployed(Err(error))
+                    if error.is::<NotAllowed>() || error.is::<Refused>() =>
+                {
+                    return Err(error);
+                }
                 Event::Deployed(Err(error)) => {
                     eprintln!("\nError: {}", compote_device::describe_error(&error));
                     eprintln!("Waiting for changes... (Ctrl-C to stop)");

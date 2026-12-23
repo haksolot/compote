@@ -13,11 +13,14 @@ use serde_json::json;
 
 use super::flags::{self, Language};
 use super::packages::Packages;
-use super::plan::{Kind, Layout, Plan, Unit, is_compiled};
+use super::plan::{self, Kind, Layout, Plan, Unit, is_compiled};
 use super::project::{Input, Location, Phase, PhaseKind, normalize};
+use super::settings::is_yes;
 use super::{Scripts, info};
+use crate::build::assets::{self, Catalog};
 use crate::build::sdk::{DarwinSdk, write_if_changed};
 use crate::build::{copy_recursively, guard, infoplist, set_executable};
+use crate::metal::{Metal, compile as shaders};
 use crate::toolchain::Swift;
 
 pub struct Builder<'a> {
@@ -27,6 +30,8 @@ pub struct Builder<'a> {
     pub packages: &'a Packages,
     pub layout: &'a Layout,
     pub module_cache: &'a Path,
+    /// There when a target has shaders.
+    pub metal: Option<&'a Metal>,
     pub arch: &'a str,
     pub scripts: Option<Scripts>,
     pub verbose: bool,
@@ -51,10 +56,15 @@ impl Builder<'_> {
         self.guard(&self.derived(unit))?;
         self.guard(&state.wrapper)?;
         std::fs::create_dir_all(self.derived(unit))?;
+        let catalogs = self.catalogs(unit, &phases)?;
         if unit.kind.is_bundle() {
             std::fs::create_dir_all(&state.wrapper)?;
-            self.write_info(unit, &state.wrapper)?;
+            let assets = self.compile_catalogs(unit, &catalogs)?;
+            state.written.extend(assets.write(&state.wrapper)?);
+            self.write_info(unit, &state.wrapper, &assets)?;
         }
+        self.shaders(unit, &mut state)?;
+        let symbols = self.asset_symbols(unit, &catalogs)?;
         self.headers(unit, &phases, &state)?;
 
         // Phases in their order; the link once everything it takes has been built.
@@ -69,7 +79,9 @@ impl Builder<'_> {
                     self.copy(unit, phase, folder, path, &mut state)?;
                 }
                 PhaseKind::Script { .. } => self.script(unit, phase)?,
-                PhaseKind::Sources => objects.extend(self.sources(unit, phase)?),
+                PhaseKind::Sources => {
+                    objects.extend(self.sources(unit, phase, symbols.as_deref())?);
+                }
                 _ => {}
             }
             if Some(at) == binary {
@@ -117,7 +129,109 @@ impl Builder<'_> {
         )
     }
 
-    fn write_info(&self, unit: &Unit, wrapper: &Path) -> Result<()> {
+    // MARK: Asset catalogs
+
+    fn catalogs(&self, unit: &Unit, phases: &[&Phase]) -> Result<Vec<Catalog>> {
+        let mut paths: Vec<&Path> = Vec::new();
+        for phase in phases {
+            if !matches!(phase.kind, PhaseKind::Resources | PhaseKind::Sources) {
+                continue;
+            }
+            for input in &phase.inputs {
+                if input.file_type == "folder.assetcatalog"
+                    && let Some(path) = input.path()
+                    && !paths.contains(&path)
+                {
+                    paths.push(path);
+                }
+            }
+        }
+        if !paths.is_empty() && !unit.kind.is_bundle() {
+            println!(
+                "warning: {}: a static library has no resources: add its asset catalogs to the app too.",
+                unit.target.name
+            );
+        }
+        paths.into_iter().map(Catalog::load).collect()
+    }
+
+    fn compile_catalogs(&self, unit: &Unit, catalogs: &[Catalog]) -> Result<assets::Compiled> {
+        if catalogs.is_empty() {
+            return Ok(assets::Compiled::default());
+        }
+        let setting = |name: &str| {
+            Some(
+                unit.settings
+                    .string(&format!("ASSETCATALOG_COMPILER_{name}")),
+            )
+            .filter(|v| !v.is_empty())
+        };
+        // Only an app has an icon on the home screen.
+        let icon = setting("APPICON_NAME").filter(|_| unit.kind == Kind::App);
+        let alternate_icons = if icon.is_none() {
+            Vec::new()
+        } else if unit
+            .settings
+            .bool("ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS")
+        {
+            assets::icon_names(catalogs)
+        } else {
+            unit.settings
+                .list("ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES")
+        };
+        let colors = [
+            ("NSAccentColorName", "GLOBAL_ACCENT_COLOR_NAME"),
+            (
+                "NSWidgetBackgroundColorName",
+                "WIDGET_BACKGROUND_COLOR_NAME",
+            ),
+        ];
+        assets::compile(
+            catalogs,
+            &assets::Options {
+                deployment_target: &unit.settings.string("IPHONEOS_DEPLOYMENT_TARGET"),
+                icon: icon.as_deref(),
+                alternate_icons,
+                colors: colors
+                    .into_iter()
+                    .filter_map(|(key, name)| Some((key, setting(name)?)))
+                    .collect(),
+            },
+        )
+        .with_context(|| {
+            format!(
+                "Could not compile the asset catalogs of {}",
+                unit.target.name
+            )
+        })
+    }
+
+    /// Writes the source that gives assets a name in Swift; gives its path.
+    fn asset_symbols(&self, unit: &Unit, catalogs: &[Catalog]) -> Result<Option<PathBuf>> {
+        let on = |name: &str| {
+            let value = unit
+                .settings
+                .string(&format!("ASSETCATALOG_COMPILER_GENERATE_{name}"));
+            value.is_empty() || is_yes(&value)
+        };
+        if !unit.kind.is_bundle() || !on("ASSET_SYMBOLS") {
+            return Ok(None);
+        }
+        let target = unit.settings.string("IPHONEOS_DEPLOYMENT_TARGET");
+        let major = target.split('.').next().and_then(|v| v.parse::<u32>().ok());
+        let options = assets::symbols::Options {
+            extensions: on("SWIFT_ASSET_SYMBOL_EXTENSIONS"),
+            backwards: major.is_some_and(|v| v < 17),
+        };
+        let Some(source) = assets::symbols::swift(catalogs, &options) else {
+            return Ok(None);
+        };
+        let path = self.derived(unit).join("GeneratedAssetSymbols.swift");
+        write_if_changed(&path, source.as_bytes())?;
+        Ok(Some(path))
+    }
+
+    fn write_info(&self, unit: &Unit, wrapper: &Path, assets: &assets::Compiled) -> Result<()> {
         let settings = &unit.settings;
         if settings.string("INFOPLIST_FILE").is_empty() && !settings.bool("GENERATE_INFOPLIST_FILE")
         {
@@ -129,7 +243,8 @@ impl Builder<'_> {
                 unit.target.name
             );
         }
-        let plist = info::generate(settings, self.sdk, unit.kind == Kind::App)?;
+        let mut plist = info::generate(settings, self.sdk, unit.kind == Kind::App)?;
+        assets.merge_info(&mut plist);
         if unit.kind == Kind::App && !plist.contains_key("CFBundleIdentifier") {
             bail!(
                 "Target {} has no bundle identifier: set PRODUCT_BUNDLE_IDENTIFIER in its build settings.",
@@ -141,6 +256,58 @@ impl Builder<'_> {
         }
         plist::Value::Dictionary(plist).to_file_binary(wrapper.join("Info.plist"))?;
         Ok(())
+    }
+
+    // MARK: Metal
+
+    /// Compiles the target's shaders into the library `ShaderLibrary.default` and
+    /// `makeDefaultLibrary()` load.
+    fn shaders(&self, unit: &Unit, state: &mut State) -> Result<()> {
+        let mut sources = Vec::new();
+        for input in plan::shaders(unit) {
+            let Some(path) = input.path() else { continue };
+            let flags = unit.settings.expand(&input.flags);
+            let flags: Vec<String> = flags.split_whitespace().map(str::to_owned).collect();
+            shaders::check_flags(&input.name, &flags)?;
+            sources.push(shaders::Source {
+                path: path.to_owned(),
+                flags,
+            });
+        }
+        if sources.is_empty() {
+            return Ok(());
+        }
+        if !unit.kind.is_bundle() {
+            println!(
+                "warning: {}: a static library has no resources: its Metal shaders are left out, add them to the app.",
+                unit.target.name
+            );
+            return Ok(());
+        }
+        let metal = self
+            .metal
+            .context("the Metal compiler was not looked for")?;
+        let mut compiler_flags = flags::metal(&unit.settings)?;
+        let products = unix(&self.layout.products);
+        compiler_flags.extend([format!("-I{products}/include"), format!("-F{products}")]);
+        let library = shaders::compile(
+            metal,
+            &shaders::Job {
+                name: &unit.target.name,
+                sources: &sources,
+                deployment_target: &unit.settings.string("IPHONEOS_DEPLOYMENT_TARGET"),
+                sdk: &self.sdk.sdk_dir,
+                compiler_flags,
+                linker_flags: flags::metal_link(&unit.settings)?,
+                directory: &self.temporary(unit).join("Metal"),
+                zone: &self.layout.intermediates,
+                root: Path::new(&unit.settings.string("SRCROOT")),
+            },
+        )?;
+        let name = format!("{}.metallib", unit.settings.string(plan::METAL_LIBRARY));
+        let to = state.wrapper.join(name);
+        self.guard(&to)?;
+        state.copy(&library, &to, unit)
     }
 
     // MARK: Headers and modules
@@ -263,7 +430,7 @@ impl Builder<'_> {
 
     // MARK: Sources
 
-    fn sources(&self, unit: &Unit, phase: &Phase) -> Result<Vec<PathBuf>> {
+    fn sources(&self, unit: &Unit, phase: &Phase, symbols: Option<&Path>) -> Result<Vec<PathBuf>> {
         let inputs: Vec<(&Input, &Path)> = phase
             .inputs
             .iter()
@@ -277,7 +444,7 @@ impl Builder<'_> {
         let mut objects = Vec::new();
         // Swift first: Objective-C imports the header it generates.
         if !swift.is_empty() {
-            let files: Vec<&Path> = swift.iter().map(|(_, p)| *p).collect();
+            let files: Vec<&Path> = swift.iter().map(|(_, p)| *p).chain(symbols).collect();
             objects.extend(self.compile_swift(unit, &files, &search)?);
         }
         if !clang.is_empty() {
@@ -654,7 +821,11 @@ impl Builder<'_> {
         self.run(command, &format!("Could not link {}", unit.target.name))?;
         set_executable(&output)?;
         if matches!(unit.kind, Kind::App | Kind::Extension) {
-            self.packages.copy_resources(&output, &state.wrapper)?;
+            self.packages.copy_resources(
+                &output,
+                &state.wrapper,
+                &unit.settings.string("IPHONEOS_DEPLOYMENT_TARGET"),
+            )?;
         }
         Ok(())
     }
@@ -749,11 +920,8 @@ impl Builder<'_> {
                 );
                 continue;
             }
+            // Compiled before the phases.
             if input.file_type == "folder.assetcatalog" {
-                println!(
-                    "note: {}: {} is empty and is left out of the app.",
-                    unit.target.name, input.name
-                );
                 continue;
             }
             let mut to = state.wrapper.clone();
@@ -833,8 +1001,11 @@ impl Builder<'_> {
                 && to.extension().is_some_and(|e| e == "framework")
                 && unit.kind == Kind::App
             {
-                self.packages
-                    .copy_resources(&to.join(stem), &state.wrapper)?;
+                self.packages.copy_resources(
+                    &to.join(stem),
+                    &state.wrapper,
+                    &unit.settings.string("IPHONEOS_DEPLOYMENT_TARGET"),
+                )?;
             }
         }
         Ok(())
@@ -960,7 +1131,7 @@ fn umbrella(unit: &Unit) -> String {
     format!("{}.h", unit.settings.string("PRODUCT_NAME"))
 }
 
-fn jobs() -> usize {
+pub(crate) fn jobs() -> usize {
     std::thread::available_parallelism().map_or(2, usize::from)
 }
 
@@ -969,7 +1140,7 @@ fn parent(path: &Path) -> String {
 }
 
 /// A path with `/`, which the tools take on Windows too, and need in response files.
-fn unix(path: &Path) -> String {
+pub(crate) fn unix(path: &Path) -> String {
     let text = path.to_string_lossy();
     if cfg!(windows) {
         text.replace('\\', "/")
@@ -979,7 +1150,7 @@ fn unix(path: &Path) -> String {
 }
 
 /// An argument in a response file.
-fn quoted(argument: &str) -> String {
+pub(crate) fn quoted(argument: &str) -> String {
     format!(
         "\"{}\"",
         argument.replace('\\', "\\\\").replace('"', "\\\"")
@@ -1004,7 +1175,7 @@ fn place(source: &Path, to: &Path) -> Result<()> {
 }
 
 /// Whether an object was made by the same command from files that have not changed since.
-fn is_current(object: &Path, arguments: &[String]) -> bool {
+pub(crate) fn is_current(object: &Path, arguments: &[String]) -> bool {
     let modified =
         |path: &Path| -> Option<SystemTime> { std::fs::metadata(path).ok()?.modified().ok() };
     let Some(built) = modified(object) else {

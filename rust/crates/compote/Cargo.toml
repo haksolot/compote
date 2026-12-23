@@ -32,6 +32,11 @@ lzxd = "0.2"
 # The MSVC runtime pieces from Microsoft (toolchain/msvc.rs) are VSIX, zip archives.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 ureq = "3"
+# Asset catalogs (build/assets): PNG in, LZFSE out, and SVG images drawn without librsvg. All
+# three are MIT or Apache-2.0. No feature of resvg's: no fonts and no images in an SVG.
+png = "0.18"
+lzfse_rust = "0.2.1"
+resvg = { version = "0.51", default-features = false }
 compote-anisette = { path = "../compote-anisette" }
 # Devices: list, launch, logs, crash reports (ADR-b2de).
 compote-device = { path = "../compote-device" }
@@ -55,12 +60,18 @@ x509-cert = "0.2"
 # program to install (ADR-4d50, ADR-594c).
 notify = "8"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "signal"] }
+# The commands compote debug --dap gives lldb-dap.
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "signal", "process", "io-util", "net"] }
 tungstenite = "0.30"
 
 # `compote setup --airdrop`: the Wi-Fi card, on Linux only so far.
 [target.'cfg(target_os = "linux")'.dependencies]
 compote-airdrop = { path = "../compote-airdrop" }
 
-[dev-dependencies]
-tempfile = "3"
+# The room left on the disk (sdk/space.rs). Both were in the lock file already.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }

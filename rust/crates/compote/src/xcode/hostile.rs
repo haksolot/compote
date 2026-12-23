@@ -22,6 +22,7 @@ struct Hostile {
     /// More objects, and the build phases among them.
     objects: String,
     phases: String,
+    metal: Option<crate::metal::Metal>,
 }
 
 impl Hostile {
@@ -36,6 +37,7 @@ impl Hostile {
             ],
             objects: String::new(),
             phases: String::new(),
+            metal: None,
         };
         std::fs::create_dir_all(this.root()).unwrap();
         std::fs::create_dir_all(this.path("victim/deep")).unwrap();
@@ -66,6 +68,17 @@ impl Hostile {
         self
     }
 
+    /// Adds a shader and a compiler for it. The app then lacks only its code.
+    fn shader(mut self, flags: &str) -> Self {
+        self.objects += &format!(
+            "S = {{ isa = PBXSourcesBuildPhase; files = (SB); }}; SB = {{ isa = PBXBuildFile; fileRef = SF; settings = {{ COMPILER_FLAGS = \"{flags}\"; }}; }}; SF = {{ isa = PBXFileReference; path = Wave.metal; sourceTree = SOURCE_ROOT; }};\n"
+        );
+        self.phases += "S,";
+        std::fs::write(self.root().join("Wave.metal"), "wave").unwrap();
+        self.metal = Some(crate::metal::tests::fake(&self.root().join("compote/tool")));
+        self
+    }
+
     fn write(&self) -> PathBuf {
         let container = self.root().join("App.xcodeproj");
         std::fs::create_dir_all(&container).unwrap();
@@ -81,10 +94,11 @@ impl Hostile {
 P = {{ isa = PBXProject; buildConfigurationList = L; mainGroup = G; targets = (T); }};
 L = {{ isa = XCConfigurationList; buildConfigurations = (C); }};
 C = {{ isa = XCBuildConfiguration; name = Debug; buildSettings = {{ {settings} }}; }};
-G = {{ isa = PBXGroup; children = (F); sourceTree = \"<group>\"; }};
+G = {{ isa = PBXGroup; children = (F, {}); sourceTree = \"<group>\"; }};
 F = {{ isa = PBXFileReference; path = file.txt; sourceTree = \"<group>\"; }};
 T = {{ isa = PBXNativeTarget; name = \"{}\"; productType = \"com.apple.product-type.{}\"; buildPhases = ({}); }};
 {} }}; rootObject = P; }}",
+                if self.metal.is_some() { "SF" } else { "" },
                 self.target.replace('\\', "\\\\"),
                 self.product_type,
                 self.phases,
@@ -145,6 +159,7 @@ T = {{ isa = PBXNativeTarget; name = \"{}\"; productType = \"com.apple.product-t
                 sdk: &sdk,
                 packages: &packages,
                 layout: &prepared.layout,
+                metal: self.metal.as_ref(),
                 module_cache: &prepared.directory.join("cache"),
                 arch: "arm64",
                 scripts: Some(Scripts::Run),
@@ -336,4 +351,41 @@ fn links_deep_in_the_build_directory_are_refused() {
         link(&hostile.path("victim"), &place);
         hostile.refused("is a link");
     }
+}
+
+#[test]
+fn shaders_are_compiled_in_the_bundle_and_nowhere_else() {
+    let library = "compote/.compote-tmp/xcode/Debug/Products/App.app";
+    let good = Hostile::new()
+        .set("MTL_FAST_MATH", "NO")
+        .set("IPHONEOS_DEPLOYMENT_TARGET", "17.0")
+        .shader("-DONE=1");
+    good.refused("has no source files");
+    let built = good.root().join(library).join("default.metallib");
+    assert_eq!(std::fs::read_to_string(built).unwrap(), "LIBAIR(wave)");
+    let runs = crate::metal::tests::runs(good.metal.as_ref().unwrap());
+    for flag in ["-DONE=1", "-fmetal-math-mode=safe", "air64-apple-ios17.0"] {
+        assert!(runs[0].iter().any(|a| a == flag), "{flag}: {runs:?}");
+    }
+    let named = Hostile::new()
+        .set("METAL_LIBRARY_FILE_BASE", "Mine")
+        .shader("");
+    named.refused("has no source files");
+    assert!(named.root().join(library).join("Mine.metallib").is_file());
+
+    for name in [OUT, "a/b", "NUL", ".."] {
+        Hostile::new()
+            .set("METAL_LIBRARY_FILE_BASE", name)
+            .shader("")
+            .refused("METAL_LIBRARY_FILE_BASE");
+    }
+    Hostile::new().shader("-o ../../victim/x").refused("'-o'");
+    Hostile::new()
+        .set("MTL_COMPILER_FLAGS", "-Wp,-MD,../../victim/x")
+        .shader("")
+        .refused("MTL_COMPILER_FLAGS");
+    Hostile::new()
+        .set("MTLLINKER_FLAGS", "-o ../../victim/x")
+        .shader("")
+        .refused("MTLLINKER_FLAGS");
 }

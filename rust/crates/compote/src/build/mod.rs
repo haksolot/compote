@@ -4,16 +4,19 @@
 //! for SwiftPM projects: reads compote.yml, builds the app and its extensions with the Swift
 //! toolchain and the installed Darwin SDK, assembles `compote/<Product>.app` and signs it ad hoc.
 
+pub mod assets;
 pub mod config;
 pub mod guard;
 pub mod infoplist;
 pub mod sdk;
+pub mod shaders;
 pub mod swiftpm;
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use assets::Catalog;
 use config::Config;
 pub use guard::copy_recursively;
 use infoplist::{BundleKind, InfoInput};
@@ -59,6 +62,82 @@ impl BundlePlan {
             BundleKind::App => format!("{}-App", self.product.name),
             BundleKind::Extension => format!("{}-Extension", self.product.name),
         }
+    }
+
+    /// The catalogs of the bundle itself: those of compote.yml's resources and, for an app, the
+    /// icons and the accent color of its packages, which iOS looks for in the app only.
+    fn catalogs(&self, root: &Path, bin: &Path, bundles: &[String]) -> Result<Vec<Catalog>> {
+        let mut out = Vec::new();
+        for path in &self.resources {
+            let path = std::path::absolute(root.join(path))?;
+            if is_catalog(&path) {
+                out.push(Catalog::load(&path)?);
+            }
+        }
+        if self.kind == BundleKind::Extension {
+            for catalog in &mut out {
+                catalog.icons.clear();
+            }
+            return Ok(out);
+        }
+        for bundle in bundles {
+            guard::plain_name("A resource bundle of the package", bundle)?;
+            let directory = bin.join(bundle);
+            if !directory.is_dir() {
+                continue;
+            }
+            for path in catalogs_in(&directory)? {
+                let mut catalog = Catalog::load(&path)?;
+                catalog.images.clear();
+                let has_icons = out.iter().any(|c: &Catalog| !c.icons.is_empty());
+                let has_accent = assets::has_color(&out, ACCENT_COLOR);
+                if has_icons {
+                    catalog.icons.clear();
+                }
+                catalog
+                    .colors
+                    .retain(|c| !has_accent && c.name == ACCENT_COLOR);
+                out.push(catalog);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The app icon to show: the one Info.plist names, `AppIcon`, or the only one.
+    /// `iconPath` in compote.yml comes before any.
+    fn catalog_icon(
+        &self,
+        info: Option<&plist::Dictionary>,
+        catalogs: &[Catalog],
+    ) -> Option<String> {
+        let names = assets::icon_names(catalogs);
+        if self.icon_path.is_some() || names.is_empty() {
+            return None;
+        }
+        let named = self
+            .extra_info
+            .get("CFBundleIconName")
+            .or_else(|| info?.get("CFBundleIconName"))
+            .and_then(plist::Value::as_string);
+        if let Some(name) = named {
+            return Some(name.to_owned());
+        }
+        match names.as_slice() {
+            [only] => Some(only.clone()),
+            _ => Some("AppIcon".to_owned()),
+        }
+    }
+
+    /// The shaders compote.yml lists in the bundle's resources: its own library.
+    fn own_shaders(&self, root: &Path) -> Result<Vec<PathBuf>> {
+        let mut out = Vec::new();
+        for path in &self.resources {
+            let path = std::path::absolute(root.join(path))?;
+            if is_shader(&path) && !out.contains(&path) {
+                out.push(path);
+            }
+        }
+        Ok(out)
     }
 
     /// The Info.plist compote.yml names.
@@ -234,11 +313,25 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
         .clone()
         .unwrap_or_else(|| swiftpm::DEFAULT_IOS_DEPLOYMENT_TARGET.to_owned());
 
+    // Before SwiftPM's build, which takes minutes, when they can't be compiled.
+    let mut shaders = Vec::new();
+    for plan in &plans {
+        shaders.extend(plan.own_shaders(&project.root)?);
+        let of_targets = shaders::of_product(&project.manifest_dir, &package, &plan.product)?;
+        shaders.extend(of_targets.into_iter().flat_map(|b| b.sources));
+    }
+    let metal = match shaders.first() {
+        Some(first) => Some(crate::metal::required(
+            &first.file_name().unwrap_or_default().to_string_lossy(),
+        )?),
+        None => None,
+    };
+
     // Stable paths keep SwiftPM's incremental state reusable across builds.
     let output_dir = project.root.join("compote");
     let tmp = output_dir.join(".compote-tmp");
     let stage = tmp.join("stage");
-    for name in ["stage", "swift-sdks", "pack"] {
+    for name in ["stage", "swift-sdks", "pack", "metal"] {
         let swiftpm = tmp.join("pack/.build");
         guard::output(&project.root, &tmp.join(name), Some(&swiftpm))?;
     }
@@ -274,6 +367,15 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     // Assemble in a staging directory, then move the finished app into place.
     guard::remove_directory(&tmp, &stage)?;
     std::fs::create_dir_all(&stage)?;
+    let metal_dir = tmp.join("metal");
+    std::fs::create_dir_all(&metal_dir)?;
+    let shaders = metal.as_ref().map(|metal| shaders::Compiler {
+        metal,
+        sdk: &sdk.sdk_dir,
+        deployment_target: &deployment_target,
+        directory: &metal_dir,
+        root: &project.root,
+    });
     let app_plan = &plans[0];
     let app_dir = stage.join(format!("{}.app", app_plan.product.name));
     let mut signing = Vec::new();
@@ -290,6 +392,7 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
             &bin,
             &deployment_target,
             arch,
+            shaders.as_ref(),
         )?;
         signing.push((dir, plan.entitlements_path.clone()));
     }
@@ -302,6 +405,7 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
         &bin,
         &deployment_target,
         arch,
+        shaders.as_ref(),
     )?;
     signing.push((app_dir.clone(), app_plan.entitlements_path.clone()));
     // Extensions first, then the app that seals them, as Swift Build orders its CodeSign tasks.
@@ -363,6 +467,7 @@ fn assemble(
     bin: &Path,
     deployment_target: &str,
     arch: &str,
+    shaders: Option<&shaders::Compiler>,
 ) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let base = plan.base_info(&project.root)?;
@@ -371,7 +476,25 @@ fn assemble(
         .as_deref()
         .and_then(|p| Path::new(p).file_name())
         .and_then(|n| n.to_str());
-    let info = infoplist::generate(
+    let bundles: Vec<String> = package.resource_bundles(&plan.product);
+    let catalogs = plan.catalogs(&project.root, bin, &bundles)?;
+    let compiled = assets::compile(
+        &catalogs,
+        &assets::Options {
+            deployment_target,
+            icon: plan.catalog_icon(base.as_ref(), &catalogs).as_deref(),
+            // Without a build setting to choose them, all the others.
+            alternate_icons: match plan.icon_path {
+                None => assets::icon_names(&catalogs),
+                Some(_) => Vec::new(),
+            },
+            colors: assets::has_color(&catalogs, ACCENT_COLOR)
+                .then(|| ("NSAccentColorName", ACCENT_COLOR.to_owned()))
+                .into_iter()
+                .collect(),
+        },
+    )?;
+    let mut info = infoplist::generate(
         InfoInput {
             kind: plan.kind,
             product: &plan.product.name,
@@ -384,6 +507,8 @@ fn assemble(
         },
         sdk,
     )?;
+
+    compiled.merge_info(&mut info.plist);
 
     // Executable.
     let built = bin.join(plan.target_name());
@@ -399,11 +524,13 @@ fn assemble(
         std::fs::write(dir.join("PkgInfo"), infoplist::pkg_info(&info.plist))?;
     }
 
+    compiled.write(dir)?;
+
     // compote.yml resources and icon, copied verbatim (directories included).
     let mut copied = Vec::new();
     for path in plan.resources.iter().chain(plan.icon_path.iter()) {
         let source = std::path::absolute(project.root.join(path))?;
-        if copied.contains(&source) {
+        if copied.contains(&source) || is_catalog(&source) || is_shader(&source) {
             continue;
         }
         let name = source
@@ -414,13 +541,116 @@ fn assemble(
         copied.push(source);
     }
 
+    let own = plan.own_shaders(&project.root)?;
+    if let Some(shaders) = shaders.filter(|_| !own.is_empty()) {
+        shaders.compile_into(dir, dir, &plan.target_name(), &own)?;
+    }
+
     // SwiftPM resource bundles of the targets this bundle links.
-    for bundle in package.resource_bundles(&plan.product) {
+    let of_targets = shaders::of_product(&project.manifest_dir, package, &plan.product)?;
+    for bundle in bundles {
         guard::plain_name("A resource bundle of the package", &bundle)?;
         let source = bin.join(&bundle);
         if source.is_dir() {
-            copy_recursively(&source, &dir.join(&bundle))?;
+            let to = dir.join(&bundle);
+            copy_resource_bundle(&source, &to, deployment_target)?;
+            if let Some(shaders) = shaders
+                && let Some(found) = of_targets.iter().find(|b| b.bundle == bundle)
+            {
+                shaders.compile_into(&source, &to, &bundle, &found.sources)?;
+                identify_bundle(&to)?;
+            }
         }
+    }
+    Ok(())
+}
+
+/// The color set Xcode's templates have for the color of an app's controls.
+const ACCENT_COLOR: &str = "AccentColor";
+
+fn is_catalog(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "xcassets") && path.is_dir()
+}
+
+fn is_shader(path: &Path) -> bool {
+    crate::metal::compile::is_source(path)
+}
+
+/// The asset catalogs at the top of a directory.
+fn catalogs_in(directory: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        out.push(entry?.path());
+    }
+    out.retain(|p| is_catalog(p));
+    out.sort();
+    Ok(out)
+}
+
+/// Copies the resource bundle of a package target, and compiles the asset catalogs in it:
+/// outside of macOS, SwiftPM copies them as they are.
+pub fn copy_resource_bundle(source: &Path, to: &Path, deployment_target: &str) -> Result<()> {
+    copy_recursively(source, to)?;
+    let paths = catalogs_in(to)?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let catalogs = catalogs_in(source)?
+        .iter()
+        .map(|p| Catalog::load(p))
+        .collect::<Result<Vec<_>>>()?;
+    assets::compile(
+        &catalogs,
+        &assets::Options {
+            deployment_target,
+            icon: None,
+            alternate_icons: Vec::new(),
+            colors: Vec::new(),
+        },
+    )?
+    .write(to)?;
+    for path in paths {
+        guard::remove_directory(to, &path)?;
+    }
+    identify_bundle(to)
+}
+
+/// Gives a resource bundle whose content was compiled an identity, as Xcode gives every one.
+///
+/// SwiftPM writes an Info.plist with the language alone when the package has a default
+/// localization. Without an identifier, iOS finds nothing in the bundle's Assets.car: what is
+/// missing is added, and what is there stays.
+pub fn identify_bundle(to: &Path) -> Result<()> {
+    let info = to.join("Info.plist");
+    let mut plist = if info.exists() {
+        plist::Value::from_file(&info)
+            .with_context(|| format!("Could not read {}", info.display()))?
+            .into_dictionary()
+            .with_context(|| format!("{} is not a dictionary", info.display()))?
+    } else {
+        plist::Dictionary::new()
+    };
+    let name = to.file_stem().unwrap_or_default().to_string_lossy();
+    let identifier: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let mut changed = false;
+    for (key, value) in [
+        ("CFBundleIdentifier", format!("{identifier}.resources")),
+        ("CFBundleInfoDictionaryVersion", "6.0".to_owned()),
+        ("CFBundleName", name.clone().into_owned()),
+        ("CFBundlePackageType", "BNDL".to_owned()),
+        ("CFBundleShortVersionString", "1.0".to_owned()),
+        ("CFBundleVersion", "1".to_owned()),
+    ] {
+        if !plist.contains_key(key) {
+            plist.insert(key.into(), value.into());
+            changed = true;
+        }
+    }
+    if changed {
+        plist::Value::Dictionary(plist).to_file_binary(&info)?;
     }
     Ok(())
 }
@@ -565,6 +795,7 @@ mod hostile_tests {
                 &bin,
                 "17.0",
                 "arm64",
+                None,
             )
         });
         let escaped = std::fs::read_dir(dir.path().join("a"))
@@ -574,6 +805,190 @@ mod hostile_tests {
             .filter(|n| n != "b")
             .collect();
         (result, escaped)
+    }
+
+    /// The catalogs of compote.yml go to the app, those of a target to its resource bundle, and
+    /// the icon to the app wherever it is.
+    #[test]
+    fn catalogs_of_a_package_are_compiled() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let color = r#"{"colors":[{"color":{"components":{"red":"1","green":"1","blue":"1"}}}]}"#;
+        let set = |path: &str, contents: &str| {
+            std::fs::create_dir_all(root.join(path)).unwrap();
+            std::fs::write(root.join(path).join("Contents.json"), contents).unwrap();
+        };
+        set("project/App.xcassets/Brand.colorset", color);
+        set("bin/P_T.bundle/A.xcassets/AccentColor.colorset", color);
+        set("bin/P_T.bundle/A.xcassets/Jar.colorset", color);
+        let icon = "bin/P_T.bundle/A.xcassets/Face.appiconset";
+        set(
+            icon,
+            r#"{"images":[{"filename":"i.png","size":"1024x1024"}]}"#,
+        );
+        let mut png = Vec::new();
+        let mut writer = png::Encoder::new(&mut png, 2, 2).write_header().unwrap();
+        writer.write_image_data(&[9; 4]).unwrap();
+        writer.finish().unwrap();
+        std::fs::write(root.join(icon).join("i.png"), &png).unwrap();
+        std::fs::write(root.join("bin/App-App"), "binary").unwrap();
+
+        let sdk = sdk::tests::fake_sdk(&root.join("sdk"));
+        let build = |name: &str, info: &str| {
+            let project = project(
+                &root.join("project"),
+                &format!("resources: [App.xcassets]\n{info}"),
+            );
+            let package = description("P", "App");
+            let plans = project.plans(&package).unwrap();
+            let app = root.join(name);
+            let bin = root.join("bin");
+            assemble(
+                &project, &package, &sdk, &plans[0], &app, &bin, "17.0", "arm64", None,
+            )
+            .unwrap();
+            let info = plist::Value::from_file(app.join("Info.plist")).unwrap();
+            (app, info.into_dictionary().unwrap())
+        };
+        let (app, info) = build("App.app", "");
+        assert_eq!(info["CFBundleIconName"].as_string(), Some("Face"));
+        assert_eq!(info["NSAccentColorName"].as_string(), Some("AccentColor"));
+        assert!(!app.join("App.xcassets").exists());
+        assert!(!app.join("P_T.bundle/A.xcassets").exists());
+        assert!(app.join("Face60x60@3x.png").is_file());
+        assert!(app.join("P_T.bundle/Info.plist").is_file());
+        let holds = |path: &str, name: &str| {
+            let data = std::fs::read(app.join(path)).unwrap();
+            data.windows(name.len()).any(|w| w == name.as_bytes())
+        };
+        assert!(holds("Assets.car", "Brand") && holds("Assets.car", "Face"));
+        assert!(!holds("Assets.car", "Jar"));
+        assert!(holds("P_T.bundle/Assets.car", "Jar"));
+
+        // compote.yml's own icon wins.
+        std::fs::write(root.join("project/mine.png"), png).unwrap();
+        let (app, info) = build("Other.app", "iconPath: mine.png\n");
+        assert_eq!(info["CFBundleIconFile"].as_string(), Some("mine"));
+        assert!(!info.contains_key("CFBundleIconName") && !info.contains_key("CFBundleIcons"));
+        assert!(!app.join("Face60x60@3x.png").exists());
+    }
+
+    /// A target's shaders go to the library of its resource bundle, compote.yml's to the app's.
+    #[test]
+    fn shaders_of_a_package_are_compiled() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |path: &str, text: &str| {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            std::fs::write(root.join(path), text).unwrap();
+        };
+        write("project/App.metal", "app");
+        write("project/Sources/T/Wave.metal", "#include \"Wave.h\"");
+        write("project/Sources/T/Wave.h", "");
+        write("project/Sources/T/raw/Raw.metal", "raw");
+        // As SwiftPM leaves the bundle.
+        write("bin/P_T.bundle/Wave.metal", "wave");
+        write("bin/P_T.bundle/raw/Raw.metal", "raw");
+        write("bin/App-App", "binary");
+        let package = |resources: serde_json::Value| {
+            let json = serde_json::json!({
+                "name": "P",
+                "products": [{"name": "App", "targets": ["T"], "type": {"library": ["automatic"]}}],
+                "targets": [{"name": "T", "type": "regular", "dependencies": [], "resources": resources}],
+            });
+            PackageDescription::parse(json.to_string().as_bytes()).unwrap()
+        };
+        let declared = package(serde_json::json!([
+            {"path": "Wave.metal", "rule": {"process": {}}}, {"path": "raw", "rule": {"copy": {}}}
+        ]));
+        let sdk = sdk::tests::fake_sdk(&root.join("sdk"));
+        let project = project(&root.join("project"), "resources: [App.metal]\n");
+        let metal = crate::metal::tests::fake(&root.join("tool"));
+        let directory = root.join("compiled");
+        std::fs::create_dir_all(&directory).unwrap();
+        let compiler = shaders::Compiler {
+            metal: &metal,
+            sdk: &sdk.sdk_dir,
+            deployment_target: "17.0",
+            directory: &directory,
+            root,
+        };
+        let plans = project.plans(&declared).unwrap();
+        let (app, bin) = (root.join("App.app"), root.join("bin"));
+        assemble(
+            &project,
+            &declared,
+            &sdk,
+            &plans[0],
+            &app,
+            &bin,
+            "17.0",
+            "arm64",
+            Some(&compiler),
+        )
+        .unwrap();
+        let read = |path: &str| std::fs::read_to_string(app.join(path)).unwrap();
+        assert_eq!(read("default.metallib"), "LIBAIR(app)");
+        assert!(read("P_T.bundle/default.metallib").contains("Wave.h"));
+        assert!(!app.join("App.metal").exists() && !app.join("P_T.bundle/Wave.metal").exists());
+        assert_eq!(read("P_T.bundle/raw/Raw.metal"), "raw");
+        assert!(app.join("P_T.bundle/Info.plist").is_file());
+
+        // A framework of the app may bring the same bundle again.
+        let (from, to) = (bin.join("P_T.bundle"), app.join("P_T.bundle"));
+        let sources = [root.join("project/Sources/T/Wave.metal")];
+        copy_resource_bundle(&from, &to, "17.0").unwrap();
+        compiler
+            .compile_into(&from, &to, "P_T.bundle", &sources)
+            .unwrap();
+        assert!(!to.join("Wave.metal").exists());
+        // But one that was in the package is not written over.
+        write("bin/P_T.bundle/default.metallib", "theirs");
+        assert!(
+            compiler
+                .compile_into(&from, &to, "P_T.bundle", &sources)
+                .is_err()
+        );
+
+        // Without resources SwiftPM would leave the shaders out without a word.
+        let undeclared = package(serde_json::json!([]));
+        let error = shaders::of_product(&project.root, &undeclared, &plans[0].product)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("resources: [.process("), "{error}");
+    }
+
+    /// SwiftPM's Info.plist has the language alone when the package has a default localization:
+    /// iOS found no image nor color in such a bundle.
+    #[test]
+    fn a_resource_bundle_keeps_its_info_and_gets_an_identifier() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("My_App.bundle");
+        std::fs::create_dir(&bundle).unwrap();
+        let info = bundle.join("Info.plist");
+        let read = || {
+            plist::Value::from_file(&info)
+                .unwrap()
+                .into_dictionary()
+                .unwrap()
+        };
+
+        let mut swiftpm = plist::Dictionary::new();
+        swiftpm.insert("CFBundleDevelopmentRegion".into(), "fr".into());
+        swiftpm.insert("CFBundleVersion".into(), "7".into());
+        plist::Value::Dictionary(swiftpm)
+            .to_file_xml(&info)
+            .unwrap();
+        identify_bundle(&bundle).unwrap();
+        let of = |key: &str| read()[key].as_string().unwrap().to_owned();
+        assert_eq!(of("CFBundleDevelopmentRegion"), "fr");
+        assert_eq!(of("CFBundleVersion"), "7");
+        assert_eq!(of("CFBundleIdentifier"), "My-App.resources");
+        assert_eq!(of("CFBundlePackageType"), "BNDL");
+
+        std::fs::remove_file(&info).unwrap();
+        identify_bundle(&bundle).unwrap();
+        assert_eq!(of("CFBundleIdentifier"), "My-App.resources");
     }
 
     #[test]

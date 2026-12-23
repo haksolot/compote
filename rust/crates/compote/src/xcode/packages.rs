@@ -10,7 +10,9 @@ use super::plan::{Kind, Plan};
 use super::project::{PackageProduct, PackageSource};
 use crate::build::guard;
 use crate::build::sdk::{DarwinSdk, write_if_changed};
-use crate::build::swiftpm::{PackageDescription, SwiftBuild, swift_string};
+use crate::build::shaders::{self, BundleShaders};
+use crate::build::swiftpm::{LibraryProduct, PackageDescription, SwiftBuild, swift_string};
+use crate::metal::{self, Metal};
 use crate::toolchain::Swift;
 
 /// What the targets need of the built packages.
@@ -23,6 +25,14 @@ pub struct Packages {
     pub swift_flags: Vec<String>,
     /// `clang` flags to import their C modules.
     pub clang_flags: Vec<String>,
+    /// The shaders of the resource bundles, and what compiles them.
+    shaders: Vec<BundleShaders>,
+    metal: Option<Metal>,
+    /// Bundles with shaders of a package compote did not find.
+    unresolved: Vec<String>,
+    sdk: PathBuf,
+    /// Compote's own, for what is compiled of them.
+    metal_directory: PathBuf,
 }
 
 pub struct Request<'a> {
@@ -173,6 +183,20 @@ pub fn build(plan: &Plan, request: &Request) -> Result<Packages> {
         images.push((name, linked));
     }
     warn_shared(plan, &images);
+    for (source, description) in &described {
+        let PackageSource::Local(path) = source else {
+            continue;
+        };
+        for (product, _) in images
+            .iter()
+            .flat_map(|(_, l)| l)
+            .filter(|(_, s)| s == source)
+        {
+            if let Some(product) = description.products.iter().find(|p| p.name == *product) {
+                out.add_shaders(path, description, product)?;
+            }
+        }
+    }
 
     let directory = request.directory;
     std::fs::create_dir_all(directory)?;
@@ -216,6 +240,11 @@ pub fn build(plan: &Plan, request: &Request) -> Result<Packages> {
         }
     }
     let names: Vec<&str> = images.iter().map(|(n, _)| n.as_str()).collect();
+    out.sdk.clone_from(&request.sdk.sdk_dir);
+    out.metal_directory = directory.join("Metal");
+    std::fs::create_dir_all(&out.metal_directory)?;
+    let known: Vec<&PackageDescription> = described.iter().map(|(_, d)| d).collect();
+    out.find_shaders(request.swift, &directory.join(".build/checkouts"), &known)?;
     out.read_flags(&names)?;
     out.refuse_dynamic()?;
     Ok(out)
@@ -310,6 +339,79 @@ fn reuse_resolved_versions(container: &Path, directory: &Path) -> Result<()> {
 }
 
 impl Packages {
+    fn add_shaders(
+        &mut self,
+        root: &Path,
+        description: &PackageDescription,
+        product: &LibraryProduct,
+    ) -> Result<()> {
+        for found in shaders::of_product(root, description, product)? {
+            if self.metal.is_none()
+                && let Some(first) = found.sources.first().and_then(|s| s.file_name())
+            {
+                self.metal = Some(metal::required(&first.to_string_lossy())?);
+            }
+            if !self.shaders.contains(&found) {
+                self.shaders.push(found);
+            }
+        }
+        Ok(())
+    }
+
+    /// Finds the sources of the shaders in the bundles of packages that were downloaded.
+    /// `known` are the local ones, read already.
+    fn find_shaders(
+        &mut self,
+        swift: &Swift,
+        checkouts: &Path,
+        known: &[&PackageDescription],
+    ) -> Result<()> {
+        let is_known = |bundle: &str| {
+            let of = |d: &&PackageDescription| {
+                d.targets
+                    .iter()
+                    .any(|t| format!("{}_{}.bundle", d.name, t.name) == bundle)
+            };
+            known.iter().any(of)
+        };
+        let mut unknown = Vec::new();
+        for entry in std::fs::read_dir(&self.bin)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".bundle")
+                && !is_known(&name)
+                && !metal::compile::sources_below(&entry.path(), &[])?.is_empty()
+            {
+                unknown.push(name);
+            }
+        }
+        if unknown.is_empty() || !checkouts.is_dir() {
+            self.unresolved = unknown;
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(checkouts)? {
+            let root = entry?.path();
+            if !root.join("Package.swift").is_file() {
+                continue;
+            }
+            let description = PackageDescription::load(swift, &root)?;
+            for target in &description.targets {
+                let bundle = format!("{}_{}.bundle", description.name, target.name);
+                if unknown.contains(&bundle) {
+                    unknown.retain(|b| *b != bundle);
+                    let product = LibraryProduct {
+                        name: target.name.clone(),
+                        kind: "automatic".into(),
+                        targets: vec![target.name.clone()],
+                    };
+                    self.add_shaders(&root, &description, &product)?;
+                }
+            }
+        }
+        self.unresolved = unknown;
+        Ok(())
+    }
+
     /// Takes the flags SwiftPM compiles our generated targets with: they see the same modules
     /// as the Xcode targets that link them.
     fn read_flags(&mut self, targets: &[&str]) -> Result<()> {
@@ -360,7 +462,12 @@ impl Packages {
 
     /// Copies into `bundle` the resource bundles of the packages in `binary`, found by the
     /// name the code SwiftPM generates looks them up with.
-    pub fn copy_resources(&self, binary: &Path, bundle: &Path) -> Result<()> {
+    pub fn copy_resources(
+        &self,
+        binary: &Path,
+        bundle: &Path,
+        deployment_target: &str,
+    ) -> Result<()> {
         if self.bin.as_os_str().is_empty() {
             return Ok(());
         }
@@ -376,8 +483,35 @@ impl Packages {
                     "The package resource bundle {name} holds {found}, which needs a compiler of Xcode's that compote does not have."
                 );
             }
+            if self.unresolved.contains(&name) {
+                bail!(
+                    "The package resource bundle {name} holds Metal shaders, and compote did not find the package they are from."
+                );
+            }
             guard::inside(bundle, &bundle.join(&name))?;
-            crate::build::copy_recursively(&entry.path(), &bundle.join(&name))?;
+            crate::build::copy_resource_bundle(
+                &entry.path(),
+                &bundle.join(&name),
+                deployment_target,
+            )?;
+            if let Some(found) = self.shaders.iter().find(|s| s.bundle == name)
+                && let Some(metal) = &self.metal
+            {
+                shaders::Compiler {
+                    metal,
+                    sdk: &self.sdk,
+                    deployment_target,
+                    directory: &self.metal_directory,
+                    root: &self.metal_directory,
+                }
+                .compile_into(
+                    &entry.path(),
+                    &bundle.join(&name),
+                    &name,
+                    &found.sources,
+                )?;
+                crate::build::identify_bundle(&bundle.join(&name))?;
+            }
         }
         Ok(())
     }
@@ -434,11 +568,12 @@ fn needs_compiler(directory: &Path) -> Result<Option<String>> {
         let extension = path.extension().unwrap_or_default().to_string_lossy();
         if matches!(
             &*extension,
-            "xcassets" | "storyboard" | "xib" | "metal" | "xcdatamodeld" | "xcstrings" | "mlmodel"
+            "storyboard" | "xib" | "xcdatamodeld" | "xcstrings" | "mlmodel"
         ) {
             return Ok(Some(name.into_owned()));
         }
-        if path.is_dir()
+        if extension != "xcassets"
+            && path.is_dir()
             && let Some(found) = needs_compiler(&path)?
         {
             return Ok(Some(found));

@@ -2,6 +2,16 @@
 //! (`SDKEntry.wanted` and `SDKBuilder.isWanted`), plus the version files `compote sdk status`
 //! and the build read.
 
+/// How much of Xcode an SDK keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flavor {
+    /// Only what this version of compote builds with.
+    Slim,
+    /// The whole of Contents/Developer, so that a later version of compote, which may need more
+    /// of it, can update the SDK in place.
+    Full,
+}
+
 /// A level of the tree of wanted paths: an empty `names` matches any name, and an entry
 /// without children keeps everything below it.
 struct Entry {
@@ -48,7 +58,16 @@ const SWIFT_LIB: [&str; 7] = [
     "swift",
 ];
 
-fn tree() -> Vec<Entry> {
+/// The Swift implementation's `expectedXcodeChildren`.
+fn full_tree() -> Vec<Entry> {
+    vec![
+        leaf("Contents/Developer"),
+        leaf("Contents/Info.plist"),
+        leaf("Contents/version.plist"),
+    ]
+}
+
+fn slim_tree() -> Vec<Entry> {
     let platform = |name: &'static str| {
         e(
             name,
@@ -108,16 +127,19 @@ pub fn app_components(name: &str) -> Vec<&str> {
 
 /// Whether the SDK keeps this path, given as components inside Xcode.app.
 pub struct Filter {
+    flavor: Flavor,
     tree: Vec<Entry>,
 }
 
-impl Default for Filter {
-    fn default() -> Self {
-        Self { tree: tree() }
-    }
-}
-
 impl Filter {
+    pub fn new(flavor: Flavor) -> Self {
+        let tree = match flavor {
+            Flavor::Slim => slim_tree(),
+            Flavor::Full => full_tree(),
+        };
+        Self { flavor, tree }
+    }
+
     pub fn wants(&self, components: &[&str]) -> bool {
         if !self.tree.iter().any(|entry| entry.matches(components)) {
             return false;
@@ -126,7 +148,8 @@ impl Filter {
         // .swiftinterface files, which another compiler does not load. The Swift
         // implementation means to drop them too but tests the component after (index 9),
         // which no path of Xcode 27.3 has, so it keeps them: 1.29 GB in 9 platforms.
-        if components.len() > 8
+        if self.flavor == Flavor::Slim
+            && components.len() > 8
             && components[8] == "prebuilt-modules"
             && components.starts_with(&SWIFT_LIB)
         {
@@ -141,7 +164,7 @@ mod tests {
     use super::*;
 
     fn wants(path: &str) -> bool {
-        Filter::default().wants(&app_components(path))
+        Filter::new(Flavor::Slim).wants(&app_components(path))
     }
 
     #[test]
@@ -178,6 +201,24 @@ mod tests {
             "./Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/version.plist",
         ] {
             assert!(wants(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_full_sdk_keeps_developer() {
+        let full = Filter::new(Flavor::Full);
+        for (path, kept) in [
+            ("./Xcode.app/Contents", true),
+            ("./Xcode.app/Contents/version.plist", true),
+            ("./Xcode.app/Contents/Developer/usr/bin/xcodebuild", true),
+            (
+                "./Xcode.app/Contents/Developer/Platforms/WatchOS.platform/Info.plist",
+                true,
+            ),
+            ("./Xcode.app/Contents/MacOS/Xcode", false),
+            ("./Xcode.app/Contents/Frameworks", false),
+        ] {
+            assert_eq!(full.wants(&app_components(path)), kept, "{path}");
         }
     }
 

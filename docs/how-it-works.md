@@ -7,14 +7,70 @@
 | Step | What happens | Built on |
 |---|---|---|
 | Build | Cross-compiles your package for `arm64-apple-ios` with the Swift toolchain and the iOS SDK extracted from `Xcode.xip`. | SwiftPM, swift-build |
-| Asset catalogs | Compiles `.xcassets` (app icon, colour sets, image sets) into `Assets.car`, the app icon PNGs and the `CFBundleIcons` keys, in place of Xcode's `actool`, which only runs on macOS. SVG images need `rsvg-convert` (librsvg). | [AssetKit](https://github.com/xtool-org/AssetKit), pinned to a commit |
+| Asset catalogs | Compiles `.xcassets` (app icons, colour sets, image sets) into `Assets.car`, the app icon PNGs and the `CFBundleIcons` keys, in place of Xcode's `actool`, which only runs on macOS. See [Asset catalogs](#asset-catalogs). | A Rust port of [AssetKit](https://github.com/xtool-org/AssetKit); [resvg](https://github.com/linebender/resvg) for SVG |
 | Provision | Registers the device, an App ID, a development certificate and a provisioning profile with your Apple account. | Apple Developer Services |
 | Sign | Signs the app bundle with the certificate and entitlements. | rcodesign |
 | Install | Uploads the app to the device over USB, or over Wi-Fi through a Remote Pairing tunnel, and installs it, through `compote-device`. | compote's own usbmux (usbmuxd on macOS), [idevice](https://github.com/jkcoxson/idevice) (Rust) |
 | Launch | Launches the app and streams its output, logs and crash report. | [idevice](https://github.com/jkcoxson/idevice) (Rust) |
 
-AssetKit doesn't yet read a colour set entry without a colour, like the empty
-`AccentColor` Xcode adds to new projects: give it a colour or delete it.
+### Asset catalogs
+
+| In a catalog | What compote does |
+|---|---|
+| App icon | One 1024 px PNG, or an image per size, with dark and tinted variants. Alternate icons too. |
+| Colour set | Every colour space Xcode offers, system colours by name, dark and high-contrast variants. |
+| Image set | PNG and JPEG at 1x, 2x and 3x, SVG drawn at each scale, dark variants, "Render As", slices. PNGs in Display P3 are converted to sRGB. |
+| PDF images, SVGs with text or images in them | Stops the build: export as SVG with outlines, or as PNG. |
+| Data sets, custom symbols, sprite atlases, AR resources, variants by size class or memory | Stops the build, with the path of the set and what to do instead. |
+
+An Xcode project chooses its icon, its other icons and its accent colour with its build
+settings (`ASSETCATALOG_COMPILER_APPICON_NAME` and the others), and `Image(.logo)` or
+`Color.brand` work in its Swift code as in Xcode.
+
+In a Swift package, put a catalog in a target's `resources` to look it up with
+`Bundle.module`, or in `resources` of `compote.yml` to look it up in the app itself. The app
+icon and `AccentColor` are found in either. The app icon is the set `Info.plist` names with
+`CFBundleIconName`, else the only one, else `AppIcon`; the other sets are the icons the app
+can change to. `iconPath` comes before a catalog. The generated Swift symbols are for Xcode
+projects only: use `Image("Logo", bundle: .module)`.
+
+iOS reads `Assets.car` in processes of its own, outside the app, so a wrong file harms the whole
+phone. On 23 December 2026 one of compote's stopped iOS 27.3's icon service in a loop, and every
+icon went until the app was removed. The list of an icon's sizes had the device beside the index
+of each size; CoreUI reads both as one number, which did not fit where it goes, and aborts. The
+list is now as Apple's `actool` writes it, and two things watch over it:
+
+- compote reads back each `Assets.car` before writing it, and stops the build when it breaks a
+  rule kept by 25 catalogs of iOS apps made with `actool`
+  (`rust/crates/compote/src/build/assets/check.rs`).
+- `scripts/check-assets-car.sh`, run by CI on macOS, has Apple's own CoreUI look up icons, images
+  and colours in catalogs compiled by compote. The file that crashed the iPhone must crash it.
+
+### Metal shaders
+
+compote compiles `.metal` files with Apple's own compiler, which Apple publishes for Windows.
+Its licence doesn't let compote carry it and the download needs your Apple ID, so you get it
+yourself: "Metal Developer Tools for Windows", from
+[Apple's downloads](https://developer.apple.com/download/all/?q=metal%20developer%20tools%20for%20windows).
+Then run `compote metal-toolchain install <path to the .exe>`. Without it, an app that has
+shaders stops at the start of its build.
+
+- **Windows**: the tools run natively. Apple's installer asks for administrator rights and
+  installs for every user, in `C:\Program Files\Metal Developer Tools`. compote also uses a copy
+  you installed yourself, there, on the `PATH`, or in the folder that `COMPOTE_METAL` names, and
+  never removes that one. They need Microsoft's Visual C++ Redistributable (x64).
+- **Linux**: they run through [Wine](https://www.winehq.org), which you install, in a prefix of
+  compote's own (`~/.config/compote/metal`).
+- **macOS**: `xcodebuild -downloadComponent metalToolchain`.
+
+| Where the shader is | Where it goes |
+|---|---|
+| A target of an Xcode project | `default.metallib` of the app, extension, framework or bundle, with the target's `MTL_` build settings |
+| A target of a Swift package, declared as a resource: `resources: [.process("Shaders")]` | `default.metallib` of its resource bundle: `ShaderLibrary.bundle(.module)` |
+| `resources` in `compote.yml` | `default.metallib` of the app: `ShaderLibrary.default` |
+
+A `.metal` file that a manifest copies (`.copy`) is left as it is. The shaders of a static
+library of an Xcode project are left out, with a warning, as it has no bundle.
 
 ### The linker
 
@@ -137,7 +193,7 @@ To remove the helper: `sudo rm -r /usr/local/libexec/compote-awdl /var/lib/compo
 | Path | Content |
 |---|---|
 | `~/.config/compote/data/` | Login token, Anisette provisioning state, team data. Readable only by you. |
-| `~/.config/compote/darwin.xtoolsdk/` | The iOS SDK (~7 GB). |
+| `~/.config/compote/darwin.xtoolsdk/` | The iOS SDK (~2 GB, or ~7 GB with `--full`). |
 | `~/.config/compote/devices/<udid>/` | The device's Remote Pairing record, saved by `compote wifi enable`, the address it last answered at over Wi-Fi, and an empty file `used` once you agreed to [work with the device](commands.md#devices-compote-doesnt-know). Readable only by you. |
 | `~/.cache/compote/` | Anisette runtime files (~100 MB), the developer disk image (~17 MB), the linker (~60 to 90 MB) and the macro server. Safe to delete; downloaded again when needed. |
 | `<project>/compote/crashes/` | Crash reports saved by `compote dev`. |

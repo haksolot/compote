@@ -3,7 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
+use anyhow::{Result, bail};
+
 use super::settings::Settings;
+use crate::metal::compile::check_flags;
 
 /// `SWIFT_UPCOMING_FEATURE_*`: the setting, the feature, whether Approachable Concurrency turns
 /// it on, and whether Swift 6 has it already.
@@ -281,6 +284,101 @@ pub fn link(settings: &Settings) -> Vec<String> {
     out
 }
 
+/// `-std=` of MTL_LANGUAGE_REVISION; none is the deployment target's.
+fn metal_language(settings: &Settings) -> Result<Option<String>> {
+    let revision = settings.string("MTL_LANGUAGE_REVISION");
+    Ok(match revision.as_str() {
+        "" | "UseDeploymentTarget" => None,
+        "iOSMetal10" => Some("-std=ios-metal1.0".to_owned()),
+        _ => {
+            let digits = revision
+                .strip_prefix("Metal")
+                .unwrap_or_default()
+                .as_bytes();
+            let &[major, minor] = digits else {
+                bail!("MTL_LANGUAGE_REVISION is '{revision}', which is not a version of Metal");
+            };
+            if !major.is_ascii_digit() || !minor.is_ascii_digit() {
+                bail!("MTL_LANGUAGE_REVISION is '{revision}', which is not a version of Metal");
+            }
+            // Before 3.0 each platform had a language of its own.
+            let dialect = if major < b'3' { "ios-" } else { "" };
+            Some(format!(
+                "-std={dialect}metal{}.{}",
+                char::from(major),
+                char::from(minor)
+            ))
+        }
+    })
+}
+
+/// The Metal compiler's, as MetalCompiler.xcspec maps them.
+pub fn metal(settings: &Settings) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    match settings.string("MTL_ENABLE_DEBUG_INFO").as_str() {
+        "INCLUDE_SOURCE" => out.extend(["-gline-tables-only".into(), "-frecord-sources".into()]),
+        value if super::settings::is_yes(value) => out.push("-gline-tables-only".into()),
+        _ => {}
+    }
+    for path in paths(settings, "MTL_HEADER_SEARCH_PATHS") {
+        out.push(format!("-I{path}"));
+    }
+    for definition in settings.list("MTL_PREPROCESSOR_DEFINITIONS") {
+        out.push(format!("-D{definition}"));
+    }
+    if settings.bool("MTL_TREAT_WARNINGS_AS_ERRORS") {
+        out.push("-Werror".into());
+    }
+    if settings.bool("MTL_IGNORE_WARNINGS") {
+        out.push("-w".into());
+    }
+    let precise = settings.get("MTL_FAST_MATH").as_deref() == Some("NO");
+    for (setting, flag, derived) in [
+        ("MTL_MATH_MODE", "-fmetal-math-mode", ["fast", "safe"]),
+        (
+            "MTL_MATH_FP32_FUNCTIONS",
+            "-fmetal-math-fp32-functions",
+            ["fast", "precise"],
+        ),
+    ] {
+        let value = settings.string(setting);
+        match value.as_str() {
+            "UseLanguageDefault" => {}
+            "" => out.push(format!("{flag}={}", derived[usize::from(precise)])),
+            "FAST" | "RELAXED" | "SAFE" | "PRECISE" => {
+                out.push(format!("{flag}={}", value.to_lowercase()));
+            }
+            _ => bail!("{setting} is '{value}', which Xcode does not have"),
+        }
+    }
+    match settings.string("MTL_ENABLE_MODULES").as_str() {
+        "YES" => out.push("-fmodules=all".into()),
+        "NO" => out.push("-fmodules=none".into()),
+        _ => {}
+    }
+    out.extend(metal_language(settings)?);
+    if settings.string("MTL_OPTIMIZATION_LEVEL") == "s" {
+        out.push("-Os".into());
+    }
+    let own = settings.list("MTL_COMPILER_FLAGS");
+    check_flags("MTL_COMPILER_FLAGS", &own)?;
+    out.extend(own);
+    Ok(out)
+}
+
+/// The Metal linker's, as MetalLinker.xcspec maps them.
+pub fn metal_link(settings: &Settings) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    if settings.string("MTL_ENABLE_DEBUG_INFO") == "INCLUDE_SOURCE" {
+        out.push("-frecord-sources".into());
+    }
+    out.extend(metal_language(settings)?);
+    let own = settings.list("MTLLINKER_FLAGS");
+    check_flags("MTLLINKER_FLAGS", &own)?;
+    out.extend(own);
+    Ok(out)
+}
+
 fn header_paths(settings: &Settings) -> Vec<String> {
     let mut out = Vec::new();
     for (setting, flag) in [
@@ -372,6 +470,19 @@ const READ: &[&str] = &[
     "GCC_TREAT_WARNINGS_AS_ERRORS",
     "LD_DYLIB_INSTALL_NAME",
     "LD_RUNPATH_SEARCH_PATHS",
+    "MTL_COMPILER_FLAGS",
+    "MTL_ENABLE_DEBUG_INFO",
+    "MTL_ENABLE_INDEX_STORE",
+    "MTL_ENABLE_MODULES",
+    "MTL_FAST_MATH",
+    "MTL_HEADER_SEARCH_PATHS",
+    "MTL_IGNORE_WARNINGS",
+    "MTL_LANGUAGE_REVISION",
+    "MTL_MATH_FP32_FUNCTIONS",
+    "MTL_MATH_MODE",
+    "MTL_OPTIMIZATION_LEVEL",
+    "MTL_PREPROCESSOR_DEFINITIONS",
+    "MTL_TREAT_WARNINGS_AS_ERRORS",
     "SWIFT_ACTIVE_COMPILATION_CONDITIONS",
     "SWIFT_APPROACHABLE_CONCURRENCY",
     "SWIFT_COMPILATION_MODE",
@@ -433,7 +544,6 @@ pub fn ignored(settings: &Settings) -> Vec<String> {
         "CLANG_STATIC_ANALYZER_",
         "CLANG_TIDY_",
         "GCC_WARN_",
-        "MTL_",
         "ENABLE_APP_SANDBOX",
         "ENABLE_USER_SELECTED_FILES",
     ];
@@ -528,6 +638,53 @@ mod tests {
         );
         let cpp = clang(&s, Language::Cpp);
         assert!(has(&cpp, &["-std=gnu++20"]) && !has(&cpp, &["-fobjc-arc"]));
+    }
+
+    #[test]
+    fn metal_flags_are_those_of_swift_build() {
+        let fast = ["-fmetal-math-mode=fast", "-fmetal-math-fp32-functions=fast"];
+        assert_eq!(metal(&settings(&[])).unwrap(), fast);
+        let s = settings(&[
+            ("MTL_FAST_MATH", "NO"),
+            ("MTL_ENABLE_DEBUG_INFO", "INCLUDE_SOURCE"),
+            ("MTL_LANGUAGE_REVISION", "Metal24"),
+            ("MTL_PREPROCESSOR_DEFINITIONS", "A=1 \"B=x y\""),
+            ("MTL_HEADER_SEARCH_PATHS", "\"my headers\""),
+        ]);
+        let flags = metal(&s).unwrap();
+        for expected in [
+            "-fmetal-math-mode=safe",
+            "-fmetal-math-fp32-functions=precise",
+            "-gline-tables-only",
+            "-frecord-sources",
+            "-std=ios-metal2.4",
+            "-DA=1",
+            "-DB=x y",
+        ] {
+            assert!(has(&flags, &[expected]), "{expected} is not in {flags:?}");
+        }
+        let include = flags.iter().find(|f| f.starts_with("-I")).unwrap();
+        assert!(include.ends_with("my headers"), "{include}");
+        assert_eq!(
+            metal_link(&s).unwrap(),
+            ["-frecord-sources", "-std=ios-metal2.4"]
+        );
+        let relaxed = settings(&[
+            ("MTL_MATH_MODE", "RELAXED"),
+            ("MTL_MATH_FP32_FUNCTIONS", "UseLanguageDefault"),
+            ("MTL_LANGUAGE_REVISION", "Metal32"),
+        ]);
+        assert_eq!(
+            metal(&relaxed).unwrap(),
+            ["-fmetal-math-mode=relaxed", "-std=metal3.2"]
+        );
+        for (name, value) in [
+            ("MTL_LANGUAGE_REVISION", "Metal3/../x"),
+            ("MTL_MATH_MODE", "x"),
+            ("MTL_COMPILER_FLAGS", "-o ../../x"),
+        ] {
+            assert!(metal(&settings(&[(name, value)])).is_err(), "{name}");
+        }
     }
 
     #[test]

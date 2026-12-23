@@ -12,12 +12,15 @@ use std::time::{Duration, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 
 use super::cpio::{self, Kind};
-use super::filter::{self, Filter};
+use super::filter::{self, Filter, Flavor};
+use super::links::{self, PendingLink};
 use super::{pbzx, xar};
 
 pub struct Options {
     /// Read and filter, but write nothing.
     pub dry_run: bool,
+    /// What to keep of Xcode.
+    pub flavor: Flavor,
     /// Threads decompressing chunks.
     pub threads: usize,
     /// Chunks held at once (16 MiB each once decompressed in Xcode's xip).
@@ -30,6 +33,7 @@ impl Default for Options {
         let threads = cores.clamp(1, 4);
         Self {
             dry_run: false,
+            flavor: Flavor::Slim,
             threads,
             in_flight: threads * 2,
         }
@@ -52,6 +56,9 @@ pub struct Stats {
     pub symlinks: u64,
     /// Symlinks that could not be made and were replaced by a copy of their target.
     pub symlinks_copied: u64,
+    /// What these copies hold.
+    pub copied_bytes: u64,
+    pub copied_entries: u64,
     /// Symlinks left out, with the reason: target outside the SDK, or not representable.
     pub symlinks_skipped: Vec<(String, String)>,
     /// Paths whose name is not valid on Windows.
@@ -62,12 +69,10 @@ pub struct Stats {
     pub placeholders: Vec<String>,
 }
 
-/// A symlink to make once every file is in place.
-struct PendingLink {
-    path: PathBuf,
-    name: String,
-    target: String,
-}
+/// Far more than an Xcode holds (27.3 has 10.4 GB in 167,526 entries): an archive beyond these
+/// is made to fill the disk or the memory.
+pub const MAX_BYTES: u64 = 60 << 30;
+pub const MAX_ENTRIES: u64 = 2_000_000;
 
 /// The data of all but the first member of a hard-linked set in Xcode's archive: `NULLcanary`
 /// then zeros, as long as the real file. The first member, wherever it is, has the data.
@@ -102,15 +107,17 @@ fn open(xip: &Path, options: &Options, read: &Arc<AtomicU64>) -> Result<(Archive
 /// WatchSimulator.sdk's, which comes first). So a first pass reads the headers and notes the
 /// sets with a member in the SDK, and the second keeps their first member aside if needed.
 ///
-/// `progress` is called now and then with the pass (1 or 2), the bytes of the xip read so
+/// Between the two, `before_writing` is given the bytes that the second will write, and can
+/// refuse. `progress` is called now and then with the pass (1 or 2), the bytes of the xip read so
 /// far in that pass, and its size.
 pub fn extract(
     xip: &Path,
     destination: &Path,
     options: &Options,
+    before_writing: impl FnOnce(u64) -> Result<()>,
     mut progress: impl FnMut(u8, u64, u64),
 ) -> Result<Stats> {
-    let filter = Filter::default();
+    let filter = Filter::new(options.flavor);
     let wants = |name: &str| {
         let components = filter::app_components(name);
         !components.is_empty() && filter.wants(&components)
@@ -127,14 +134,27 @@ pub fn extract(
     let read = Arc::new(AtomicU64::new(0));
     let (mut archive, total) = open(xip, options, &read)?;
     let mut needed: HashSet<(u32, u32)> = HashSet::new();
+    let (mut entries, mut archive_bytes, mut wanted_bytes) = (0u64, 0u64, 0u64);
     while let Some(header) = archive.next_header()? {
         report(1, &read, total, false);
-        if header.kind() == Kind::File && header.nlink > 1 && wants(&header.name) {
-            needed.insert((header.dev, header.ino));
+        entries += 1;
+        archive_bytes += header.file_size;
+        if archive_bytes > MAX_BYTES || entries > MAX_ENTRIES {
+            bail!("{} holds more than any Xcode: refusing it", xip.display());
+        }
+        if header.kind() == Kind::File
+            && wants(&header.name)
+            // A hard-linked set counts once.
+            && (header.nlink <= 1 || needed.insert((header.dev, header.ino)))
+        {
+            wanted_bytes += header.file_size;
         }
     }
     report(1, &read, total, true);
     drop(archive);
+    if !options.dry_run {
+        before_writing(wanted_bytes)?;
+    }
 
     // Pass 2: the files.
     let read = Arc::new(AtomicU64::new(0));
@@ -156,6 +176,9 @@ pub fn extract(
         let linked = kind == Kind::File && header.nlink > 1 && needed.contains(&key);
         let first_member = linked && !first_members.contains_key(&key);
         let components = filter::app_components(&header.name);
+        if components.iter().any(|c| matches!(*c, "." | "..")) {
+            bail!("The xip names a file outside of Xcode: {:?}", header.name);
+        }
         let mut wanted = !components.is_empty() && filter.wants(&components);
         let relative = components.join("/");
         if wanted && let Some(bad) = components.iter().find(|c| !valid_on_windows(c)) {
@@ -237,12 +260,12 @@ pub fn extract(
             std::fs::remove_dir_all(&aside)
                 .with_context(|| format!("Could not remove {}", aside.display()))?;
         }
-        make_symlinks(symlinks, &mut stats)?;
+        links::make(&app, symlinks, &mut stats)?;
     }
     Ok(stats)
 }
 
-fn ensure_parent(path: &Path) -> Result<()> {
+pub fn ensure_parent(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.is_dir()
     {
@@ -294,7 +317,9 @@ fn write_file<R: Read>(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(header.permissions()))?;
+        // Never setuid, and always for its owner to read and replace.
+        let mode = header.permissions() & 0o777 | 0o600;
+        file.set_permissions(std::fs::Permissions::from_mode(mode))?;
     }
     Ok(())
 }
@@ -311,103 +336,6 @@ fn link_or_copy(original: &Path, link: &Path) -> Result<()> {
                 link.display()
             )
         })?;
-    }
-    Ok(())
-}
-
-/// Makes the symlinks. On Windows a symlink is made for a file or a directory, so its target
-/// must exist: links to links are made in passes, and links whose target is not in the SDK
-/// are left out. A symlink Windows refuses (no Developer Mode) becomes a copy of its target.
-fn make_symlinks(mut pending: Vec<PendingLink>, stats: &mut Stats) -> Result<()> {
-    loop {
-        let before = pending.len();
-        let mut waiting = Vec::new();
-        for link in pending {
-            match make_symlink(&link, stats)? {
-                Made::Yes => {}
-                Made::TargetMissing => waiting.push(link),
-            }
-        }
-        if waiting.is_empty() {
-            return Ok(());
-        }
-        if waiting.len() == before {
-            for link in waiting {
-                if cfg!(windows) {
-                    stats.symlinks_skipped.push((
-                        link.name,
-                        format!("target {} is not in the SDK", link.target),
-                    ));
-                }
-            }
-            return Ok(());
-        }
-        pending = waiting;
-    }
-}
-
-enum Made {
-    Yes,
-    TargetMissing,
-}
-
-#[cfg(unix)]
-fn make_symlink(link: &PendingLink, _stats: &mut Stats) -> Result<Made> {
-    ensure_parent(&link.path)?;
-    if link.path.symlink_metadata().is_ok() {
-        std::fs::remove_file(&link.path)?;
-    }
-    std::os::unix::fs::symlink(&link.target, &link.path)
-        .with_context(|| format!("Could not create the symlink {}", link.path.display()))?;
-    Ok(Made::Yes)
-}
-
-#[cfg(windows)]
-fn make_symlink(link: &PendingLink, stats: &mut Stats) -> Result<Made> {
-    if link.target.starts_with('/') {
-        stats.symlinks_skipped.push((
-            link.name.clone(),
-            format!("absolute target {}", link.target),
-        ));
-        return Ok(Made::Yes);
-    }
-    let target = link.target.replace('/', "\\");
-    let parent = link.path.parent().context("symlink without a parent")?;
-    let resolved = parent.join(&target);
-    let Ok(metadata) = std::fs::metadata(&resolved) else {
-        return Ok(Made::TargetMissing);
-    };
-    ensure_parent(&link.path)?;
-    if link.path.symlink_metadata().is_ok() {
-        remove_any(&link.path)?;
-    }
-    let made = if metadata.is_dir() {
-        std::os::windows::fs::symlink_dir(&target, &link.path)
-    } else {
-        std::os::windows::fs::symlink_file(&target, &link.path)
-    };
-    if made.is_err() {
-        copy_tree(&resolved, &link.path)?;
-        stats.symlinks_copied += 1;
-    }
-    Ok(Made::Yes)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn make_symlink(link: &PendingLink, stats: &mut Stats) -> Result<Made> {
-    stats
-        .symlinks_skipped
-        .push((link.name.clone(), "no symlinks on this platform".into()));
-    Ok(Made::Yes)
-}
-
-#[cfg(windows)]
-fn remove_any(path: &Path) -> Result<()> {
-    let metadata = path.symlink_metadata()?;
-    if metadata.is_dir() {
-        std::fs::remove_dir_all(path)?;
-    } else {
-        std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))?;
     }
     Ok(())
 }
@@ -609,12 +537,24 @@ pub(crate) mod tests {
         std::fs::write(&xip, sample_xip()).unwrap();
         let out = dir.path().join("out");
         let mut calls = 0;
-        let stats = extract(&xip, &out, &Options::default(), |pass, read, total| {
-            calls += 1;
-            assert!(pass == 1 || pass == 2);
-            assert!(read <= total);
-        })
+        let mut announced = 0;
+        let stats = extract(
+            &xip,
+            &out,
+            &Options::default(),
+            |bytes| {
+                announced = bytes;
+                Ok(())
+            },
+            |pass, read, total| {
+                calls += 1;
+                assert!(pass == 1 || pass == 2);
+                assert!(read <= total);
+            },
+        )
         .unwrap();
+        // The three files, and the one kept aside for its link.
+        assert_eq!(announced, stats.bytes + 12);
         assert!(calls >= 1);
 
         let app = out.join("Xcode.app/Contents");
@@ -668,11 +608,145 @@ pub(crate) mod tests {
             dry_run: true,
             ..Options::default()
         };
-        let stats = extract(&xip, &out, &options, |_, _, _| {}).unwrap();
+        let stats = extract(
+            &xip,
+            &out,
+            &options,
+            |_| panic!("nothing is written"),
+            |_, _, _| {},
+        )
+        .unwrap();
         assert!(!out.exists());
         assert_eq!(stats.files, 3);
         assert_eq!(stats.bytes, 8 + 2 + 11);
         assert_eq!(stats.hard_links, 2);
+    }
+
+    const SDKS: &str = "./Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs";
+
+    /// Extracts an archive of `entries` (name, mode, data) in `<dir>/out`.
+    fn extract_entries(dir: &Path, entries: &[(&str, u32, &[u8])]) -> Result<Stats> {
+        let mut a = Vec::new();
+        for (ino, (name, mode, data)) in entries.iter().enumerate() {
+            entry(&mut a, name, *mode, ino as u32 + 1, 1, data);
+        }
+        trailer(&mut a);
+        let xip = dir.join("Xcode.xip");
+        let content = crate::sdk::pbzx::tests::pbzx(&a, 200);
+        std::fs::write(&xip, crate::sdk::xar::tests::xar_with_content(&content)).unwrap();
+        extract(
+            &xip,
+            &dir.join("out"),
+            &Options::default(),
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+    }
+
+    #[test]
+    fn a_full_sdk_keeps_developer_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let xip = dir.path().join("Xcode.xip");
+        std::fs::write(&xip, sample_xip()).unwrap();
+        let options = Options {
+            flavor: Flavor::Full,
+            ..Options::default()
+        };
+        let out = dir.path().join("out");
+        extract(&xip, &out, &options, |_| Ok(()), |_, _, _| {}).unwrap();
+        let contents = out.join("Xcode.app/Contents");
+        assert!(contents.join("version.plist").is_file());
+        assert!(!contents.join("MacOS").exists());
+        let swift = contents.join("Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift");
+        assert!(
+            swift
+                .join("macosx/prebuilt-modules/27.3/F.swiftmodule")
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn writes_nothing_when_there_is_no_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let xip = dir.path().join("Xcode.xip");
+        std::fs::write(&xip, sample_xip()).unwrap();
+        let out = dir.path().join("out");
+        let refuse = |_| bail!("no room");
+        assert!(extract(&xip, &out, &Options::default(), refuse, |_, _, _| {}).is_err());
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn refuses_names_that_lead_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = format!("{SDKS}/../../../../../../../../evil");
+        let result = extract_entries(
+            dir.path(),
+            &[
+                (SDKS, S_IFDIR | 0o755, b""),
+                (&name, S_IFREG | 0o644, b"evil"),
+            ],
+        );
+        assert!(!dir.path().join("evil").exists());
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn links_never_lead_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret");
+        std::fs::create_dir_all(&secret).unwrap();
+        std::fs::write(secret.join("key"), b"key").unwrap();
+        let at = |name: &str| format!("{SDKS}/{name}");
+        let absolute = secret.to_string_lossy().replace('\\', "/");
+        let stats = extract_entries(
+            dir.path(),
+            &[
+                (&at("a/b"), S_IFDIR | 0o755, b""),
+                (&at("a/b/f"), S_IFREG | 0o644, b"f"),
+                (
+                    &at("direct"),
+                    S_IFLNK | 0o755,
+                    b"../../../../../../../../secret",
+                ),
+                (&at("direct/planted"), S_IFLNK | 0o755, b"../a/b/f"),
+                (
+                    &at("round"),
+                    S_IFLNK | 0o755,
+                    b"a/b/../../../../../../../../../../secret/key",
+                ),
+                (&at("absolute"), S_IFLNK | 0o755, absolute.as_bytes()),
+                (&at("inside"), S_IFLNK | 0o755, b"a/b/f"),
+            ],
+        )
+        .unwrap();
+        let sdks = dir.path().join("out").join(&SDKS[2..]);
+        assert!(!secret.join("planted").exists());
+        for name in ["direct/key", "round", "absolute/key"] {
+            assert!(std::fs::read(sdks.join(name)).is_err(), "{name}");
+        }
+        assert_eq!(std::fs::read(sdks.join("inside")).unwrap(), b"f");
+        assert_eq!(stats.symlinks_skipped.len(), 3);
+    }
+
+    /// Without the privilege to make links, Windows gets a copy: one of the directory the link
+    /// is in would never end.
+    #[test]
+    fn a_link_to_its_own_directory_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = extract_entries(
+            dir.path(),
+            &[
+                (&format!("{SDKS}/a/f"), S_IFREG | 0o644, b"f"),
+                (&format!("{SDKS}/a/loop"), S_IFLNK | 0o755, b"../a"),
+            ],
+        );
+        let stats = result.unwrap();
+        let a = dir.path().join("out").join(&SDKS[2..]).join("a");
+        assert!(a.join("f").is_file());
+        if a.join("loop").symlink_metadata().is_err() {
+            assert_eq!(stats.symlinks_skipped.len(), 1);
+        }
     }
 
     #[test]

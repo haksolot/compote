@@ -12,9 +12,13 @@ Run `compote help <command>` for the full help of any command.
 | `compote auth` | Log in to Apple Developer Services (`login` is the default subcommand). |
 | `compote auth status` | Show the logged-in Apple ID, team and token expiry. |
 | `compote auth logout` | Log out. `--reset-2fa` (`-r`) also forgets the device compote presents to Apple, so the next login asks for a two-factor code again. |
-| `compote sdk install <Xcode.xip>` | Extract and install the iOS SDK. `--slim` uses less space. |
+| `compote sdk install <path>` | Install the iOS SDK from `Xcode.xip`, an extracted `Xcode.app` or a `darwin.xtoolsdk`. By default it keeps only what builds need (1.7 GB for Xcode 27.3); `--full` keeps all of Xcode's developer files (6.9 GB), so that `sdk update` works. `--dry-run` reports what would be installed, writing nothing. The former SDK stays in place until the new one is complete. |
+| `compote sdk build <Xcode.xip or Xcode.app> <directory>` | Write a slim `darwin.xtoolsdk` in the directory, to install on other computers. `--arch x86_64` or `arm64` builds it for computers with another processor than this one. |
 | `compote sdk status` | Show the installed SDK. |
-| `compote sdk update` / `remove` | Update or remove the SDK. |
+| `compote sdk update` | Give the installed SDK the tools of this version of compote, without Xcode.xip. Only an SDK installed with `--full` can be updated: install the default one again. |
+| `compote sdk remove` | Remove the SDK. |
+| `compote metal-toolchain install <installer.exe>` | Install Apple's Metal compiler, for apps with `.metal` shaders (Linux, Windows). See [Metal shaders](how-it-works.md#metal-shaders). |
+| `compote metal-toolchain status` / `uninstall` | Show it, or remove the copy that compote installed. |
 
 `compote doctor` exits with status 1 when something must be fixed, so you can use it in
 scripts. `--no-devices` skips the device checks. Checking a device that doesn't trust
@@ -50,6 +54,7 @@ Useful `compote dev run` options:
 | `--frameworks` | Also show what system frameworks (UIKit, …) log inside the app. |
 | `-w, --watch` | Rebuild, reinstall and relaunch the app each time you save a file of the project. See [Watching for changes](#watching-for-changes). |
 | `--scheme <scheme>` | Xcode scheme, for Xcode projects. |
+| `--app-id <App ID>` | Sign the app under an App ID that compote made before for another app. See [App IDs of a free account](#app-ids-of-a-free-account). |
 | `-v, --verbose` | Verbose build output. |
 
 Build output goes to the `compote/` folder of your project (add it to `.gitignore`).
@@ -101,7 +106,7 @@ This mounts Apple's developer disk image on it, until it restarts. Continue? [y/
 ```
 
 - This holds for every command that mounts the image: `compote dev`, `compote launch`,
-  `compote fetch`, `compote-device ddi-mount`, `launch` and `mirror-stream`, and
+  `compote debug`, `compote fetch`, `compote-device ddi-mount`, `launch` and `mirror-stream`, and
   `compote-mirror`. `compote dev` asks before it installs the app.
 - compote asks once per device, and doesn't ask about one you name with `--udid`, one paired
   for [Wi-Fi](#wi-fi), or, except to mirror it, one that already has the image mounted.
@@ -168,6 +173,83 @@ WATCH-MARK v5
 Changes are seen through the operating system's own file notifications (inotify on Linux,
 ReadDirectoryChangesW on Windows, FSEvents on macOS), with nothing to install.
 
+### Debugging
+
+`compote debug` builds the project, installs it, launches it stopped before its first
+instruction, and opens the lldb of the Swift toolchain on it, over USB or [Wi-Fi](#wi-fi):
+
+```console
+$ compote debug
+(lldb) breakpoint set --file ContentView.swift --line 26
+(lldb) continue
+(lldb) frame variable        # the variables of the function
+(lldb) expression -- pot.fruits.count   # any Swift code; po prints an object
+(lldb) bt                    # where it was called from
+(lldb) next                  # the next line; step enters the function, finish leaves it
+(lldb) continue
+```
+
+| Command | What it debugs |
+|---|---|
+| `compote debug` | The project in the current directory, built and installed first. |
+| `compote debug <app>` | An installed app, restarted. |
+| `compote debug --attach [app]` | The app that is running, not restarted. |
+
+| Option | Description |
+|---|---|
+| `--executable <path>` | The executable or `.app` built on this computer, for the source lines. By default, the one in `compote/` when it is this app. |
+| `-o, --one-line <command>` | Run an lldb command once the app is stopped. Can be repeated. |
+| `-O, --one-line-before-file <command>` | Run an lldb command before it reaches the app, such as `settings set`. |
+| `-s, --source <file>` | Run the lldb commands of a file, before those of `-o`. |
+| `-b, --batch` | Quit after these commands. |
+| `-k, --one-line-on-crash <command>` | With `--batch`, run an lldb command if the app crashes, such as `bt`: those of `-o` stop there. Can be repeated. |
+| `-- args…` | Arguments for the app. |
+
+It also takes `--configuration`, `--env`, `--scheme` and `--scripts`, as `compote dev` does.
+
+- Ctrl-C stops the app where it is, and gives the prompt back. `kill` closes the app.
+- **`quit` leaves the app running**, without the debugger. Nothing is left running on the computer.
+- A crash stops in lldb, on the line that crashed: `bt` shows how the app got there.
+- What the app prints is shown in lldb, except with `--attach`: it only goes to who launched the app. `compote logs` shows the messages of Logger and `os_log`.
+- The device must be unlocked, with Developer Mode on, and the app signed for development, as compote signs them. **iOS lets no debugger attach to an app from the App Store.**
+- lldb finds the source lines through the object files of the build, in `compote/.compote-tmp`: keep them, and build again if you change the sources.
+- `expression` and `po` compile Swift against the installed Darwin SDK, with the modules the build of the app left in `compote/.compote-tmp` or compote's cache. The first one takes longer. Without that build, lldb compiles the SDK's modules itself, which takes minutes.
+- The first session with a version of iOS takes longer: lldb has no copy of iOS's libraries, and reads their symbols from the device's memory. compote keeps what it read for the next sessions, in `debug` in its cache directory: `%LOCALAPPDATA%\sh.compote` on Windows, `~/.cache/compote` on Linux, `~/Library/Caches/sh.compote` on macOS.
+  - There is a file for each of the last three versions of iOS, of 1 GiB at most, and lldb's own index of the symbols in `index`. The index also has the names of your app's functions; nothing of its data is kept.
+  - To remove it all, delete the `debug` directory while no debugger runs. The next session fills it again.
+- The debugger's port is only open on 127.0.0.1, until lldb is connected. compote hangs up on any other program that connects to it, on Windows and Linux; on macOS it takes the first that comes.
+- This command is only in the Rust compote.
+
+#### In VS Code and other editors
+
+With `--dap`, compote is a debug adapter: the editor starts it, and it builds, installs and
+launches the app before it hands over to the toolchain's lldb-dap. In VS Code, install the
+[LLDB DAP](https://marketplace.visualstudio.com/items?itemName=llvm-vs-code-extensions.lldb-dap)
+extension and write `.vscode/launch.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug on the iPhone",
+      "type": "lldb-dap",
+      "request": "attach",
+      "debugAdapterExecutable": "/home/you/.cargo/bin/compote",
+      "debugAdapterArgs": ["debug", "--dap"],
+      "attachCommands": ["compote-attach"],
+      "timeout": 120
+    }
+  ]
+}
+```
+
+- `debugAdapterExecutable` is the absolute path of compote: `where compote` gives it on Windows, `which compote` elsewhere.
+- Add the options of `compote debug` to `debugAdapterArgs`: `--udid` with several devices, `--attach`, or an app.
+- `compote-attach` is a command compote gives lldb-dap. It opens the build and connects to the app.
+- VS Code shows nothing while the app builds. If something fails, it says why.
+- Any editor that speaks the Debug Adapter Protocol can do the same: its adapter is `compote debug --dap`, with an `attach` request whose `attachCommands` is `["compote-attach"]`.
+
 ### Creating a project
 
 ```bash
@@ -222,6 +304,7 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote install <path>` | Install an `.app` or `.ipa`. `--keep-ipa` also leaves the `.ipa` on the device. See [Getting an app back](#getting-an-app-back). |
 | `compote fetch <app> [directory]` | Copy an installed app back from the device. See [Getting an app back](#getting-an-app-back). |
 | `compote launch <app> [-- args…]` | Launch an installed app. `--console` follows it like `compote dev`. |
+| `compote debug [app]` | Debug an app with lldb, the project's by default. See [Debugging](#debugging). |
 | `compote crashes [app]` | List the app's crash reports and show the latest one. |
 | `compote uninstall <bundle-id>` | Uninstall an app. |
 | `compote info` | Show the device's name, model, iOS version, battery and storage. See [Device information](#device-information). |
@@ -234,7 +317,7 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote wifi enable` | Pair the device on USB for Wi-Fi. See [Wi-Fi](#wi-fi). |
 | `compote wifi status` | Show which devices are paired for Wi-Fi. |
 
-`compote install`, `fetch`, `launch`, `crashes`, `info`, `photos`, `capture`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
+`compote install`, `fetch`, `launch`, `debug`, `crashes`, `info`, `photos`, `capture`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
 
 ### Device information
 
@@ -455,6 +538,43 @@ Installing to device: iPhone (Wi-Fi, udid: 00008030-001A2B3C4D5E802E)
 - compote finds the iPhone with mDNS (Bonjour), then remembers its address in `~/.config/compote/devices/<udid>/last-address`. An iPhone that sleeps stops answering mDNS but still answers at that address.
 - `--usb` and `--network` force one transport.
 - If the network blocks mDNS, give the address yourself once: `compote dev --host 192.168.1.18`. compote remembers it. The port defaults to 49152, the port iOS used in our tests; give another one as `192.168.1.18:PORT`.
+
+## App IDs of a free account
+
+Each app, and each of its extensions, is signed under an App ID of your Apple account. A
+free account may make 10 in 7 days (see [what a free account
+allows](troubleshooting.md#apple-account-limits)). compote works out what the app and its
+extensions need together, and when Apple's count says they don't all fit, registers none.
+
+At the limit, compote lists the App IDs it made before that no app on the device uses, and
+you pick one, once or each time you sign this app. The app is then signed, installed and
+launched under it; your project keeps its own bundle ID.
+
+| Command | Description |
+|---|---|
+| `compote app-id plan <app>` | Say which App IDs a built `.app` needs, which would be new, and which could be used instead. Registers, signs and installs nothing. `--no-device` doesn't look at a device. |
+| `compote app-id list` | List the apps you chose another App ID for. |
+| `compote app-id forget <bundle ID>` | Sign that app under its own App ID again. |
+
+Options of `compote dev`, `dev build --sign`, `dev sign`, `install` and `debug`:
+
+| Option | Description |
+|---|---|
+| `--app-id <App ID>` | Use this one, as `app-id plan` shows it, such as `com.yourname.Old`. `own` is the app's own. Without a terminal, compote stops at the limit and asks for this option: it never picks one itself. |
+| `--remember-app-id` | With `--app-id`, use it each time this app is signed. |
+| `--replace-app` | Replace the app that is on the device under this App ID, without asking. |
+
+- compote takes an App ID for its own when it has both the identifier (`XTL-<team>.…`) and
+  the name (`XTool …`) that compote gives. Any other is taken for yours and never offered.
+- iOS wants an extension's identifier to start with its app's, so an app with a widget can
+  only take an App ID that has another one under it.
+- iOS treats two apps with the same identifier as one: installing under an App ID whose app
+  is on the device replaces that app **and destroys its data**. compote says so and asks. It
+  only sees the device it installs on: your other devices may still have the old app.
+- Of the capabilities of a reused App ID (app groups, HealthKit…), the app gets those it asks
+  for. compote names the ones that it asks for and the App ID lacks.
+- Choices are kept in `app-ids.json` in compote's config directory (`~/.config/compote`, or
+  `%APPDATA%\compote` on Windows), not in the project: they mean nothing for another account.
 
 ## Apple Developer Services
 

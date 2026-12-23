@@ -144,11 +144,10 @@ fn a_script_phase_waits_for_a_choice() {
 fn names_everything_it_cannot_build() {
     let fixture = Fixture::new();
     fixture.add("App/Main.storyboard", "<document/>");
-    fixture.add("App/Shader.metal", "");
     fixture.add("App/Strings.xcstrings", "{}");
     fixture.add(
-        "App/Assets.xcassets/Logo.imageset/Contents.json",
-        r#"{"images":[{"filename":"logo.png","idiom":"universal"}]}"#,
+        "App/Assets.xcassets/Song.dataset/Contents.json",
+        r#"{"data":[{"filename":"song.mid","idiom":"universal"}]}"#,
     );
     fixture.edit(
         "/* The app: a folder",
@@ -158,13 +157,26 @@ fn names_everything_it_cannot_build() {
     let error = fixture.error();
     for name in [
         "Main.storyboard",
-        "Shader.metal",
         "Strings.xcstrings",
-        "Assets.xcassets holds Logo.imageset",
+        "Song.dataset: data sets are not compiled",
         "'Protobuf'",
     ] {
         assert!(error.contains(name), "{name} is not in:\n{error}");
     }
+}
+
+/// In a synchronized folder a shader goes to the sources, as in Xcode.
+#[test]
+fn finds_the_shaders_of_the_app() {
+    let fixture = Fixture::new();
+    let shader = |plan: Plan| plan.first_shader();
+    assert_eq!(
+        shader(fixture.plan(None, Some(Scripts::Run)).unwrap()),
+        None
+    );
+    fixture.add("App/Views/Wave.metal", "");
+    let found = shader(fixture.plan(None, Some(Scripts::Run)).unwrap());
+    assert_eq!(found.as_deref(), Some("Wave.metal"));
 }
 
 #[test]
@@ -220,6 +232,9 @@ fn builds_the_kitchen() {
         "_CodeSignature/CodeResources",
         "fr.lproj/Localizable.strings",
         "Pantry_Pantry.bundle/shelf.txt",
+        "Assets.car",
+        "Pantry_Pantry.bundle/Assets.car",
+        "Frameworks/Mixed.framework/Assets.car",
         "Frameworks/Mixed.framework/Mixed",
         "Frameworks/Mixed.framework/Info.plist",
         "Frameworks/Mixed.framework/_CodeSignature/CodeResources",
@@ -230,6 +245,12 @@ fn builds_the_kitchen() {
     ] {
         assert!(result.app.join(file).is_file(), "{file} is not in the app");
     }
+    assert!(
+        !result
+            .app
+            .join("Pantry_Pantry.bundle/Pantry.xcassets")
+            .exists()
+    );
     let stamp = std::fs::read_to_string(result.app.join("script.txt")).unwrap();
     assert_eq!(stamp.trim(), "Kitchen Debug");
     assert!(

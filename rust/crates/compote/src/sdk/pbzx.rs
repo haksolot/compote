@@ -85,6 +85,8 @@ pub fn decode_chunk(chunk: &Chunk) -> Result<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(chunk.uncompressed_size as usize);
     xz2::read::XzDecoder::new(&chunk.data[..])
+        // One byte more than it said is enough to refuse it.
+        .take(chunk.uncompressed_size + 1)
         .read_to_end(&mut out)
         .context("Corrupt xz chunk in the xip")?;
     ensure!(

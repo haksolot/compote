@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use super::project::{Dependency, Location, PhaseKind, Project, Target, normalize};
+use super::project::{Dependency, Input, Location, PhaseKind, Project, Target, normalize};
 use super::settings::{Scope, Settings};
-use super::{Scripts, assets, filetype, scheme};
+use super::{Scripts, filetype, scheme};
+use crate::build::assets::Catalog;
 use crate::build::guard;
 use crate::build::sdk::{self, DarwinSdk};
 
@@ -405,6 +406,7 @@ impl Planner<'_> {
             ),
             ("FULL_PRODUCT_NAME", "$(WRAPPER_NAME)".to_owned()),
             ("GCC_C_LANGUAGE_STANDARD", "compiler-default".to_owned()),
+            (METAL_LIBRARY, "default".to_owned()),
             ("GCC_OPTIMIZATION_LEVEL", "s".to_owned()),
             ("INFOPLIST_PATH", "$(WRAPPER_NAME)/Info.plist".to_owned()),
             ("IPHONEOS_DEPLOYMENT_TARGET", version.to_owned()),
@@ -492,11 +494,17 @@ impl Planner<'_> {
     }
 }
 
+/// The name of the shader library of a target, without its extension.
+pub const METAL_LIBRARY: &str = "METAL_LIBRARY_FILE_BASE";
+
 /// Refuses the names that become files unless each is one plain file name.
 fn check_names(target: &Target, kind: Kind, settings: &Settings) -> Result<()> {
     let mut names = vec!["PRODUCT_NAME"];
     if kind.is_bundle() {
         names.push("WRAPPER_NAME");
+    }
+    if !settings.string(METAL_LIBRARY).is_empty() {
+        names.push(METAL_LIBRARY);
     }
     if kind != Kind::Bundle {
         names.extend(["EXECUTABLE_NAME", "PRODUCT_MODULE_NAME"]);
@@ -564,9 +572,6 @@ fn unsupported(file_type: &str) -> Option<&'static str> {
         "file.storyboard" | "file.xib" => {
             "storyboards and xibs are compiled by Xcode's ibtool, which has no equivalent here: write the screen in SwiftUI or in code, and for a launch screen use the build setting INFOPLIST_KEY_UILaunchScreen_Generation = YES"
         }
-        "sourcecode.metal" => {
-            "Metal shaders need Apple's Metal compiler, which the Rust compote does not run yet"
-        }
         "wrapper.xcdatamodeld" | "wrapper.xcdatamodel" => {
             "Core Data models are compiled by Xcode's momc: build the NSManagedObjectModel in code, or use SwiftData"
         }
@@ -590,7 +595,9 @@ fn unsupported(file_type: &str) -> Option<&'static str> {
     })
 }
 
-/// The kinds of source compote compiles.
+pub const METAL: &str = "sourcecode.metal";
+
+/// The kinds of source compote compiles to objects.
 pub fn is_compiled(file_type: &str) -> bool {
     file_type == "sourcecode.swift"
         || matches!(
@@ -603,7 +610,27 @@ pub fn is_compiled(file_type: &str) -> bool {
         )
 }
 
+/// The Metal sources of a target.
+pub fn shaders(unit: &Unit) -> impl Iterator<Item = &Input> {
+    unit.target
+        .phases
+        .iter()
+        .filter(|p| p.kind == PhaseKind::Sources && !p.install_only)
+        .flat_map(|p| &p.inputs)
+        .filter(|i| i.file_type == METAL)
+}
+
 impl Plan {
+    /// The name of a shader to compile, when there is one.
+    pub fn first_shader(&self) -> Option<String> {
+        self.units
+            .iter()
+            .filter(|u| u.kind.is_bundle())
+            .flat_map(shaders)
+            .map(|i| i.name.clone())
+            .next()
+    }
+
     /// Stops, with everything found at once, when a target holds what compote can't build.
     fn check(&self, request: &Request) -> Result<()> {
         let mut problems: Vec<String> = Vec::new();
@@ -649,18 +676,22 @@ impl Plan {
                         continue;
                     }
                     if input.file_type == "folder.assetcatalog" {
+                        // What it holds that can't be compiled, before anything is built.
                         if let Some(path) = input.path()
-                            && let Some(content) = assets::first_content(path)?
+                            && let Err(error) = Catalog::load(path)
                         {
-                            problems.push(format!(
-                                "{name}: {} holds {content}, and asset catalogs are not compiled by the Rust compote yet: add the images as files, and colors in code",
-                                input.name
-                            ));
+                            problems.push(format!("{name}: {error:#}"));
                         }
+                    } else if resource && input.file_type == METAL {
+                        problems.push(format!(
+                            "{name}: {} is a Metal shader in the Copy Bundle Resources phase: move it to Compile Sources",
+                            input.name
+                        ));
                     } else if let Some(why) = unsupported(&input.file_type) {
                         problems.push(format!("{name}: {}: {why}", input.name));
                     } else if source
                         && !is_compiled(&input.file_type)
+                        && input.file_type != METAL
                         && !filetype::is_a(&input.file_type, "sourcecode.c.h")
                         && !filetype::is_a(&input.file_type, "sourcecode.cpp.h")
                         // Documentation is built by another action of Xcode's.

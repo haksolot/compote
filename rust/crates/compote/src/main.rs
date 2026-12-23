@@ -5,6 +5,7 @@
 
 #[cfg(target_os = "linux")]
 mod airdrop;
+mod appid;
 mod auth;
 mod build;
 mod dev;
@@ -13,6 +14,7 @@ mod devsign;
 mod doctor;
 mod ds;
 mod ipa;
+mod metal;
 mod new;
 mod paths;
 #[cfg(target_os = "linux")]
@@ -89,6 +91,18 @@ enum Command {
     /// The first launch downloads Apple's developer disk image (17 MB) and mounts it on the
     /// device. The device must be unlocked.
     Launch(device::LaunchArgs),
+    /// Debug the app on the device with lldb
+    ///
+    /// Builds the project in the current directory, signs and installs it, launches it stopped
+    /// before its first instruction, and opens the lldb of the Swift toolchain on it. With an
+    /// app, debugs that installed one instead; with --attach, the one that is running.
+    ///
+    /// Quitting lldb leaves the app running. The device must be unlocked, with Developer Mode
+    /// on, and the app signed for development, as compote signs them.
+    ///
+    /// With --dap, an editor such as VS Code debugs the app through compote: see
+    /// docs/commands.md for its launch.json.
+    Debug(device::debug::DebugArgs),
     /// Stream an app's logs from a device
     ///
     /// Streams the device's system log, keeping only the lines of the chosen app. Without an
@@ -188,6 +202,17 @@ enum Command {
     Sdk {
         #[command(subcommand)]
         command: SdkCommand,
+    },
+    /// See which App IDs your apps are signed under, for free Apple accounts at their limit
+    #[command(name = "app-id")]
+    AppId {
+        #[command(subcommand)]
+        command: appid::cli::AppIdCommand,
+    },
+    /// Manage Apple's Metal compiler, which apps with .metal shaders need
+    MetalToolchain {
+        #[command(subcommand)]
+        command: metal::MetalCommand,
     },
     /// Log in with your Apple ID, show the login, or log out
     Auth {
@@ -289,24 +314,53 @@ struct NewArgs {
 
 #[derive(Subcommand)]
 enum SdkCommand {
-    /// Install the Darwin SDK from Xcode.xip
+    /// Install the Darwin SDK from Xcode.xip, Xcode.app or a darwin.xtoolsdk
     ///
-    /// Extracts the iOS, iOS Simulator and macOS SDKs and the Swift libraries of Xcode.xip
-    /// (download it from https://developer.apple.com/download/all/?q=Xcode) into compote's
-    /// config directory, without extracting the rest of Xcode.
+    /// Copies the developer files of Xcode (download Xcode.xip from
+    /// https://developer.apple.com/download/all/?q=Xcode) into compote's config directory. An
+    /// SDK that is already installed stays in place until the new one is complete.
     Install {
-        /// Path to Xcode.xip
+        /// Path to Xcode.xip, Xcode.app, or a darwin.xtoolsdk of `compote sdk build`
         path: std::path::PathBuf,
-        /// Read the xip and report what would be installed, writing nothing
+        /// Keep all of Xcode's developer files, so that `compote sdk update` works. It uses
+        /// about four times the disk space
+        #[arg(long)]
+        full: bool,
+        /// Install a slim SDK, with only the iOS, iOS Simulator and macOS SDKs and the Swift
+        /// libraries. This is the default
+        #[arg(long, conflicts_with = "full")]
+        slim: bool,
+        /// Report what would be installed, writing nothing
         #[arg(long)]
         dry_run: bool,
         /// Directory with bin/ld64.lld (and optionally OpenAppleMacrosServer and plugins/)
-        /// to use instead of the installed Swift toolchain's linker
+        /// to use instead of compote's
         #[arg(long)]
         toolset: Option<std::path::PathBuf>,
         /// List every path left out
         #[arg(short, long)]
         verbose: bool,
+    },
+    /// Build a slim darwin.xtoolsdk from Xcode.xip or Xcode.app, to install elsewhere
+    Build {
+        /// Path to Xcode.xip or Xcode.app
+        path: std::path::PathBuf,
+        /// Directory to write darwin.xtoolsdk in
+        output_dir: std::path::PathBuf,
+        /// The processor of the computers the SDK is for, which run the same system as this one
+        #[arg(long, value_enum, default_value = "auto")]
+        arch: sdk::Arch,
+        /// Directory with bin/ld64.lld (and optionally OpenAppleMacrosServer and plugins/)
+        /// to use instead of compote's
+        #[arg(long)]
+        toolset: Option<std::path::PathBuf>,
+    },
+    /// Update the installed Darwin SDK to this version of compote (not a slim one)
+    Update {
+        /// Directory with bin/ld64.lld (and optionally OpenAppleMacrosServer and plugins/)
+        /// to use instead of compote's
+        #[arg(long)]
+        toolset: Option<std::path::PathBuf>,
     },
     /// Show the installed Darwin SDK
     Status,
@@ -394,6 +448,8 @@ enum DevCommand {
 
 #[derive(Args)]
 struct SignArgs {
+    #[command(flatten)]
+    app_ids: appid::cli::AppIdArgs,
     /// The .app to sign, in place
     app: std::path::PathBuf,
     /// UDID of the device the app is for
@@ -402,6 +458,16 @@ struct SignArgs {
     /// Name the device is registered under, the first time
     #[arg(long, default_value = "compote device")]
     device_name: String,
+}
+
+impl SignArgs {
+    fn destination(&self) -> appid::Destination {
+        appid::Destination {
+            udid: self.udid.clone(),
+            name: self.device_name.clone(),
+            installed: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -426,6 +492,8 @@ pub struct XcodeArgs {
 
 #[derive(Args)]
 struct BuildArgs {
+    #[command(flatten)]
+    app_ids: appid::cli::AppIdArgs,
     #[command(flatten)]
     xcode: XcodeArgs,
     /// Build with configuration
@@ -481,6 +549,10 @@ fn main() -> ExitCode {
             Ok(false) => return ExitCode::FAILURE,
             Err(error) => Err(error),
         },
+        Command::Debug(args) => match device::debug::debug(args) {
+            Ok(code) => return code,
+            Err(error) => Err(error),
+        },
         Command::Logs(args) => device::logs(args),
         Command::Crashes(args) => device::crashes(args),
         Command::Install(args) => match device::manage::install(args) {
@@ -528,20 +600,32 @@ fn main() -> ExitCode {
         Command::Dev {
             command: Some(DevCommand::Sign(args)),
             ..
-        } => devsign::sign(&args.app, &args.udid, &args.device_name)
-            .map(|()| println!("Signed {}", args.app.display())),
+        } => devsign::sign(&args.app, args.destination(), &args.app_ids)
+            .map(|_| println!("Signed {}", args.app.display())),
+        Command::AppId { command } => appid::cli::run(command),
+        Command::MetalToolchain { command } => metal::run(&command),
         Command::Sdk { command } => match command {
             SdkCommand::Install {
                 path,
+                full,
+                slim: _,
                 dry_run,
                 toolset,
                 verbose,
             } => sdk::install(&sdk::InstallOptions {
-                xip: path,
+                path,
+                slim: !full,
                 dry_run,
                 toolset,
                 verbose,
             }),
+            SdkCommand::Build {
+                path,
+                output_dir,
+                arch,
+                toolset,
+            } => sdk::build(&path, &output_dir, arch, toolset),
+            SdkCommand::Update { toolset } => sdk::update(toolset.as_deref()),
             SdkCommand::Status => sdk::status(),
             SdkCommand::Remove => sdk::remove(),
         },
@@ -572,6 +656,9 @@ fn main() -> ExitCode {
 /// `compote dev build`: builds the app, then signs it with `--sign` and packs it with `--ipa`,
 /// as Swift's `DevBuildCommand`.
 fn dev_build(args: BuildArgs) -> anyhow::Result<()> {
+    if !args.sign && args.app_ids.app_id.is_some() {
+        anyhow::bail!("--app-id is for signing: add --sign");
+    }
     if args.sign {
         // Checked before building, as Swift does.
         let config = paths::config_directory()?;
@@ -590,7 +677,7 @@ fn dev_build(args: BuildArgs) -> anyhow::Result<()> {
     };
     let app = build::build(std::path::Path::new("."), &options)?.app;
     if args.sign {
-        devsign::sign_for_team(&app)?;
+        devsign::sign_for_team(&app, &args.app_ids)?;
     }
     let output = if args.ipa { ipa::package(&app)? } else { app };
     println!("Wrote to {}", output.display());
