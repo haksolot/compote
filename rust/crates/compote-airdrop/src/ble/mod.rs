@@ -8,7 +8,8 @@
 //! switched on or off: when it is off or absent, the [`BleError`] says so.
 //!
 //! When the program is killed, BlueZ removes the advertisement as soon as the program's D-Bus
-//! connection closes. On Windows, Microsoft documents nothing about it.
+//! connection closes. Windows goes on for a while: 11 s, measured once on Windows 11 with an Intel
+//! AX201; Microsoft documents nothing about it.
 //!
 //! The layout is owly's specification's (MIT, `docs/SPEC.md`, BLE-1 to BLE-5). It also asks for
 //! a connectable advertisement every 100 ms. BlueZ is asked for both; WinRT lets a program
