@@ -87,7 +87,7 @@ const ELIDED_WHEN_EMPTY: &[&str] = &[
 
 /// A build setting derived from an Info.plist value: the value, or `fallback`, with references
 /// to the setting itself replaced by `fallback` (`ProjectProduct.plistSetting`).
-fn plist_setting(plist: &Dictionary, key: &str, setting: &str, fallback: &str) -> String {
+pub fn plist_setting(plist: &Dictionary, key: &str, setting: &str, fallback: &str) -> String {
     plist
         .get(key)
         .and_then(Value::as_string)
@@ -316,7 +316,7 @@ pub fn pkg_info(plist: &Dictionary) -> Vec<u8> {
     [code("CFBundlePackageType"), code("CFBundleSignature")].concat()
 }
 
-fn set_required_device_capabilities(plist: &mut Dictionary, arch: &str) -> Result<()> {
+pub fn set_required_device_capabilities(plist: &mut Dictionary, arch: &str) -> Result<()> {
     let keep = |a: &str| !ARCHITECTURES.contains(&a) || a == arch;
     let value = match plist.remove("UIRequiredDeviceCapabilities") {
         None => Value::Array(vec![Value::String(arch.to_owned())]),
@@ -349,7 +349,7 @@ fn is_scalar(v: &Value) -> bool {
 
 /// Swift Build's `addAdditionalContent`: scalars are replaced, arrays are unioned and
 /// dictionaries are merged one level deep.
-fn merge_additional_content(plist: &mut Dictionary, additional: Dictionary) -> Result<()> {
+pub fn merge_additional_content(plist: &mut Dictionary, additional: Dictionary) -> Result<()> {
     for (key, new) in additional {
         let merged = match (plist.remove(&key), new) {
             (None, new) => new,
@@ -377,7 +377,7 @@ fn merge_additional_content(plist: &mut Dictionary, additional: Dictionary) -> R
     Ok(())
 }
 
-fn elide_empty_strings(dict: &mut Dictionary) {
+pub fn elide_empty_strings(dict: &mut Dictionary) {
     for key in ELIDED_WHEN_EMPTY {
         if dict.get(key).and_then(Value::as_string) == Some("") {
             dict.remove(key);
@@ -468,7 +468,7 @@ pub fn evaluate(input: &str, lookup: &dyn Fn(&str) -> Option<String>, depth: usi
     out
 }
 
-fn rfc1034_identifier(s: &str) -> String {
+pub fn rfc1034_identifier(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
@@ -480,7 +480,7 @@ fn rfc1034_identifier(s: &str) -> String {
         .collect()
 }
 
-fn c99_identifier(s: &str) -> String {
+pub fn c99_identifier(s: &str) -> String {
     let mut out: String = s
         .chars()
         .map(|c| {

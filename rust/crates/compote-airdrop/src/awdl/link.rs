@@ -24,6 +24,17 @@ pub trait Radio {
     fn receive(&mut self) -> io::Result<Option<(u64, Vec<u8>)>>;
 }
 
+/// So that a radio can be lent to a link, and given back after it.
+impl<R: Radio> Radio for &mut R {
+    fn send(&mut self, frame: &[u8]) -> io::Result<()> {
+        (**self).send(frame)
+    }
+
+    fn receive(&mut self) -> io::Result<Option<(u64, Vec<u8>)>> {
+        (**self).receive()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// The node's address, and the one its card acknowledges frames for. Its IPv6 address is

@@ -1,0 +1,311 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+		Project = {
+			isa = PBXProject;
+			buildConfigurationList = ProjectList;
+			mainGroup = Main;
+			packageReferences = (PantryPackage);
+			productRefGroup = Products;
+			projectDirPath = "";
+			targets = (AppTarget, WidgetTarget, MixedTarget, StaticTarget, TestsTarget);
+		};
+		PantryPackage = {isa = XCLocalSwiftPackageReference; relativePath = Pantry; };
+		AppPantry = {isa = XCSwiftPackageProductDependency; productName = Pantry; };
+		WidgetPantry = {isa = XCSwiftPackageProductDependency; productName = Pantry; };
+
+		Main = {isa = PBXGroup; children = (AppFolder, WidgetGroup, MixedGroup, StaticGroup, ConfigGroup, Products); sourceTree = "<group>"; };
+		Products = {isa = PBXGroup; children = (AppProduct, WidgetProduct, MixedProduct, StaticProduct, TestsProduct); name = Products; sourceTree = "<group>"; };
+		AppProduct = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Kitchen.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		WidgetProduct = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = KitchenWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		MixedProduct = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = Mixed.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		StaticProduct = {isa = PBXFileReference; explicitFileType = archive.ar; path = libLegacy.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		TestsProduct = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = KitchenTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+
+		ConfigGroup = {isa = PBXGroup; children = (BaseConfig, AppConfig); path = Config; sourceTree = "<group>"; };
+		BaseConfig = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		AppConfig = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
+
+		/* The app: a folder in step with the disk. */
+		AppFolder = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (AppExceptions); path = App; sourceTree = "<group>"; };
+		AppExceptions = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (Info.plist); target = AppTarget; };
+		AppTarget = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AppList;
+			buildPhases = (AppSources, AppFrameworks, AppResources, AppExtensions, AppEmbed, AppScript);
+			buildRules = ();
+			dependencies = (AppNeedsWidget);
+			fileSystemSynchronizedGroups = (AppFolder);
+			name = Kitchen;
+			packageProductDependencies = (AppPantry);
+			productName = Kitchen;
+			productReference = AppProduct;
+			productType = "com.apple.product-type.application";
+		};
+		AppNeedsWidget = {isa = PBXTargetDependency; target = WidgetTarget; };
+		AppSources = {isa = PBXSourcesBuildPhase; files = (); };
+		AppFrameworks = {isa = PBXFrameworksBuildPhase; files = (AppLinksMixed, AppLinksStatic, AppLinksPantry); };
+		AppLinksMixed = {isa = PBXBuildFile; fileRef = MixedProduct; };
+		AppLinksStatic = {isa = PBXBuildFile; fileRef = StaticProduct; };
+		AppLinksPantry = {isa = PBXBuildFile; productRef = AppPantry; };
+		AppResources = {isa = PBXResourcesBuildPhase; files = (); };
+		AppExtensions = {isa = PBXCopyFilesBuildPhase; dstPath = ""; dstSubfolderSpec = 13; files = (EmbedWidget); name = "Embed Foundation Extensions"; };
+		EmbedWidget = {isa = PBXBuildFile; fileRef = WidgetProduct; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AppEmbed = {isa = PBXCopyFilesBuildPhase; dstPath = ""; dstSubfolderSpec = 10; files = (EmbedMixed); name = "Embed Frameworks"; };
+		EmbedMixed = {isa = PBXBuildFile; fileRef = MixedProduct; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		AppScript = {
+			isa = PBXShellScriptBuildPhase;
+			files = ();
+			inputPaths = ();
+			name = "Stamp the app";
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/script.txt");
+			shellPath = /bin/sh;
+			shellScript = "set -e\necho \"$PRODUCT_NAME $CONFIGURATION\" > \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
+
+		WidgetGroup = {isa = PBXGroup; children = (WidgetSwift, WidgetInfo); path = Widget; sourceTree = "<group>"; };
+		WidgetSwift = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Widget.swift; sourceTree = "<group>"; };
+		WidgetInfo = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		WidgetTarget = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = WidgetList;
+			buildPhases = (WidgetSources, WidgetFrameworks);
+			buildRules = ();
+			dependencies = ();
+			name = KitchenWidget;
+			packageProductDependencies = (WidgetPantry);
+			productReference = WidgetProduct;
+			productType = "com.apple.product-type.app-extension";
+		};
+		WidgetSources = {isa = PBXSourcesBuildPhase; files = (WidgetSwiftFile); };
+		WidgetSwiftFile = {isa = PBXBuildFile; fileRef = WidgetSwift; };
+		WidgetFrameworks = {isa = PBXFrameworksBuildPhase; files = (WidgetLinksPantry); };
+		WidgetLinksPantry = {isa = PBXBuildFile; productRef = WidgetPantry; };
+
+		MixedGroup = {isa = PBXGroup; children = (MixedHeader, CounterHeader, CounterSource, MixedSwift); path = Mixed; sourceTree = "<group>"; };
+		MixedHeader = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Mixed.h; sourceTree = "<group>"; };
+		CounterHeader = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MIXCounter.h; sourceTree = "<group>"; };
+		CounterSource = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MIXCounter.m; sourceTree = "<group>"; };
+		MixedSwift = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Mixed.swift; sourceTree = "<group>"; };
+		MixedTarget = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = MixedList;
+			buildPhases = (MixedHeaders, MixedSources);
+			buildRules = ();
+			dependencies = ();
+			name = Mixed;
+			productReference = MixedProduct;
+			productType = "com.apple.product-type.framework";
+		};
+		MixedHeaders = {isa = PBXHeadersBuildPhase; files = (MixedHeaderFile, CounterHeaderFile); };
+		MixedHeaderFile = {isa = PBXBuildFile; fileRef = MixedHeader; settings = {ATTRIBUTES = (Public, ); }; };
+		CounterHeaderFile = {isa = PBXBuildFile; fileRef = CounterHeader; settings = {ATTRIBUTES = (Public, ); }; };
+		MixedSources = {isa = PBXSourcesBuildPhase; files = (CounterSourceFile, MixedSwiftFile); };
+		CounterSourceFile = {isa = PBXBuildFile; fileRef = CounterSource; };
+		MixedSwiftFile = {isa = PBXBuildFile; fileRef = MixedSwift; };
+
+		StaticGroup = {isa = PBXGroup; children = (LegacyHeader, LegacySource); path = Static; sourceTree = "<group>"; };
+		LegacyHeader = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = LegacyAnswer.h; sourceTree = "<group>"; };
+		LegacySource = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = LegacyAnswer.m; sourceTree = "<group>"; };
+		StaticTarget = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = StaticList;
+			buildPhases = (StaticSources);
+			buildRules = ();
+			dependencies = ();
+			name = Legacy;
+			productReference = StaticProduct;
+			productType = "com.apple.product-type.library.static";
+		};
+		StaticSources = {isa = PBXSourcesBuildPhase; files = (LegacySourceFile); };
+		LegacySourceFile = {isa = PBXBuildFile; fileRef = LegacySource; settings = {COMPILER_FLAGS = "-DLEGACY_ANSWER=42"; }; };
+
+		/* Not needed by the app: compote leaves it alone. */
+		TestsTarget = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = TestsList;
+			buildPhases = ();
+			buildRules = ();
+			dependencies = ();
+			name = KitchenTests;
+			productReference = TestsProduct;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+
+		ProjectDebug = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = BaseConfig;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CURRENT_PROJECT_VERSION = 3;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.2;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				GCC_OPTIMIZATION_LEVEL = 0;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		ProjectRelease = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = BaseConfig;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CURRENT_PROJECT_VERSION = 3;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.2;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		ProjectList = {
+			isa = XCConfigurationList;
+			buildConfigurations = (ProjectDebug, ProjectRelease);
+			defaultConfigurationName = Release;
+		};
+		AppDebug = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AppConfig;
+			buildSettings = {
+				INFOPLIST_FILE = App/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Kitchen Sink";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", );
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.Kitchen;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = "App/App-Bridging.h";
+			};
+			name = Debug;
+		};
+		AppRelease = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AppConfig;
+			buildSettings = {
+				INFOPLIST_FILE = App/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Kitchen Sink";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", );
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.Kitchen;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = "App/App-Bridging.h";
+			};
+			name = Release;
+		};
+		AppList = {
+			isa = XCConfigurationList;
+			buildConfigurations = (AppDebug, AppRelease);
+			defaultConfigurationName = Release;
+		};
+		WidgetDebug = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				INFOPLIST_FILE = Widget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Kitchen;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.Kitchen.Widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		WidgetRelease = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				INFOPLIST_FILE = Widget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Kitchen;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.Kitchen.Widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		WidgetList = {
+			isa = XCConfigurationList;
+			buildConfigurations = (WidgetDebug, WidgetRelease);
+			defaultConfigurationName = Release;
+		};
+		MixedDebug = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEFINES_MODULE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.Mixed;
+				PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		MixedRelease = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEFINES_MODULE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.Mixed;
+				PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		MixedList = {
+			isa = XCConfigurationList;
+			buildConfigurations = (MixedDebug, MixedRelease);
+			defaultConfigurationName = Release;
+		};
+		StaticDebug = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		StaticRelease = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		StaticList = {
+			isa = XCConfigurationList;
+			buildConfigurations = (StaticDebug, StaticRelease);
+			defaultConfigurationName = Release;
+		};
+		TestsDebug = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		TestsRelease = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+		TestsList = {
+			isa = XCConfigurationList;
+			buildConfigurations = (TestsDebug, TestsRelease);
+			defaultConfigurationName = Release;
+		};
+	};
+	rootObject = Project;
+}

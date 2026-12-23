@@ -98,6 +98,16 @@ pub enum Frame<'a> {
     },
 }
 
+#[cfg(target_os = "linux")]
+impl Frame<'_> {
+    /// The node that sent it, or that it says did.
+    pub fn from(&self) -> MacAddr {
+        match self {
+            Frame::Beacon { from, .. } | Frame::Data { from, .. } => *from,
+        }
+    }
+}
+
 pub struct Packet<'a> {
     pub to: MacAddr,
     /// IPv6, as long as its own header says.

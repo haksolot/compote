@@ -254,8 +254,10 @@ fn default_compote_device() -> PathBuf {
 }
 
 /// Lets mirror-stream stop the stream after its stdin closed, then makes sure it's gone.
+/// After a lost link it looks for the device over Wi-Fi to end the mirror there, which it
+/// gives up on well before this (TASK-b590).
 fn finish(child: &mut Child) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if let Ok(Some(_)) = child.try_wait() {
             return;
@@ -877,6 +879,9 @@ impl ApplicationHandler<Wake> for App {
                 };
                 self.notice = Some((notice, Instant::now() + NOTICE));
             }
+            // Nothing more to show, though mirror-stream may still have the device to tell.
+            // The probe's report waits for its last timings.
+            Wake::Device(Event::Stopped { .. }) if self.probe.is_none() => event_loop.exit(),
             Wake::Device(Event::Stopped { .. } | Event::Message(_) | Event::Timing(_)) => {}
             Wake::Ended => {
                 if self.probe.is_some() {

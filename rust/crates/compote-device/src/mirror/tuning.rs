@@ -19,6 +19,22 @@ pub struct Tuning {
     pub ack: bool,
     /// How often the receiver control report goes; never when `None`.
     pub control: Option<Duration>,
+    /// After how many seconds without RTCP from us the device is to end the video stream
+    /// (`timeout`; it answers `RTCPTimeoutInterval`). See [`GIVE_UP`].
+    pub timeout: u64,
+    /// The same for the audio stream, when not as the video's.
+    pub audio_timeout: Option<u64>,
+}
+
+/// Device Hub's value, by public accounts: a phone whose peer had gone was seen to end the
+/// stream 19 s later. idevice asks for an hour, which left the mirror's icon in the Dynamic
+/// Island after a cable was pulled (TASK-b590). It must stay above `session::SILENCE`.
+pub const GIVE_UP: u64 = 20;
+
+impl Tuning {
+    pub fn audio_timeout(&self) -> u64 {
+        self.audio_timeout.unwrap_or(self.timeout)
+    }
 }
 
 impl Default for Tuning {
@@ -30,6 +46,8 @@ impl Default for Tuning {
             client: 140,
             ack: true,
             control: Some(Duration::from_millis(50)),
+            timeout: GIVE_UP,
+            audio_timeout: None,
         }
     }
 }
@@ -43,6 +61,8 @@ pub enum Try {
     Client(u64),
     Ack(bool),
     Control(Option<Duration>),
+    Timeout(u64),
+    AudioTimeout(u64),
 }
 
 impl FromStr for Try {
@@ -69,9 +89,11 @@ impl FromStr for Try {
                 0 => None,
                 ms => Some(Duration::from_millis(ms)),
             }),
+            "timeout" => Try::Timeout(number(value)?),
+            "audio-timeout" => Try::AudioTimeout(number(value)?),
             _ => {
                 return Err(
-                    "expected bitrate, features, network, client, ack or control (ms, 0 for never)"
+                    "expected bitrate, features, network, client, ack, control (ms, 0 for never), timeout or audio-timeout (s)"
                         .into(),
                 );
             }
@@ -90,6 +112,8 @@ impl FromIterator<Try> for Tuning {
                 Try::Client(value) => tuning.client = value,
                 Try::Ack(value) => tuning.ack = value,
                 Try::Control(value) => tuning.control = value,
+                Try::Timeout(value) => tuning.timeout = value,
+                Try::AudioTimeout(value) => tuning.audio_timeout = Some(value),
             }
         }
         tuning
@@ -149,6 +173,17 @@ mod tests {
         assert_eq!(tuning, expected);
         assert!("speed=1".parse::<Try>().is_err());
         assert!("bitrate=lots".parse::<Try>().is_err());
+    }
+
+    #[test]
+    fn the_audio_is_given_up_with_the_video_unless_told_otherwise() {
+        let both = |tries: &[&str]| {
+            let tuning = tuning(tries);
+            (tuning.timeout, tuning.audio_timeout())
+        };
+        assert_eq!(both(&[]), (20, 20));
+        assert_eq!(both(&["timeout=3600"]), (3600, 3600));
+        assert_eq!(both(&["audio-timeout=3600"]), (20, 3600));
     }
 
     #[test]

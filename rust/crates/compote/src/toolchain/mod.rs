@@ -48,7 +48,31 @@ pub enum Source {
 impl Swift {
     /// `swift` with its environment.
     pub fn command(&self) -> Command {
-        let mut command = Command::new(&self.exe);
+        self.run(&self.exe)
+    }
+
+    /// A tool beside `swift` (`swiftc`, `clang`, `llvm-ar`), with the same environment.
+    pub fn tool(&self, name: &str) -> Command {
+        let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        self.run(&self.exe.with_file_name(name))
+    }
+
+    /// Where a tool beside `swift` is.
+    pub fn tool_path(&self, name: &str) -> Result<PathBuf> {
+        let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        if self.exe.is_absolute() {
+            return Ok(self.exe.with_file_name(exe(name)));
+        }
+        // `swift` on the PATH: the first directory that has both.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path)
+            .find(|d| d.join(exe("swift")).is_file() && d.join(exe(name)).is_file())
+            .map(|d| d.join(exe(name)))
+            .with_context(|| format!("Could not find {name} beside swift"))
+    }
+
+    fn run(&self, exe: &Path) -> Command {
+        let mut command = Command::new(exe);
         if !self.path.is_empty() {
             let current = std::env::var_os("PATH").unwrap_or_default();
             let paths = self

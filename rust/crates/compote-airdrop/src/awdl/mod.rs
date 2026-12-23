@@ -17,7 +17,7 @@
 
 mod beacon;
 mod election;
-mod frame;
+pub(crate) mod frame;
 mod link;
 mod schedule;
 
@@ -27,7 +27,7 @@ pub use link::{Config, Event, Link, Radio, SendError};
 /// The frame is malformed: what is wrong with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("malformed frame: {0}")]
-struct Malformed(&'static str);
+pub(crate) struct Malformed(&'static str);
 
 /// Reads little by little from the front of a frame.
 struct Reader<'a>(&'a [u8]);

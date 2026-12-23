@@ -14,6 +14,7 @@ clap = { version = "4", features = ["derive"] }
 plist = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+quick-xml = "0.42"
 serde_yaml = "0.9"
 base64 = "0.22"
 # Reading Xcode.xip: the xar table of contents is zlib, its chunks xz.
@@ -56,6 +57,10 @@ notify = "8"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "signal"] }
 tungstenite = "0.30"
+
+# `compote setup --airdrop`: the Wi-Fi card, on Linux only so far.
+[target.'cfg(target_os = "linux")'.dependencies]
+compote-airdrop = { path = "../compote-airdrop" }
 
 [dev-dependencies]
 tempfile = "3"

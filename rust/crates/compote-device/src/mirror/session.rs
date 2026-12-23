@@ -1,6 +1,7 @@
 //! A `mirror-stream` session: the displayservice stream to stdout, stdin lines to HID.
 
 use std::{
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -27,10 +28,11 @@ use tokio::io::AsyncBufReadExt;
 
 use super::{
     events::{self, Announcer, Orientation},
-    feedback::Every,
+    feedback::{Every, Liveness},
     geometry::Geometry,
     input,
     keyboard::Layout,
+    leftover,
     lock::{self, LockGate},
     order::{Order, Packet},
     orientation::{self, SpringBoard},
@@ -63,12 +65,18 @@ const LAST_GESTURE: Duration = Duration::from_secs(2);
 /// Why the session ended when its stdin did.
 const END_OF_INPUT: &str = "end of input";
 
+/// How long the device may take to confirm the end of the stream.
+const STOP: Duration = Duration::from_secs(3);
+
 pub struct Options {
     /// The hardware-keyboard layout; guessed from the device's locale when `None`.
     pub layout: Option<Layout>,
     /// Send keyboard input without knowing that the device is unlocked.
     pub allow_keyboard: bool,
     pub tuning: Tuning,
+    /// Where a session that ends without the device's knowledge is remembered, by UDID.
+    pub config: PathBuf,
+    pub udid: String,
 }
 
 fn event(json: serde_json::Value) {
@@ -235,9 +243,84 @@ pub async fn run(
         .context("connecting to the display service; is the developer disk image mounted?")?;
     let audio_udp = handle.bind_udp(0).await?;
     let video_udp = handle.bind_udp(0).await?;
-    let receiver_ip = handle.host_ip().to_string();
-    let sender_ip = handle.peer_ip().to_string();
-    let call_info = CallInfoBlob {
+    // Written before the device starts anything: a process killed later can't write it.
+    let mark = leftover::Mark::set(&options.config, &options.udid).unwrap_or_else(|e| {
+        eprintln!("warning: can't remember that the mirror is open: {e:#}");
+        None
+    });
+    let ends = Ends {
+        receiver_ip: handle.host_ip().to_string(),
+        audio_port: audio_udp.local_port(),
+        video_port: video_udp.local_port(),
+        sender_ip: handle.peer_ip().to_string(),
+    };
+    let ended = match start(&mut display, &ends, &tuning).await {
+        Ok(started) => {
+            let audio = tokio::spawn(keep_audio(audio_udp, started.audio_ssrc));
+            let reason = stream(
+                handle,
+                handshake,
+                &video_udp,
+                started.negotiated,
+                started.video_ssrc,
+                layout,
+                options.allow_keyboard,
+                watching_lock,
+                &mut lock_rx,
+                &tuning,
+            )
+            .await;
+            audio.abort();
+            Ok(reason)
+        }
+        Err(e) => Err(e),
+    };
+    // Also when the video didn't start: the audio may have.
+    let stopped = match tokio::time::timeout(STOP, display.stop_media_stream()).await {
+        Ok(Ok(_)) => true,
+        Ok(Err(e)) => {
+            eprintln!("warning: stopping the stream: {e}");
+            false
+        }
+        Err(_) => {
+            eprintln!("warning: stopping the stream: no answer from the device");
+            false
+        }
+    };
+    if let Some(mark) = mark {
+        if stopped {
+            mark.clear();
+        } else {
+            mark.leave();
+        }
+    }
+    let reason = ended?;
+    // First: a viewer has nothing more to show.
+    event(events::stopped(&reason));
+    if !stopped {
+        leftover::end_over_wifi(&options.config, &options.udid).await;
+    }
+    Ok(())
+}
+
+/// The addresses of the two streams.
+struct Ends {
+    receiver_ip: String,
+    audio_port: u16,
+    video_port: u16,
+    sender_ip: String,
+}
+
+/// What the device answered to the start of the two streams.
+struct Started {
+    negotiated: (u32, u32),
+    /// RTCP feedback is only honoured from the SSRC the device assigned us.
+    video_ssrc: u32,
+    audio_ssrc: u32,
+}
+
+fn call_info() -> CallInfoBlob {
+    CallInfoBlob {
         call_id: 0,
         client_version: 1,
         device_type: "Mac17,7".into(),
@@ -245,73 +328,120 @@ pub async fn run(
         os_version: "25F71".into(),
         device_name: None,
         audio_device_uid: None,
-    };
-    let session = uuid::Uuid::new_v4();
-    let call_id = || uuid::Uuid::new_v4().to_string().to_uppercase();
-    display
-        .start_media_stream(build_start_audio_parameters(
-            &receiver_ip,
-            audio_udp.local_port(),
-            &sender_ip,
+    }
+}
+
+fn call_id() -> String {
+    uuid::Uuid::new_v4().to_string().to_uppercase()
+}
+
+/// `params` with the time the device waits for a silent receiver, where idevice asks for an
+/// hour.
+fn giving_up_after(secs: u64, mut params: Dictionary) -> Dictionary {
+    params.insert("timeout".into(), XPCObject::UInt64(secs));
+    params
+}
+
+/// What starts the session: the video is refused without it.
+fn audio_request(ends: &Ends, tuning: &Tuning, session: uuid::Uuid) -> Result<Dictionary> {
+    Ok(giving_up_after(
+        tuning.audio_timeout(),
+        build_start_audio_parameters(
+            &ends.receiver_ip,
+            ends.audio_port,
+            &ends.sender_ip,
             50000,
-            build_screen_audio_offer(&call_id(), &call_info)?,
+            build_screen_audio_offer(&call_id(), &call_info())?,
             tuning.client,
             session,
-        ))
+        ),
+    ))
+}
+
+fn video_request(
+    ends: &Ends,
+    tuning: &Tuning,
+    session: uuid::Uuid,
+    our_ssrc: u32,
+) -> Result<Dictionary> {
+    let offer = build_screen_video_offer_with(
+        &call_id(),
+        &call_info(),
+        our_ssrc,
+        &tuning.features,
+        tuning.bitrate,
+    )?;
+    let params = build_start_video_parameters(
+        &ends.receiver_ip,
+        ends.video_port,
+        &ends.sender_ip,
+        50001,
+        offer,
+        tuning.client,
+        1,
+        session,
+    );
+    Ok(giving_up_after(
+        tuning.timeout,
+        on_network(tuning.network, params),
+    ))
+}
+
+async fn start(
+    display: &mut DisplayServiceClient<Box<dyn ReadWrite>>,
+    ends: &Ends,
+    tuning: &Tuning,
+) -> Result<Started> {
+    let session = uuid::Uuid::new_v4();
+    let random = || uuid::Uuid::new_v4().as_u128() as u32;
+    let audio = display
+        .start_media_stream(audio_request(ends, tuning, session)?)
         .await
         .context("starting the screen-sharing session")?;
-    let our_ssrc = uuid::Uuid::new_v4().as_u128() as u32;
-    let answer = display
-        .start_media_stream(on_network(
-            tuning.network,
-            build_start_video_parameters(
-                &receiver_ip,
-                video_udp.local_port(),
-                &sender_ip,
-                50001,
-                build_screen_video_offer_with(
-                    &call_id(),
-                    &call_info,
-                    our_ssrc,
-                    &tuning.features,
-                    tuning.bitrate,
-                )?,
-                tuning.client,
-                1,
-                session,
-            ),
-        ))
+    let our_ssrc = random();
+    let video = display
+        .start_media_stream(video_request(ends, tuning, session, our_ssrc)?)
         .await
         .context("starting the video stream")?;
-    let negotiated = negotiated_size(&answer).unwrap_or((0, 0));
-    if timing::stamp().is_some()
-        && let Some(config) = stream_config(&answer)
-    {
+    if timing::stamp().is_some() {
         eprintln!("Asked: {tuning:?}");
-        eprintln!("Negotiated: {}", tuning::describe(config));
+        for (what, answer) in [("Negotiated", &video), ("Negotiated for audio", &audio)] {
+            match stream_config(answer) {
+                Some(config) => eprintln!("{what}: {}", tuning::describe(config)),
+                None => eprintln!("{what}: no stream configuration in the answer"),
+            }
+        }
     }
-    // RTCP feedback is only honoured from the SSRC the device assigned us.
-    let our_ssrc = feedback_ssrc(&answer).unwrap_or(our_ssrc);
+    Ok(Started {
+        negotiated: negotiated_size(&video).unwrap_or((0, 0)),
+        video_ssrc: feedback_ssrc(&video).unwrap_or(our_ssrc),
+        audio_ssrc: feedback_ssrc(&audio).unwrap_or_else(random),
+    })
+}
 
-    let reason = stream(
-        handle,
-        handshake,
-        &video_udp,
-        negotiated,
-        our_ssrc,
-        layout,
-        options.allow_keyboard,
-        watching_lock,
-        &mut lock_rx,
-        &tuning,
-    )
-    .await;
-    if let Err(e) = display.stop_media_stream().await {
-        eprintln!("warning: stopping the stream: {e}");
+/// Keeps the audio stream, which nobody listens to, alive: the device ends it too when its
+/// receiver is silent. Reads what comes, which would pile up otherwise.
+async fn keep_audio(audio: idevice::tcp::handle::UdpSocketHandle, our_ssrc: u32) {
+    let mut liveness = Liveness::new(TICK, Instant::now());
+    let mut tick = tokio::time::interval(Liveness::PERIOD);
+    let mut heard = false;
+    loop {
+        tokio::select! {
+            datagram = audio.recv() => {
+                let Ok(datagram) = datagram else { return };
+                liveness.heard(datagram.source_port);
+                if !heard && timing::stamp().is_some() {
+                    eprintln!("The audio stream is heard: reports go to its port.");
+                }
+                heard = true;
+            }
+            _ = tick.tick() => {
+                if let Some(port) = liveness.due(Instant::now()) {
+                    let _ = audio.send_to(port, build_liveness(our_ssrc, "compote", &[])).await;
+                }
+            }
+        }
     }
-    drop(audio_udp);
-    event(events::stopped(&reason));
-    Ok(())
 }
 
 /// Runs the session until it ends, and returns why.
@@ -466,7 +596,7 @@ async fn pump(
     let mut last_ts: Option<u32> = None;
     let mut fir_seq = 0u8;
     let mut control = tuning.control.map(|period| Every::new(period, TICK, start));
-    let mut liveness = Every::new(Duration::from_secs(1), TICK, start);
+    let mut liveness = Liveness::new(TICK, start);
     let mut last_packet = Instant::now();
     let mut tick = tokio::time::interval(TICK);
     let interrupted = tokio::signal::ctrl_c();
@@ -480,6 +610,7 @@ async fn pump(
                     return "the tunnel closed".into();
                 };
                 last_packet = Instant::now();
+                liveness.heard(datagram.source_port);
                 let arrived = timing::stamp();
                 if is_rtcp(&datagram.data) {
                     if let Some(report) = arrived.and_then(|at| timing::report(&datagram.data, at)) {
@@ -571,9 +702,9 @@ async fn pump(
                         let clock = start.elapsed().as_millis() as u16;
                         let _ = video.send_to(port, build_rctl(our_ssrc, clock, frames, highest_seq)).await;
                     }
-                    if liveness.due(Instant::now()) {
-                        let _ = video.send_to(port, build_liveness(our_ssrc, "compote", &[])).await;
-                    }
+                }
+                if let Some(port) = liveness.due(Instant::now()) {
+                    let _ = video.send_to(port, build_liveness(our_ssrc, "compote", &[])).await;
                 }
             }
             Ok(()) = asked.changed() => {
@@ -769,6 +900,38 @@ mod tests {
             );
         assert_eq!(feedback_ssrc(&answer), Some(4266005123));
         assert_eq!(feedback_ssrc(&plist::Value::Boolean(true)), None);
+    }
+
+    /// TASK-b590: idevice asks for 3600 s, and the iPhone kept the mirror for as long.
+    #[test]
+    fn both_streams_ask_the_device_to_give_up_on_a_silent_receiver() {
+        let ends = Ends {
+            receiver_ip: "fd00::2".into(),
+            audio_port: 1,
+            video_port: 2,
+            sender_ip: "fd00::1".into(),
+        };
+        let session = uuid::Uuid::nil();
+        let timeouts = |tuning: &Tuning| {
+            [
+                audio_request(&ends, tuning, session).unwrap(),
+                video_request(&ends, tuning, session, 7).unwrap(),
+            ]
+            .map(|params| match params.get("timeout") {
+                Some(XPCObject::UInt64(secs)) => *secs,
+                other => panic!("{other:?}"),
+            })
+        };
+        let asked = timeouts(&Tuning::default());
+        assert_eq!(asked, [20, 20]);
+        // Within the 30 s the task allows, and after we would have given up ourselves.
+        assert!(asked.iter().all(|&s| s < 30 && s > SILENCE.as_secs()));
+        let tuning = Tuning {
+            timeout: 40,
+            audio_timeout: Some(3600),
+            ..Tuning::default()
+        };
+        assert_eq!(timeouts(&tuning), [3600, 40]);
     }
 
     #[test]
