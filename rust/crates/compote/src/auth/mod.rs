@@ -261,6 +261,24 @@ fn is_transient(error: &str) -> bool {
     .any(|status| error.contains(status))
 }
 
+/// Apple's code for "This action could not be completed due to possible environment mismatch."
+const ENVIRONMENT_MISMATCH: i64 = -29004;
+
+const MISMATCH_HELP: &str = "Apple refused the login before checking the password (-29004, \
+\"possible environment mismatch\"). This is not about your password. Since December 2026 Apple \
+answers this to many tools like compote, at times and not always. Don't try again right away, as \
+repeated failures may lock your Apple ID: wait a few hours, then run `compote auth login` again. \
+A login that was saved before is kept.";
+
+fn mismatch(error: &Report) -> bool {
+    error.iter_reports().any(|node| {
+        matches!(
+            node.downcast_current_context::<SideloadError>(),
+            Some(SideloadError::AuthWithMessage(ENVIRONMENT_MISMATCH, _))
+        )
+    })
+}
+
 /// Logs in with a password and, when asked, a two-factor code; returns the token to save.
 ///
 /// `two_factor` answers Apple's two-factor challenge. A transient server error before the
@@ -304,7 +322,10 @@ where
                     tokio::time::sleep(std::time::Duration::from_secs(attempt * 2)).await;
                     continue;
                 }
-                return Err(anyhow!("{text}"));
+                return Err(match mismatch(&error) {
+                    true => anyhow!(MISMATCH_HELP),
+                    false => anyhow!("{text}"),
+                });
             }
         }
     };
@@ -507,6 +528,21 @@ mod tests {
             registered_identifier("XTL-3F3S2CJARV.dev.haksolot.Hello", "3F3S2CJARV"),
             "XTL-3F3S2CJARV.dev.haksolot.Hello"
         );
+    }
+
+    #[test]
+    fn an_environment_mismatch_is_told_from_a_wrong_password() {
+        use rootcause::prelude::ResultExt;
+        let error = |code, message: &str| {
+            let refused = SideloadError::AuthWithMessage(code, message.into());
+            let result: Result<(), Report> = Err(Report::new_sendsync(refused).into_dynamic());
+            let error = result
+                .context("GrandSlam error during initial login request")
+                .context("Failed to log in to Apple ID");
+            error.unwrap_err().into_dynamic()
+        };
+        assert!(mismatch(&error(-29004, "possible environment mismatch")));
+        assert!(!mismatch(&error(-20101, "incorrect password (-29004)")));
     }
 
     #[test]

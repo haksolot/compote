@@ -4,10 +4,19 @@
 /// The innermost reason iOS gives in a CoreDevice error message, if it has one.
 pub fn readable_reason(message: &str) -> Option<String> {
     // Nested errors come after the ones wrapping them, so the last reason is the innermost.
-    strings_for(message, "NSLocalizedFailureReason")
+    let reason = strings_for(message, "NSLocalizedFailureReason")
         .pop()
-        .or_else(|| strings_for(message, "NSLocalizedDescription").pop())
+        .or_else(|| strings_for(message, "NSLocalizedDescription").pop())?;
+    // iOS gives three causes at once; this one is by far the most frequent, and easy to fix.
+    Some(match reason.contains("explicitly trusted by the user") {
+        true => format!("{reason} {TRUST_HELP}"),
+        false => reason,
+    })
 }
+
+const TRUST_HELP: &str = "If iOS doesn't trust the developer yet, as after the first app or once \
+all were removed: on the device, open Settings > General > VPN & Device Management, choose your \
+Apple ID and tap Trust, then try again.";
 
 /// Every value of `"key": String("…")` in a printed plist, unescaped.
 fn strings_for(message: &str, key: &str) -> Vec<String> {
@@ -55,6 +64,14 @@ mod tests {
                 "Unable to launch XTL-3F3S2CJARV.dev.haksolot.Hello.dev because the device was not, or could not be, unlocked."
             )
         );
+    }
+
+    #[test]
+    fn says_where_to_trust_the_developer() {
+        let message = r#"Dictionary({"NSLocalizedFailureReason": String("Unable to launch com.example.App because it has an invalid code signature, inadequate entitlements or its profile has not been explicitly trusted by the user.")})"#;
+        let reason = readable_reason(message).unwrap();
+        assert!(reason.starts_with("Unable to launch com.example.App because"));
+        assert!(reason.contains("VPN & Device Management"));
     }
 
     #[test]
