@@ -392,6 +392,7 @@ fn a_plan_says_what_is_needed_and_offered() {
         "{text}"
     );
     assert!(text.contains("can make 0 more, of 10"), "{text}");
+    assert!(text.contains("would stop at the limit"), "{text}");
     assert!(text.contains("[1] dev.Old\n"), "{text}");
     assert!(text.contains("No device was looked at"), "{text}");
     assert!(text.ends_with("Nothing was changed."), "{text}");

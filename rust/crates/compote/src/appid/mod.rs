@@ -448,7 +448,10 @@ pub fn plan(account: &ListAppIdsResponse, choices: &Choices, request: &Request<'
         .filter(|_| account.max_quantity.is_some());
     lines.push(match left {
         _ if missing.is_empty() => "Signing it would register nothing.".into(),
-        Some(left) if left < missing.len() as i64 => limits::app_ids(account, &missing, 0),
+        Some(left) if left < missing.len() as i64 => format!(
+            "Signing it would stop at the limit, with: {}",
+            limits::app_ids(account, &missing, 0)
+        ),
         Some(_) => format!("Signing it would register {}.", missing.len()),
         None => format!(
             "Signing it would try to register {}; only Apple's answer then says if there is room.",
