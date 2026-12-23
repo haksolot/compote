@@ -44,11 +44,11 @@ mod tests {
     fn lists_bundle_ids_and_executables_sorted() {
         let lookup = HashMap::from([
             (
-                "XTL-3F3S2CJARV.dev.haksolot.Hello".to_string(),
+                "XTL-TEAMID1234.dev.haksolot.Hello".to_string(),
                 info(Some("Hello")),
             ),
             (
-                "XTL-3F3S2CJARV.dev.haksolot.Hello.dev".to_string(),
+                "XTL-TEAMID1234.dev.haksolot.Hello.dev".to_string(),
                 info(Some("Hello")),
             ),
             ("com.example.NoExec".to_string(), info(None)),
@@ -58,8 +58,8 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "XTL-3F3S2CJARV.dev.haksolot.Hello",
-                "XTL-3F3S2CJARV.dev.haksolot.Hello.dev",
+                "XTL-TEAMID1234.dev.haksolot.Hello",
+                "XTL-TEAMID1234.dev.haksolot.Hello.dev",
                 "com.example.NoExec"
             ]
         );

@@ -8,29 +8,29 @@ struct ProvisioningIdentifiersTests {
     @Test func prefixesAPlainBundleID() {
         #expect(
             ProvisioningIdentifiers.registeredIdentifier(for: "dev.you.Hello", identityID: identityID)
-                == "XTL-3F3S2CJARV.dev.you.Hello"
+                == "XTL-TEAMID1234.dev.you.Hello"
         )
     }
 
     @Test func keepsTheBundleIDOfAnAppAlreadySignedByCompote() {
         // An .ipa from `compote dev build --sign` already carries the prefixed ID.
         #expect(
-            ProvisioningIdentifiers.registeredIdentifier(for: "XTL-3F3S2CJARV.dev.you.Hello", identityID: identityID)
-                == "XTL-3F3S2CJARV.dev.you.Hello"
+            ProvisioningIdentifiers.registeredIdentifier(for: "XTL-TEAMID1234.dev.you.Hello", identityID: identityID)
+                == "XTL-TEAMID1234.dev.you.Hello"
         )
     }
 
     @Test func replacesThePrefixOfAnotherIdentity() {
         #expect(
             ProvisioningIdentifiers.registeredIdentifier(for: "XTL-OTHER.dev.you.Hello", identityID: identityID)
-                == "XTL-3F3S2CJARV.dev.you.Hello"
+                == "XTL-TEAMID1234.dev.you.Hello"
         )
     }
 
     @Test func extensionsKeepTheirSuffix() {
         #expect(
-            ProvisioningIdentifiers.registeredIdentifier(for: "XTL-3F3S2CJARV.dev.you.Hello.Widget", identityID: identityID)
-                == "XTL-3F3S2CJARV.dev.you.Hello.Widget"
+            ProvisioningIdentifiers.registeredIdentifier(for: "XTL-TEAMID1234.dev.you.Hello.Widget", identityID: identityID)
+                == "XTL-TEAMID1234.dev.you.Hello.Widget"
         )
     }
 }
