@@ -89,6 +89,18 @@ enum Command {
     /// The first launch downloads Apple's developer disk image (17 MB) and mounts it on the
     /// device. The device must be unlocked.
     Launch(device::LaunchArgs),
+    /// Debug the app on the device with lldb
+    ///
+    /// Builds the project in the current directory, signs and installs it, launches it stopped
+    /// before its first instruction, and opens the lldb of the Swift toolchain on it. With an
+    /// app, debugs that installed one instead; with --attach, the one that is running.
+    ///
+    /// Quitting lldb leaves the app running. The device must be unlocked, with Developer Mode
+    /// on, and the app signed for development, as compote signs them.
+    ///
+    /// With --dap, an editor such as VS Code debugs the app through compote: see
+    /// docs/commands.md for its launch.json.
+    Debug(device::debug::DebugArgs),
     /// Stream an app's logs from a device
     ///
     /// Streams the device's system log, keeping only the lines of the chosen app. Without an
@@ -479,6 +491,10 @@ fn main() -> ExitCode {
         Command::Launch(args) => match device::launch(args) {
             Ok(true) => Ok(()),
             Ok(false) => return ExitCode::FAILURE,
+            Err(error) => Err(error),
+        },
+        Command::Debug(args) => match device::debug::debug(args) {
+            Ok(code) => return code,
             Err(error) => Err(error),
         },
         Command::Logs(args) => device::logs(args),

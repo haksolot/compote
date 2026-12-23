@@ -12,6 +12,7 @@ pub mod capture;
 pub mod consent;
 pub mod container;
 pub mod ddi;
+pub mod debug;
 pub mod device_error;
 pub mod devices;
 pub mod discovery;

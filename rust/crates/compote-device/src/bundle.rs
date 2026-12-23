@@ -403,7 +403,7 @@ fn is_error(answer: &str) -> bool {
         && matches!(answer.as_bytes().get(3), None | Some(b';'))
 }
 
-fn readable(answer: &str) -> String {
+pub(crate) fn readable(answer: &str) -> String {
     if answer.is_empty() {
         return "it doesn't know this request".into();
     }

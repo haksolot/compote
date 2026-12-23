@@ -45,9 +45,11 @@ pub const CONTAINERS: [Container; 2] = [
         members: &[
             ("a4", "bld.noasserts.msi"),
             ("a5", "cli.noasserts.msi"),
+            ("a6", "dbg.noasserts.msi"),
             ("a7", "ide.noasserts.msi"),
             ("a17", "bld.noasserts.cab"),
             ("a18", "cli.noasserts.cab"),
+            ("a19", "dbg.noasserts.cab"),
             ("a20", "ide.noasserts.cab"),
         ],
     },
@@ -57,8 +59,10 @@ pub const CONTAINERS: [Container; 2] = [
         size: 573_424_748,
         sha256: "824116af4c67ab4e5b079dc000cfaa6dace0221a963043d0dbef69672441eaa4",
         members: &[
+            ("a8", "python.msi"),
             ("a10", "rtl.amd64.msi"),
             ("a12", "windows.msi"),
+            ("a21", "python.cab"),
             ("a23", "rtl.amd64.cab"),
             ("a29", "windows.cab"),
             ("a31", "sdk.windows.x64.cab"),
@@ -68,14 +72,17 @@ pub const CONTAINERS: [Container; 2] = [
 
 /// The packages unpacked, with the cabinets of each that compote takes: the build tools
 /// (compiler, linker), the command line tools (SwiftPM), the IDE tools, the runtime and the
-/// Windows platform for x86_64 hosts (the arm64 and x86 SDKs, Android and the debugger stay
-/// out). The IDE package holds the toolchain's own `FoundationXML` and `swiftRegexBuilder`
+/// Windows platform for x86_64 hosts (the arm64 and x86 SDKs and Android stay out). The
+/// debugger is for `compote debug`; liblldb loads the Python of the installer, which it finds
+/// beside the toolchain, and does not start without it. The IDE package holds the toolchain's own `FoundationXML` and `swiftRegexBuilder`
 /// assemblies, without which `swift-package.exe` and `swift-build.exe` do not start
 /// (Windows error 14001, side-by-side configuration).
-pub const PACKAGES: [(&str, &[&str]); 5] = [
+pub const PACKAGES: [(&str, &[&str]); 7] = [
     ("bld.noasserts.msi", &["bld.noasserts.cab"]),
     ("cli.noasserts.msi", &["cli.noasserts.cab"]),
     ("ide.noasserts.msi", &["ide.noasserts.cab"]),
+    ("dbg.noasserts.msi", &["dbg.noasserts.cab"]),
+    ("python.msi", &["python.cab"]),
     ("rtl.amd64.msi", &["rtl.amd64.cab"]),
     ("windows.msi", &["windows.cab", "sdk.windows.x64.cab"]),
 ];
