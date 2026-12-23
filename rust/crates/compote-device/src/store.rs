@@ -59,6 +59,20 @@ pub fn usb_lock(config: &Path, udid: &str) -> Result<std::fs::File> {
     std::fs::File::open(&path).with_context(|| format!("opening {}", path.display()))
 }
 
+/// The file that says a mirror was started on the device and not known to have ended; locked
+/// by the process that shows it (see `mirror::leftover`).
+pub fn mirror_mark_path(config: &Path, udid: &str) -> PathBuf {
+    device_dir(config, udid).join("mirror-open")
+}
+
+/// Creates the file of [`mirror_mark_path`] unless it is there, and opens it.
+pub fn open_mirror_mark(config: &Path, udid: &str) -> Result<std::fs::File> {
+    create_private_dir(&device_dir(config, udid))?;
+    let path = mirror_mark_path(config, udid);
+    write_private(&path, &[])?;
+    std::fs::File::open(&path).with_context(|| format!("opening {}", path.display()))
+}
+
 fn save_record(config: &Path, udid: &str, name: &str, record: &[u8]) -> Result<PathBuf> {
     let devices = config.join("devices");
     create_private_dir(&devices)?;

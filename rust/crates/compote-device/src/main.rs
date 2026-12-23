@@ -20,7 +20,7 @@ use compote_device::{
     list_devices, lockdown_session, mirror, parse_host, pull_reports, remote_tunnel,
     select_reports,
     text::printable,
-    usb_device, watches, wifi,
+    usb_device, usb_tunnel, watches, wifi,
     wifi::{WIFI_DOMAIN, WIFI_KEY},
     wifi_target,
 };
@@ -163,9 +163,17 @@ enum Command {
         #[arg(long, hide = true)]
         timing: bool,
         /// Ask the device's encoder for something else, NAME=VALUE: bitrate, features,
-        /// network, client, ack (on or off), control (ms, 0 for never).
+        /// network, client, ack (on or off), control (ms, 0 for never), timeout and
+        /// audio-timeout (seconds without a word from us before the device ends the stream).
         #[arg(long = "try", hide = true, value_name = "NAME=VALUE")]
         tries: Vec<mirror::tuning::Try>,
+    },
+    /// Say each second whether the device has a mirror under way, when that changes: to time
+    /// how long one outlives its viewer. Start it before the viewer goes.
+    #[command(hide = true)]
+    MirrorStatus {
+        #[arg(long, default_value_t = 90)]
+        secs: u64,
     },
     /// Copy crash reports from the device.
     PullCrash {
@@ -253,7 +261,7 @@ async fn run(cli: Cli) -> Result<()> {
         let udid = target.udid.clone();
         let consent = Consent::new(&config, &udid, cli.udid.is_some());
         let (handle, handshake) = remote_tunnel(target).await?;
-        return run_wifi(cli.command, &udid, consent, handle, handshake).await;
+        return run_wifi(cli.command, &config, &udid, consent, handle, handshake).await;
     }
     if let Command::RsdServices = &cli.command {
         bail!("rsd-services needs --wifi");
@@ -363,8 +371,14 @@ async fn run(cli: Cli) -> Result<()> {
                 layout: keyboard_layout,
                 allow_keyboard,
                 tuning: tries.into_iter().collect(),
+                config: config.clone(),
+                udid: device.udid.clone(),
             };
             mirror::session::run(&mut handle, &mut handshake, options).await?;
+        }
+        Command::MirrorStatus { secs } => {
+            let (mut handle, mut handshake) = usb_tunnel(provider).await?;
+            mirror::status::watch(&mut handle, &mut handshake, Duration::from_secs(secs)).await?;
         }
         Command::PullCrash { names, out } => {
             let mut client = CrashReportCopyMobileClient::connect(provider).await?;
@@ -380,6 +394,7 @@ async fn run(cli: Cli) -> Result<()> {
 /// Runs `command` through the CoreDevice tunnel opened over Wi-Fi.
 async fn run_wifi(
     command: Command,
+    config: &Path,
     udid: &str,
     consent: Consent,
     mut handle: AdapterHandle,
@@ -487,8 +502,13 @@ async fn run_wifi(
                 layout: keyboard_layout,
                 allow_keyboard,
                 tuning: tries.into_iter().collect(),
+                config: config.to_owned(),
+                udid: udid.to_owned(),
             };
             mirror::session::run(&mut handle, &mut handshake, options).await?;
+        }
+        Command::MirrorStatus { secs } => {
+            mirror::status::watch(&mut handle, &mut handshake, Duration::from_secs(secs)).await?;
         }
         Command::WifiEnable => bail!("wifi-enable pairs over USB; run it without --wifi"),
         Command::WifiStatus | Command::WifiDevices { .. } | Command::Devices { .. } => {
