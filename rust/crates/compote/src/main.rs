@@ -5,6 +5,7 @@
 
 #[cfg(target_os = "linux")]
 mod airdrop;
+mod appid;
 mod auth;
 mod build;
 mod dev;
@@ -201,6 +202,12 @@ enum Command {
     Sdk {
         #[command(subcommand)]
         command: SdkCommand,
+    },
+    /// See which App IDs your apps are signed under, for free Apple accounts at their limit
+    #[command(name = "app-id")]
+    AppId {
+        #[command(subcommand)]
+        command: appid::cli::AppIdCommand,
     },
     /// Manage Apple's Metal compiler, which apps with .metal shaders need
     MetalToolchain {
@@ -437,6 +444,8 @@ enum DevCommand {
 
 #[derive(Args)]
 struct SignArgs {
+    #[command(flatten)]
+    app_ids: appid::cli::AppIdArgs,
     /// The .app to sign, in place
     app: std::path::PathBuf,
     /// UDID of the device the app is for
@@ -445,6 +454,16 @@ struct SignArgs {
     /// Name the device is registered under, the first time
     #[arg(long, default_value = "compote device")]
     device_name: String,
+}
+
+impl SignArgs {
+    fn destination(&self) -> appid::Destination {
+        appid::Destination {
+            udid: self.udid.clone(),
+            name: self.device_name.clone(),
+            installed: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -469,6 +488,8 @@ pub struct XcodeArgs {
 
 #[derive(Args)]
 struct BuildArgs {
+    #[command(flatten)]
+    app_ids: appid::cli::AppIdArgs,
     #[command(flatten)]
     xcode: XcodeArgs,
     /// Build with configuration
@@ -575,8 +596,9 @@ fn main() -> ExitCode {
         Command::Dev {
             command: Some(DevCommand::Sign(args)),
             ..
-        } => devsign::sign(&args.app, &args.udid, &args.device_name)
-            .map(|()| println!("Signed {}", args.app.display())),
+        } => devsign::sign(&args.app, args.destination(), &args.app_ids)
+            .map(|_| println!("Signed {}", args.app.display())),
+        Command::AppId { command } => appid::cli::run(command),
         Command::MetalToolchain { command } => metal::run(&command),
         Command::Sdk { command } => match command {
             SdkCommand::Install {
@@ -629,6 +651,9 @@ fn main() -> ExitCode {
 /// `compote dev build`: builds the app, then signs it with `--sign` and packs it with `--ipa`,
 /// as Swift's `DevBuildCommand`.
 fn dev_build(args: BuildArgs) -> anyhow::Result<()> {
+    if !args.sign && args.app_ids.app_id.is_some() {
+        anyhow::bail!("--app-id is for signing: add --sign");
+    }
     if args.sign {
         // Checked before building, as Swift does.
         let config = paths::config_directory()?;
@@ -647,7 +672,7 @@ fn dev_build(args: BuildArgs) -> anyhow::Result<()> {
     };
     let app = build::build(std::path::Path::new("."), &options)?.app;
     if args.sign {
-        devsign::sign_for_team(&app)?;
+        devsign::sign_for_team(&app, &args.app_ids)?;
     }
     let output = if args.ipa { ipa::package(&app)? } else { app };
     println!("Wrote to {}", output.display());

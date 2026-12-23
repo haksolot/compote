@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
 use compote_anisette::Anisette;
+use isideload::SideloadError;
 use isideload::anisette::remote_v3::RemoteV3AnisetteProvider;
 use isideload::anisette::{AnisetteClientInfo, AnisetteDataGenerator};
 use isideload::auth::apple_account::{
@@ -23,12 +24,14 @@ use isideload::auth::apple_account::{
 use isideload::auth::grandslam::GrandSlam;
 use isideload::dev::developer_session::{
     AppId, AppIdsApi, DeveloperDeviceType, DeveloperSession, DeveloperTeam, DevelopmentCertificate,
-    DevicesApi, TeamsApi,
+    DevicesApi, ListAppIdsResponse, TeamsApi,
 };
 use isideload::sideload::builder::MaxCertsBehavior;
 use isideload::sideload::cert_identity::CertificateIdentity;
 use isideload::util::storage::SideloadingStorage;
 use rootcause::Report;
+
+use crate::appid::{self, Added, Apple, limits::APP_ID_LIMIT};
 
 pub use token::XcodeToken;
 
@@ -334,12 +337,9 @@ impl Developer {
         let team = teams
             .into_iter()
             .find(|t| t.team_id == token.team_id)
-            .with_context(|| {
-                format!(
-                    "The team {} saved with your login is no longer available. Log in again with `compote auth login`.",
-                    token.team_id
-                )
-            })?;
+            .context(
+                "The team saved with your login is no longer available. Log in again with `compote auth login`.",
+            )?;
         Ok(Self {
             session,
             team,
@@ -378,36 +378,49 @@ impl Developer {
         SigningIdentity::from_isideload(&identity)
     }
 
-    /// Registers the App ID `identifier` if needed and downloads its development profile.
-    pub async fn profile(&mut self, identifier: &str, name: &str) -> Result<Vec<u8>> {
-        let existing = self
-            .session
-            .list_app_ids(&self.team, DeveloperDeviceType::Ios)
-            .await
-            .map_err(report)?
-            .app_ids
-            .into_iter()
-            .find(|id| id.identifier == identifier);
-        let app_id: AppId = match existing {
-            Some(id) => id,
-            None => self
-                .session
-                .add_app_id(&self.team, name, identifier, DeveloperDeviceType::Ios)
-                .await
-                .map_err(|e| {
-                    anyhow!(
-                        "Could not register the App ID {identifier}: {e}\n\
-                         Free Apple IDs may register at most 10 App IDs a week."
-                    )
-                })?,
-        };
+    /// Downloads the development profile of `app_id`.
+    pub async fn profile(&mut self, app_id: &AppId) -> Result<Vec<u8>> {
         let profile = self
             .session
-            .download_team_provisioning_profile(&self.team, &app_id, DeveloperDeviceType::Ios)
+            .download_team_provisioning_profile(&self.team, app_id, DeveloperDeviceType::Ios)
             .await
             .map_err(report)?;
         Ok(profile.encoded_profile.as_ref().to_vec())
     }
+}
+
+impl Apple for Developer {
+    async fn list(&mut self) -> Result<ListAppIdsResponse> {
+        self.session
+            .list_app_ids(&self.team, DeveloperDeviceType::Ios)
+            .await
+            .map_err(report)
+    }
+
+    async fn add(&mut self, name: &str, identifier: &str) -> Result<Added> {
+        let added = self
+            .session
+            .add_app_id(&self.team, name, identifier, DeveloperDeviceType::Ios)
+            .await;
+        match added {
+            Ok(id) => Ok(Added::Made(id)),
+            Err(error) if developer_error(&error) == Some(APP_ID_LIMIT) => Ok(Added::LimitReached),
+            Err(error) => Err(report(error).context(format!(
+                "Could not register the App ID {}",
+                appid::short(identifier)
+            ))),
+        }
+    }
+}
+
+/// The code of Apple's developer services in `error`, if they are what refused.
+fn developer_error(error: &Report) -> Option<i64> {
+    error.iter_reports().find_map(
+        |node| match node.downcast_current_context::<SideloadError>() {
+            Some(SideloadError::DeveloperError(code, _)) => Some(*code),
+            _ => None,
+        },
+    )
 }
 
 /// A development certificate and its private key, as compote-sign takes them.
@@ -462,6 +475,19 @@ mod tests {
             registered_identifier("XTL-3F3S2CJARV.dev.haksolot.Hello", "3F3S2CJARV"),
             "XTL-3F3S2CJARV.dev.haksolot.Hello"
         );
+    }
+
+    #[test]
+    fn apple_s_code_is_found_under_the_context_isideload_adds() {
+        use rootcause::prelude::ResultExt;
+        let refused = SideloadError::DeveloperError(9120, "Your maximum App ID limit".into());
+        let result: Result<(), Report> = Err(Report::new_sendsync(refused).into_dynamic());
+        let error = result
+            .context("Failed to add developer app ID")
+            .unwrap_err();
+        assert_eq!(developer_error(&error.into_dynamic()), Some(APP_ID_LIMIT));
+        let other = Report::new_sendsync(std::io::Error::other("9120")).into_dynamic();
+        assert_eq!(developer_error(&other), None);
     }
 
     #[test]

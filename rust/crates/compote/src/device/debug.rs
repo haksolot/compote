@@ -33,6 +33,8 @@ pub struct DebugArgs {
     #[arg(long, value_name = "path")]
     executable: Option<PathBuf>,
     #[command(flatten)]
+    app_ids: crate::appid::cli::AppIdArgs,
+    #[command(flatten)]
     xcode: crate::XcodeArgs,
     /// Build with configuration
     #[arg(short, long, value_enum, default_value = "debug")]
@@ -91,6 +93,9 @@ fn session(args: DebugArgs, editor: Option<Editor>) -> Result<ExitCode> {
     }
 
     let builds = args.app.is_none() && !args.attach;
+    if !builds && args.app_ids.app_id.is_some() {
+        bail!("--app-id is for an app compote signs, not one that is installed already");
+    }
     let built = if builds {
         let options = BuildOptions {
             release: matches!(args.configuration, crate::Configuration::Release),
@@ -114,7 +119,9 @@ fn session(args: DebugArgs, editor: Option<Editor>) -> Result<ExitCode> {
 
     super::run(move || async move {
         let (mut link, consent, bundle_id) = match &built {
-            Some(app) => crate::dev::install(&args.connection, app.clone(), &config).await?,
+            Some(app) => {
+                crate::dev::install(&args.connection, app.clone(), args.app_ids, &config).await?
+            }
             None => {
                 let device = target(&args.connection, &config).await?;
                 let mut link = connect(&device, &config).await?;

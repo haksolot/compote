@@ -54,6 +54,7 @@ Useful `compote dev run` options:
 | `--frameworks` | Also show what system frameworks (UIKit, …) log inside the app. |
 | `-w, --watch` | Rebuild, reinstall and relaunch the app each time you save a file of the project. See [Watching for changes](#watching-for-changes). |
 | `--scheme <scheme>` | Xcode scheme, for Xcode projects. |
+| `--app-id <App ID>` | Sign the app under an App ID that compote made before for another app. See [App IDs of a free account](#app-ids-of-a-free-account). |
 | `-v, --verbose` | Verbose build output. |
 
 Build output goes to the `compote/` folder of your project (add it to `.gitignore`).
@@ -532,6 +533,43 @@ Installing to device: iPhone (Wi-Fi, udid: 00008030-001A2B3C4D5E802E)
 - compote finds the iPhone with mDNS (Bonjour), then remembers its address in `~/.config/compote/devices/<udid>/last-address`. An iPhone that sleeps stops answering mDNS but still answers at that address.
 - `--usb` and `--network` force one transport.
 - If the network blocks mDNS, give the address yourself once: `compote dev --host 192.168.1.18`. compote remembers it. The port defaults to 49152, the port iOS used in our tests; give another one as `192.168.1.18:PORT`.
+
+## App IDs of a free account
+
+Each app, and each of its extensions, is signed under an App ID of your Apple account. A
+free account may make 10 in 7 days (see [what a free account
+allows](troubleshooting.md#apple-account-limits)). compote works out what the app and its
+extensions need together, and when Apple's count says they don't all fit, registers none.
+
+At the limit, compote lists the App IDs it made before that no app on the device uses, and
+you pick one, once or each time you sign this app. The app is then signed, installed and
+launched under it; your project keeps its own bundle ID.
+
+| Command | Description |
+|---|---|
+| `compote app-id plan <app>` | Say which App IDs a built `.app` needs, which would be new, and which could be used instead. Registers, signs and installs nothing. `--no-device` doesn't look at a device. |
+| `compote app-id list` | List the apps you chose another App ID for. |
+| `compote app-id forget <bundle ID>` | Sign that app under its own App ID again. |
+
+Options of `compote dev`, `dev build --sign`, `dev sign`, `install` and `debug`:
+
+| Option | Description |
+|---|---|
+| `--app-id <App ID>` | Use this one, as `app-id plan` shows it, such as `com.yourname.Old`. `own` is the app's own. Without a terminal, compote stops at the limit and asks for this option: it never picks one itself. |
+| `--remember-app-id` | With `--app-id`, use it each time this app is signed. |
+| `--replace-app` | Replace the app that is on the device under this App ID, without asking. |
+
+- compote takes an App ID for its own when it has both the identifier (`XTL-<team>.…`) and
+  the name (`XTool …`) that compote gives. Any other is taken for yours and never offered.
+- iOS wants an extension's identifier to start with its app's, so an app with a widget can
+  only take an App ID that has another one under it.
+- iOS treats two apps with the same identifier as one: installing under an App ID whose app
+  is on the device replaces that app **and destroys its data**. compote says so and asks. It
+  only sees the device it installs on: your other devices may still have the old app.
+- Of the capabilities of a reused App ID (app groups, HealthKit…), the app gets those it asks
+  for. compote names the ones that it asks for and the App ID lacks.
+- Choices are kept in `app-ids.json` in compote's config directory (`~/.config/compote`, or
+  `%APPDATA%\compote` on Windows), not in the project: they mean nothing for another account.
 
 ## Apple Developer Services
 
