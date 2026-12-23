@@ -239,3 +239,74 @@ fn builds_the_kitchen() {
             .exists()
     );
 }
+
+#[test]
+fn a_generated_project_reads_back_as_the_app_it_describes() {
+    use super::generate::{Bundle, write};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("My App");
+    std::fs::create_dir_all(root.join("Media")).unwrap();
+    std::fs::write(root.join("icon.png"), "").unwrap();
+    std::fs::write(root.join("Package.swift"), "").unwrap();
+    let mut widget_info = plist::Dictionary::new();
+    widget_info.insert("NSExtension".into(), plist::Dictionary::new().into());
+    widget_info.insert("CFBundleVersion".into(), "7".into());
+    let bundle = |product: &str, is_extension: bool, info, resources: &[&str]| Bundle {
+        product: product.into(),
+        bundle_id: format!("com.example.{product}"),
+        is_extension,
+        info,
+        resources: resources.iter().map(|r| (*r).to_owned()).collect(),
+        entitlements: None,
+    };
+    let workspace = write(
+        &root,
+        "17.0",
+        &[
+            bundle(
+                "Demo",
+                false,
+                plist::Dictionary::new(),
+                &["Media", "icon.png", "icon.png"],
+            ),
+            bundle("DemoWidget", true, widget_info, &[]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(workspace, root.join("compote/Demo.xcworkspace"));
+
+    let sdk = fake_sdk(dir.path());
+    let layout = Layout {
+        products: dir.path().join("Products"),
+        intermediates: dir.path().join("Intermediates"),
+    };
+    let plan = plan(&Request {
+        container: &workspace,
+        scheme: Some("Demo-App"),
+        configuration: "Release",
+        arch: "arm64",
+        scripts: None,
+        sdk: &sdk,
+        layout: &layout,
+    })
+    .unwrap();
+    let products: Vec<_> = plan.units.iter().map(|u| u.product.as_str()).collect();
+    assert_eq!(products, ["DemoWidget.appex", "Demo.app"]);
+    let app = &plan.units[plan.app];
+    let copied: Vec<_> = app.target.phases[2]
+        .inputs
+        .iter()
+        .map(|i| i.name.as_str())
+        .collect();
+    assert_eq!(copied, ["Media", "icon.png"]);
+    assert_eq!(app.target.packages[0].name, "Demo");
+    let info = info::generate(&app.settings, &sdk, true).unwrap();
+    assert_eq!(
+        info["CFBundleIdentifier"].as_string(),
+        Some("com.example.Demo")
+    );
+    assert!(info.contains_key("UILaunchScreen"));
+    let widget = info::generate(&plan.units[0].settings, &sdk, false).unwrap();
+    assert_eq!(widget["CFBundleVersion"].as_string(), Some("7"));
+}

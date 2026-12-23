@@ -381,6 +381,10 @@ enum DevCommand {
     /// Builds the Xcode workspace or project, or the Swift package, in the current directory
     /// into compote/<Product>.app.
     Build(BuildArgs),
+    /// Generate an Xcode project for a Swift package
+    ///
+    /// Writes compote/<Product>.xcworkspace, to open the app in Xcode.
+    GenerateXcodeProject,
     /// Sign a built app for a device with your Apple ID
     ///
     /// Registers the device and an App ID per bundle, gets the development certificate and
@@ -516,6 +520,11 @@ fn main() -> ExitCode {
             command: Some(DevCommand::Build(args)),
             ..
         } => dev_build(args),
+        Command::Dev {
+            command: Some(DevCommand::GenerateXcodeProject),
+            ..
+        } => build::generate_xcode_project(std::path::Path::new("."))
+            .map(|workspace| println!("Wrote to {}", workspace.display())),
         Command::Dev {
             command: Some(DevCommand::Sign(args)),
             ..

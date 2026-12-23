@@ -314,6 +314,40 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     })
 }
 
+/// Writes an Xcode workspace for the Swift package in `directory`; gives its path.
+pub fn generate_xcode_project(directory: &Path) -> Result<PathBuf> {
+    let project = Project::discover(directory, None)?;
+    if project.xcode.is_some() {
+        bail!("generate-xcode-project requires a SwiftPM-based project");
+    }
+    let swift = crate::toolchain::resolve();
+    let package = PackageDescription::load(&swift, &project.manifest_dir)?;
+    let mut bundles = Vec::new();
+    for plan in project.plans(&package)? {
+        let mut info = plan.base_info(&project.root)?.unwrap_or_default();
+        for (key, value) in plan.extra_info {
+            info.insert(key, value);
+        }
+        let icon = plan.icon_path.as_deref().map(Path::new);
+        if let Some(stem) = icon.and_then(Path::file_stem).and_then(|s| s.to_str()) {
+            info.insert("CFBundleIconFile".into(), stem.into());
+        }
+        bundles.push(crate::xcode::generate::Bundle {
+            product: plan.product.name,
+            bundle_id: plan.bundle_id,
+            is_extension: plan.kind == BundleKind::Extension,
+            info,
+            resources: plan.resources.into_iter().chain(plan.icon_path).collect(),
+            entitlements: plan.entitlements_path,
+        });
+    }
+    let deployment_target = package
+        .ios_deployment_target
+        .as_deref()
+        .unwrap_or(swiftpm::DEFAULT_IOS_DEPLOYMENT_TARGET);
+    crate::xcode::generate::write(&project.root, deployment_target, &bundles)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn assemble(
     project: &Project,

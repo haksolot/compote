@@ -5,6 +5,7 @@ mod assets;
 mod compile;
 mod filetype;
 mod flags;
+pub mod generate;
 mod info;
 mod packages;
 mod pbxproj;
