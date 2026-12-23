@@ -186,14 +186,12 @@ pub fn generate(input: InfoInput<'_>, sdk: &DarwinSdk) -> Result<InfoOutput> {
     settings.insert("SDK_NAME", sdk.canonical_name.clone());
     settings.insert("PLATFORM_PRODUCT_BUILD_VERSION", sdk.platform_build.clone());
     settings.insert("SDK_PRODUCT_BUILD_VERSION", sdk.sdk_build.clone());
+    let deployment_target = sdk.platform.deployment_target_setting();
     settings.insert(
         "DEPLOYMENT_TARGET_SETTING_NAME",
-        "IPHONEOS_DEPLOYMENT_TARGET".to_owned(),
+        deployment_target.to_owned(),
     );
-    settings.insert(
-        "IPHONEOS_DEPLOYMENT_TARGET",
-        input.deployment_target.to_owned(),
-    );
+    settings.insert(deployment_target, input.deployment_target.to_owned());
 
     let generate_launch_screen = is_app && !plist.contains_key("UILaunchScreen");
     let default_orientations = is_app && !plist.contains_key("UISupportedInterfaceOrientations");

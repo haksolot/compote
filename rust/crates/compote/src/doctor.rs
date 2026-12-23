@@ -551,7 +551,26 @@ pub fn sdk_checks(sdk_version: Option<&str>) -> Vec<Check> {
                 .fix("Reinstall it: `compote sdk install <path to Xcode.xip>`"),
         );
     }
+    checks.push(watch_sdk_check(&sdk));
     checks
+}
+
+/// The watchOS SDK, which only watch apps need: an SDK installed before compote kept it is
+/// still ready for the others.
+fn watch_sdk_check(sdk: &crate::build::sdk::DarwinSdk) -> Check {
+    match sdk.watch() {
+        Ok(Some(watch)) => Check::ok(match watch.version {
+            Some(version) => format!("watchOS {version} SDK installed"),
+            None => "watchOS SDK installed".to_owned(),
+        }),
+        Ok(None) => Check::ok("watchOS SDK not installed").detail(format!(
+            "Only Apple Watch apps need it. {}",
+            crate::build::sdk::ADD_WATCHOS
+        )),
+        Err(error) => Check::warn("watchOS SDK is incomplete")
+            .detail(format!("{error:#}"))
+            .fix("Reinstall it: `compote sdk install <path to Xcode.xip>`"),
+    }
 }
 
 // MARK: - Devices
@@ -742,6 +761,24 @@ pub fn checks_for_device(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_the_watchos_sdk() {
+        let dir = tempfile::tempdir().unwrap();
+        let sdk = crate::build::sdk::tests::fake_sdk(dir.path());
+        let check = watch_sdk_check(&sdk);
+        assert_eq!(check.status, Status::Ok);
+        assert_eq!(check.title, "watchOS SDK not installed");
+        assert!(check.detail.unwrap().contains("compote sdk install"));
+
+        let watch = crate::build::sdk::tests::add_fake_watch(&sdk);
+        let check = watch_sdk_check(&sdk);
+        assert_eq!(check.status, Status::Ok);
+        assert_eq!(check.title, "watchOS 27.3 SDK installed");
+
+        std::fs::remove_file(watch.sdk_dir.join("SDKSettings.plist")).unwrap();
+        assert_eq!(watch_sdk_check(&sdk).status, Status::Warn);
+    }
 
     fn plain() -> Report {
         Report::new(Style { enabled: false })
