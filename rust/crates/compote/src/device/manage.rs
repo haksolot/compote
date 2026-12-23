@@ -9,6 +9,7 @@ use clap::{Args, Subcommand};
 use compote_device::store::WifiStatus;
 
 use super::{ConnectionArgs, connect, run, select, target};
+use crate::appid::Destination;
 use crate::devsign;
 
 // MARK: - install
@@ -51,7 +52,16 @@ pub fn install(args: InstallArgs) -> Result<bool> {
 
     let staging = Staging::new()?;
     let app = staging.app_from(&source)?;
-    devsign::sign(&app, &device.udid, &device.name)?;
+    let installed = {
+        let (device, config) = (device.clone(), config.clone());
+        run(move || async move { connect(&device, &config).await?.apps().await })?
+    };
+    let destination = Destination {
+        udid: device.udid.clone(),
+        name: device.name.clone(),
+        installed: Some(installed),
+    };
+    let signer = devsign::sign(&app, destination)?;
 
     let result = {
         let (device, config, app) = (device.clone(), config.clone(), app.clone());
@@ -70,7 +80,7 @@ pub fn install(args: InstallArgs) -> Result<bool> {
             Ok(true)
         }
         Err(error) => {
-            println!("\nError: {error:#}");
+            println!("\nError: {:#}", signer.explain_install(error));
             Ok(false)
         }
     }

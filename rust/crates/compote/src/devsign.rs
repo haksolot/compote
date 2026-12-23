@@ -5,18 +5,11 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use compote_sign::{BundleSigning, Identity};
 
+use crate::appid::{self, Bundle, Destination, Terminal, limits};
 use crate::auth::{self, Developer};
-
-/// One bundle of the app and the App ID it is signed under.
-struct Bundle {
-    /// Path relative to the app, `""` for the app itself.
-    path: String,
-    original_id: String,
-    registered_id: String,
-}
 
 /// The bundle ID of the bundle at `dir`, as its Info.plist has it.
 pub fn bundle_id(dir: &Path) -> Result<String> {
@@ -30,34 +23,13 @@ pub fn bundle_id(dir: &Path) -> Result<String> {
         .with_context(|| format!("{} has no CFBundleIdentifier", info.display()))
 }
 
-fn bundles(app: &Path, team_id: &str) -> Result<Vec<Bundle>> {
-    let mut paths = vec![String::new()];
-    paths.extend(compote_sign::nested_bundles(app)?);
-    paths
-        .into_iter()
-        // Frameworks are signed with the app's identity and need no App ID.
-        .filter(|path| !path.ends_with(".framework"))
-        .map(|path| {
-            let dir = if path.is_empty() {
-                app.to_owned()
-            } else {
-                app.join(&path)
-            };
-            let original_id = bundle_id(&dir)?;
-            Ok(Bundle {
-                registered_id: auth::registered_identifier(&original_id, team_id),
-                path,
-                original_id,
-            })
-        })
-        .collect()
-}
-
-/// Signs `app` in place for the device `udid`. Each bundle gets its own App ID and is signed
-/// with its profile's entitlements, as a development build is. Capabilities beyond what a
-/// team profile grants (app groups, iCloud...) are not registered yet.
-pub fn sign(app: &Path, udid: &str, device_name: &str) -> Result<()> {
-    prepare(app, Some((udid, device_name)))?.sign(app)
+/// Signs `app` in place for the device. Each bundle gets its own App ID and is signed with its
+/// profile's entitlements, as a development build is. Capabilities beyond what a team profile
+/// grants (app groups, iCloud...) are not registered yet.
+pub fn sign(app: &Path, destination: Destination) -> Result<Signer> {
+    let signer = prepare(app, Some(destination))?;
+    signer.sign(app)?;
+    Ok(signer)
 }
 
 /// Signs `app` in place for the devices the team has already registered, registering none,
@@ -75,41 +47,47 @@ pub struct Signer {
     /// The bundles' paths and original bundle IDs, to tell whether a rebuild still matches.
     bundles: Vec<(String, String)>,
     plan: BTreeMap<String, BundleSigning>,
+    team: String,
+    destination: Option<Destination>,
 }
 
-/// Registers the device, when given as (UDID, name), and gets the certificate and profiles to
-/// sign `app` with.
-pub fn prepare(app: &Path, device: Option<(&str, &str)>) -> Result<Signer> {
+/// Registers the device, when given, and gets the certificate and profiles to sign `app` with.
+pub fn prepare(app: &Path, destination: Option<Destination>) -> Result<Signer> {
     let config = crate::paths::config_directory()?;
     let token = auth::token::saved(&config)?;
+    let bundles = appid::bundles(app)?;
     let runtime = auth::runtime()?;
     runtime.block_on(async {
         let mut developer = Developer::restore(&config, &token).await?;
-        if let Some((udid, device_name)) = device {
-            eprintln!("Registering the device {udid}...");
-            developer.register_device(udid, device_name).await?;
+        let team = developer.team.team_id.clone();
+        if let Some(device) = &destination {
+            eprintln!("Registering the device {}...", device.name);
+            developer
+                .register_device(&device.udid, &device.name)
+                .await?;
         }
+        let request = appid::Request {
+            team: &team,
+            bundles: &bundles,
+            destination: destination.as_ref(),
+        };
+        // Before the certificate, which may ask to revoke another.
+        let app_ids = appid::place(&mut developer, &mut Terminal, &request).await?;
         eprintln!("Fetching the development certificate...");
         let identity = developer.certificate(confirm_revocation).await?;
         let mut plan = BTreeMap::new();
-        let mut originals = Vec::new();
-        for bundle in bundles(app, &developer.team.team_id)? {
+        for (bundle, app_id) in bundles.iter().zip(app_ids) {
             eprintln!(
                 "Provisioning {} as {}...",
-                bundle.original_id, bundle.registered_id
+                bundle.original,
+                appid::short(&app_id.identifier)
             );
-            let profile = developer
-                .profile(
-                    &bundle.registered_id,
-                    &auth::app_id_name(&bundle.original_id),
-                )
-                .await?;
+            let profile = developer.profile(&app_id).await?;
             let entitlements = compote_sign::profile_entitlements(&profile)?;
-            originals.push((bundle.path.clone(), bundle.original_id));
             plan.insert(
-                bundle.path,
+                bundle.path.clone(),
                 BundleSigning {
-                    bundle_id: Some(bundle.registered_id),
+                    bundle_id: Some(app_id.identifier),
                     profile: Some(profile),
                     entitlements: Some(entitlements),
                 },
@@ -118,27 +96,34 @@ pub fn prepare(app: &Path, device: Option<(&str, &str)>) -> Result<Signer> {
         Ok(Signer {
             certificate_der: identity.certificate_der,
             private_key_pem: identity.private_key_pem,
-            bundles: originals,
+            bundles: pairs(bundles),
             plan,
+            team,
+            destination,
         })
     })
+}
+
+fn pairs(bundles: Vec<Bundle>) -> Vec<(String, String)> {
+    bundles.into_iter().map(|b| (b.path, b.original)).collect()
 }
 
 impl Signer {
     /// Whether `app`, freshly built, has the bundles this signer was prepared for.
     pub fn covers(&self, app: &Path) -> Result<bool> {
-        let mut paths = vec![String::new()];
-        paths.extend(compote_sign::nested_bundles(app)?);
-        let mut found = Vec::new();
-        for path in paths.into_iter().filter(|p| !p.ends_with(".framework")) {
-            let dir = if path.is_empty() {
-                app.to_owned()
-            } else {
-                app.join(&path)
-            };
-            found.push((path, bundle_id(&dir)?));
+        Ok(pairs(appid::bundles(app)?) == self.bundles)
+    }
+
+    /// What to say of a failed install: the limit of apps of a free account, when it is that.
+    pub fn explain_install(&self, error: anyhow::Error) -> anyhow::Error {
+        let installed = self
+            .destination
+            .as_ref()
+            .and_then(|d| d.installed.as_deref());
+        match limits::explain_install(&format!("{error:#}"), installed, &self.team) {
+            Some(text) => anyhow!(text),
+            None => error,
         }
-        Ok(found == self.bundles)
     }
 
     /// Signs `app` in place, rewriting its bundle IDs to the registered ones.

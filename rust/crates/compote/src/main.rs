@@ -5,6 +5,7 @@
 
 #[cfg(target_os = "linux")]
 mod airdrop;
+mod appid;
 mod auth;
 mod build;
 mod dev;
@@ -447,6 +448,16 @@ struct SignArgs {
     device_name: String,
 }
 
+impl SignArgs {
+    fn destination(&self) -> appid::Destination {
+        appid::Destination {
+            udid: self.udid.clone(),
+            name: self.device_name.clone(),
+            installed: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Configuration {
     Debug,
@@ -575,8 +586,8 @@ fn main() -> ExitCode {
         Command::Dev {
             command: Some(DevCommand::Sign(args)),
             ..
-        } => devsign::sign(&args.app, &args.udid, &args.device_name)
-            .map(|()| println!("Signed {}", args.app.display())),
+        } => devsign::sign(&args.app, args.destination())
+            .map(|_| println!("Signed {}", args.app.display())),
         Command::MetalToolchain { command } => metal::run(&command),
         Command::Sdk { command } => match command {
             SdkCommand::Install {
