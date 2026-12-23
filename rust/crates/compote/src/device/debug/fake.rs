@@ -271,6 +271,13 @@ impl App {
             self.registers[32] = pc + 4;
             return Some(self.stop("trace"));
         }
+        let caller = self.registers[30];
+        if self.breakpoints.contains(&caller) && !self.breakpoints.contains(&pc) {
+            // A function lldb calls: it returns 0.
+            self.registers[0] = 0;
+            self.registers[32] = caller;
+            return Some(self.stop("breakpoint"));
+        }
         let next = self.breakpoints.range(pc + 1..).next()?;
         self.registers[32] = *next;
         Some(self.stop("breakpoint"))

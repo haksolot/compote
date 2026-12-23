@@ -183,6 +183,7 @@ $ compote debug
 (lldb) breakpoint set --file ContentView.swift --line 26
 (lldb) continue
 (lldb) frame variable        # the variables of the function
+(lldb) expression -- pot.fruits.count   # any Swift code; po prints an object
 (lldb) bt                    # where it was called from
 (lldb) next                  # the next line; step enters the function, finish leaves it
 (lldb) continue
@@ -211,6 +212,7 @@ It also takes `--configuration`, `--env`, `--scheme` and `--scripts`, as `compot
 - What the app prints is shown in lldb, except with `--attach`: it only goes to who launched the app. `compote logs` shows the messages of Logger and `os_log`.
 - The device must be unlocked, with Developer Mode on, and the app signed for development, as compote signs them. **iOS lets no debugger attach to an app from the App Store.**
 - lldb finds the source lines through the object files of the build, in `compote/.compote-tmp`: keep them, and build again if you change the sources.
+- `expression` and `po` compile Swift against the installed Darwin SDK, with the modules the build of the app left in `compote/.compote-tmp` or compote's cache. The first one takes longer. Without that build, lldb compiles the SDK's modules itself, which takes minutes.
 - lldb reads iOS's own libraries from the device's memory, so the first stop takes longer.
 - The debugger's port is only open on 127.0.0.1, until lldb is connected. compote hangs up on any other program that connects to it, on Windows and Linux; on macOS it takes the first that comes.
 - This command is only in the Rust compote.

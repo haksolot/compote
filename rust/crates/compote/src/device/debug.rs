@@ -7,6 +7,7 @@
 mod dap;
 #[cfg(test)]
 mod fake;
+mod swift;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -147,8 +148,13 @@ fn session(args: DebugArgs, editor: Option<Editor>) -> Result<ExitCode> {
         };
         let app = link.debug(&bundle_id, process, &consent).await?;
         eprintln!("Attached to {bundle_id} (pid {}).", app.pid);
+        let mut before = Vec::new();
+        if let Ok(sdk) = &build::sdk::DarwinSdk::installed() {
+            before = swift::settings(sdk, local.as_deref());
+        }
+        before.extend(args.before);
         let extra = Extra {
-            before: args.before,
+            before,
             source: args.source,
             commands: args.commands,
             batch: args.batch,
