@@ -18,6 +18,11 @@ use crate::toolchain::Swift;
 /// The wrapper package of the watch app, in the build directory.
 pub const DIRECTORY: &str = "pack-watch";
 
+/// Where the iOS app `app` carries the watch app.
+pub fn directory(app: &Path, product: &str) -> PathBuf {
+    app.join("Watch").join(format!("{product}.app"))
+}
+
 /// The product of the iOS container of a watch-only app: a name alone.
 pub fn container(name: &str) -> LibraryProduct {
     LibraryProduct {
@@ -288,6 +293,15 @@ mod tests {
         }
         let watch = infos.pop().unwrap();
         Ok((infos.pop().unwrap(), watch))
+    }
+
+    #[test]
+    fn the_watch_app_goes_in_the_watch_directory() {
+        let app = Path::new("App.app");
+        assert_eq!(
+            directory(app, "Clock"),
+            Path::new("App.app/Watch/Clock.app")
+        );
     }
 
     fn text<'a>(info: &'a Dictionary, key: &str) -> Option<&'a str> {

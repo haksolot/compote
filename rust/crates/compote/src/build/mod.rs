@@ -460,9 +460,7 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
         signing.push((dir, plan.entitlements_path.clone()));
     }
     if let (Some((plan, bin)), Some(build)) = (&watch_bin, &watch_build) {
-        let dir = app_dir
-            .join("Watch")
-            .join(format!("{}.app", plan.product.name));
+        let dir = watch::directory(&app_dir, &plan.product.name);
         assemble(
             &project,
             &package,
