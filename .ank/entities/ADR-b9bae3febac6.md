@@ -5,15 +5,20 @@ slug: on-windows-no-radio-on-the-built-in-card-unless
 title: On Windows, no radio on the built-in card unless the card cannot write outside its own memory
 created: 2026-12-23T00:20:41Z
 author: worker-plan
-status: proposed
+status: accepted
 scope:
   - rust/crates/compote-airdrop/**
   - docs/**
 constraint: |
   On Windows, compote loads no firmware on the built-in Wi-Fi card and lets it do no DMA unless three things hold: the card is fenced by the IOMMU, or its memory is held by the kernel until the card is reset, and never belongs to a user process; Intel has said in writing that its firmware may be used there, and compote never takes the copy inside Intel's Windows driver; and a spare computer, with an iPhone plugged in, has shown that killing any process during a transfer leaves memory untouched and the Wi-Fi back.
 amends: [ADR-26538353b36b]
+ratified: a137b93a43ae
+anchor: d3fabadae7f445a2a198f5b79193902aeada5e21
+verified:
+  - by: seanl@sean-laptop
+    at: 2026-12-23T00:25:05Z
 schema: 4
-version: 1
+version: 2
 ---
 
 ## Context
