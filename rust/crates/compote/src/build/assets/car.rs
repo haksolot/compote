@@ -130,7 +130,10 @@ impl Rendition {
         Ok(out)
     }
 
-    /// The sizes in points an app icon has for a device and a scale, each with its index.
+    /// The sizes in points an app icon has for a device, each with the index its images have.
+    ///
+    /// The device is in the key alone. CoreUI reads an index of 32 bits, puts it in a key of 16
+    /// and aborts when it does not fit: on iOS that is `iconservicesagent`, with every icon.
     pub fn icon_sizes(slot: &Slot, sizes: &[(u32, u16)]) -> Self {
         let mut body = b"SISM".to_vec();
         body.le32(1);
@@ -138,8 +141,7 @@ impl Rendition {
         for (size, index) in sizes {
             body.le32(*size);
             body.le32(*size);
-            body.le16(*index);
-            body.le16(slot.idiom);
+            body.le32(u32::from(*index));
         }
         let mut tlv = Vec::new();
         entry(&mut tlv, 1004, &[0, 0]);
@@ -219,7 +221,8 @@ impl Rendition {
                     slot.appearance,
                     Appearance::Dark | Appearance::HighContrastDark
                 );
-                components(0x102, &[f64::from(u8::from(dark)), 1.0]);
+                let level = f64::from(u8::from(dark));
+                components(0x101, &[level, level, level, 1.0]);
                 body.extend(b"RLOC");
                 body.le32(1);
                 body.le32(name.len() as u32);
@@ -335,23 +338,28 @@ fn bitmap_csi(slot: &Slot, bitmap: &Bitmap, flags: u32, slices: Option<Slices>) 
 
     let opaque = bitmap.bgra.chunks_exact(4).all(|p| p[3] == 255);
     let mut body = b"MLEC".to_vec();
+    // As actool does: a small bitmap whole, others in three parts, and one for the rows left.
+    let in_parts = height >= 64;
+    let rows = if in_parts { height / 3 } else { height } as usize;
     // iOS draws what is transparent in a bitmap said to be opaque in black.
-    body.le32(if opaque { 3 } else { 1 });
+    body.le32(u32::from(in_parts) | if opaque { 2 } else { 0 });
     // LZFSE.
     body.le32(4);
-    let chunks = if height.is_multiple_of(3) { 3 } else { 1 };
-    body.le32(chunks);
-    let rows = (height / chunks) as usize;
-    for part in bitmap.bgra.chunks_exact(rows * width as usize * 4) {
+    if in_parts {
+        body.le32((height as usize).div_ceil(rows) as u32);
+    }
+    for part in bitmap.bgra.chunks(rows * width as usize * 4) {
         let mut padded = Vec::with_capacity(rows * row);
         for line in part.chunks_exact(width as usize * 4) {
             padded.extend(line);
             padded.resize(padded.len().next_multiple_of(row), 0);
         }
         let packed = compress(&padded)?;
-        body.extend(b"KCBC");
-        body.zeros(8);
-        body.le32(rows as u32);
+        if in_parts {
+            body.extend(b"KCBC");
+            body.zeros(8);
+            body.le32((padded.len() / row) as u32);
+        }
         body.le32(packed.len() as u32);
         body.extend(packed);
     }

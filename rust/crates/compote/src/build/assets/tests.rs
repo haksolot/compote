@@ -4,6 +4,8 @@ use std::path::Path;
 
 use super::*;
 
+mod samples;
+
 /// A rendition as a reader sees it.
 #[derive(Debug)]
 struct Found {
@@ -176,6 +178,16 @@ impl Found {
         assert_eq!((&body[..4], le(body, 8)), (&b"MLEC"[..], 4));
         let row = self.entry(1007)[0] as usize;
         let mut out = Vec::new();
+        if le(body, 4) & 1 == 0 {
+            let mut raw = Vec::new();
+            assert_eq!(le(body, 12), body.len() - 16);
+            lzfse_rust::decode_bytes(&body[16..], &mut raw).unwrap();
+            assert_eq!(raw.len(), height * row);
+            for line in raw.chunks_exact(row) {
+                out.extend(line[..width * 4].as_chunks::<4>().0);
+            }
+            return (width, height, out);
+        }
         let mut at = 16;
         for _ in 0..le(body, 12) {
             assert_eq!(&body[at..at + 4], b"KCBC");
@@ -324,11 +336,11 @@ fn an_image_has_its_scales_pixels_and_dark_variant() {
     assert_eq!((width, height), (5, 6));
     assert_eq!(pixels[5 * 2], [1, 0, 100, 128]);
     assert_eq!(pixels[5 * 5 + 3], [5, 3, 200, 255]);
-    assert_eq!(le(found[0].body(), 4), 1);
+    assert_eq!(le(found[0].body(), 4), 0);
     let (width, height, pixels) = found[1].pixels();
     assert_eq!((width, height), (10, 11));
     assert_eq!(pixels[10 * 10 + 9], [10, 9, 1, 255]);
-    assert_eq!(le(found[1].body(), 4), 3);
+    assert_eq!(le(found[1].body(), 4), 2);
     assert_eq!(found[2].pixels().2[0], [9, 0, 0, 255]);
 }
 
@@ -371,7 +383,7 @@ fn colors_have_their_space_and_variants() {
     assert_eq!(brand[1].get(APPEARANCE), 3);
     assert_eq!(brand[1].color(), (3, vec![1.0 / 255.0, 0.0, 0.0, 0.25]));
     let system = &car.named_asset("Sys")[0];
-    assert_eq!(system.color(), (0x102, vec![0.0, 1.0]));
+    assert_eq!(system.color(), (0x101, vec![0.0, 0.0, 0.0, 1.0]));
     assert!(system.body().ends_with(b"systemBlueColor"));
 }
 
@@ -426,11 +438,11 @@ fn an_icon_of_one_size_has_all_of_them() {
     assert_eq!(icon(0, 6, 8, 1).0, 1024);
     let sizes = found
         .iter()
-        .find(|r| (r.get(PART), r.get(IDIOM), r.get(SCALE)) == (218, 1, 3))
+        .find(|r| (r.get(PART), r.get(IDIOM), r.get(SCALE)) == (218, 1, 1))
         .unwrap();
     let body = sizes.body();
     assert_eq!((&body[..4], le(body, 8)), (&b"SISM"[..], 4));
-    assert_eq!((le(body, 48), le16(body, 56), le16(body, 58)), (60, 4, 1));
+    assert_eq!((le(body, 48), le(body, 56)), (60, 4));
 
     let files: Vec<&str> = compiled.files.iter().map(|f| f.0.as_str()).collect();
     assert!(
@@ -928,4 +940,90 @@ fn writes_beside_the_app_only() {
             .all(|p| p.parent() == Some(Path::new(&out)) && p.is_file())
     );
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), written.len());
+}
+
+// MARK: What stops a process of iOS
+
+/// Made by compote before the fix. On an iPhone it aborted `iconservicesagent` in a loop.
+const CRASHES_IOS: &[u8] = include_bytes!("fixtures/IconIndexOverflow.car");
+
+#[test]
+fn the_catalog_that_crashed_ios_is_refused() {
+    let car = Car { data: CRASHES_IOS };
+    let sizes = car.named_asset("AppIcon");
+    let pad = sizes
+        .iter()
+        .find(|r| (r.get(PART), r.get(IDIOM)) == (218, 2))
+        .unwrap();
+    assert_eq!(le(pad.body(), 20), 0x20001);
+    // The container is wrong too: the check of the index is tried on a catalog of today's.
+    assert!(check::check(CRASHES_IOS).is_err());
+}
+
+#[test]
+fn the_samples_keep_the_rules_of_apples_catalogs() {
+    for (name, _, compiled) in samples::all() {
+        let data = compiled.car.unwrap();
+        check::check(&data).with_context(|| name).unwrap();
+        if name != "icon" {
+            continue;
+        }
+        let car = Car { data: &data };
+        let mut sizes = Vec::new();
+        for r in car.named_asset("AppIcon") {
+            if r.get(PART) == 218 {
+                let body = r.body();
+                let indexes: Vec<usize> = (0..le(body, 8)).map(|n| le(body, 20 + n * 12)).collect();
+                sizes.push((r.get(IDIOM), r.get(SCALE), indexes));
+            }
+        }
+        // One for each device, at the scale 1 whatever the scales of the icons.
+        assert_eq!(
+            sizes,
+            [
+                (1, 1, vec![1, 2, 3, 4]),
+                (2, 1, vec![1, 2, 3, 5, 6]),
+                (6, 1, vec![8])
+            ]
+        );
+
+        // The device in the upper half of an index, as before the fix, and other damage.
+        let at = |what: &[u8]| data.windows(what.len()).position(|w| w == what).unwrap();
+        let refuses = |at: usize, value: u8, why: &str| {
+            let mut broken = data.clone();
+            assert_ne!(broken[at], value);
+            broken[at] = value;
+            let error = format!("{:#}", check::check(&broken).unwrap_err());
+            assert!(error.contains(why), "{error}");
+        };
+        refuses(at(b"SISM") + 22, 1, "over 16 bits");
+        refuses(at(b"SISM") + 20, 0, "the sizes listed for the icons");
+        refuses(at(b"SISM") + 8, 200, "its count is wrong");
+        refuses(at(b"tmfk") + 8, 22, "KEYFORMAT");
+        refuses(at(b"RATC") + 16, 0, "the number of renditions");
+        refuses(at(b"KCBC") + 12, 1, "a part");
+        for cut in [0, 20, 600, data.len() / 2, data.len() - 1] {
+            assert!(check::check(&data[..cut]).is_err());
+        }
+    }
+}
+
+/// `COMPOTE_APPLE_CARS` is a directory of catalogs of iOS apps made by actool since Xcode 14;
+/// none is in this repo.
+#[test]
+#[ignore = "needs catalogs of Apple's"]
+fn apples_catalogs_keep_the_rules() {
+    let directory = std::env::var_os("COMPOTE_APPLE_CARS").unwrap();
+    let mut broken = 0;
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        match check::read(&std::fs::read(&path).unwrap()) {
+            Ok(foreign) => println!("kept: {} ({} foreign)", path.display(), foreign.len()),
+            Err(error) => {
+                broken += 1;
+                println!("BROKEN: {}: {error:#}", path.display());
+            }
+        }
+    }
+    assert_eq!(broken, 0);
 }

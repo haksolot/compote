@@ -220,7 +220,12 @@ impl Bom {
             index.be32(if number == 0 { 0 } else { out.len() as u32 });
             index.be32(block.len() as u32);
             out.extend(block);
+            // Every block of Apple's is at a multiple of 16.
+            out.resize(out.len().next_multiple_of(16), 0);
         }
+        // The list of free blocks: none, and two empty places. A reader looks for it here, and
+        // would take what follows for it.
+        index.zeros(4 + 2 * 8);
         let mut variables = Vec::new();
         variables.be32(self.variables.len() as u32);
         for (name, block) in &self.variables {
@@ -230,7 +235,8 @@ impl Bom {
         }
         let mut header = b"BOMStore".to_vec();
         header.be32(1);
-        header.be32(self.blocks.len() as u32);
+        // Without the empty block 0.
+        header.be32(self.blocks.len() as u32 - 1);
         header.be32(out.len() as u32);
         header.be32(index.len() as u32);
         header.be32((out.len() + index.len()) as u32);
