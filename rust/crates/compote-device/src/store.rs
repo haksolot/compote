@@ -45,6 +45,38 @@ pub fn save_usb_pairing(config: &Path, udid: &str, record: &[u8]) -> Result<Path
     save_record(config, udid, USB_PAIRING, record)
 }
 
+/// File name of the record with which an Apple Watch trusts compote, in the watch's folder.
+const WATCH_PAIRING: &str = "watch-pairing.plist";
+
+/// Writes the watch's trust record, as [`save_remote_pairing`] does its own.
+pub fn save_watch_pairing(config: &Path, udid: &str, record: &[u8]) -> Result<PathBuf> {
+    save_record(config, udid, WATCH_PAIRING, record)
+}
+
+/// Where the trust record of the watch `udid` is, or will be.
+pub fn watch_pairing_path(config: &Path, udid: &str) -> PathBuf {
+    device_dir(config, udid).join(WATCH_PAIRING)
+}
+
+/// The file that lists the ports of the watch that the iPhone `udid` may be forwarding for
+/// compote; locked by the process that uses them (see `watch_app::relay`).
+pub fn watch_forwards_path(config: &Path, udid: &str) -> PathBuf {
+    device_dir(config, udid).join("watch-forwards")
+}
+
+/// Opens the file of [`watch_forwards_path`] to read and write it, created if needed.
+pub fn open_watch_forwards(config: &Path, udid: &str) -> Result<std::fs::File> {
+    create_private_dir(&device_dir(config, udid))?;
+    let path = watch_forwards_path(config, udid);
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))
+}
+
 /// Where the device's USB pairing record is, or will be.
 pub fn usb_pairing_path(config: &Path, udid: &str) -> PathBuf {
     device_dir(config, udid).join(USB_PAIRING)

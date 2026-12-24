@@ -50,6 +50,27 @@ impl std::fmt::Display for NotAllowed {
 
 impl std::error::Error for NotAllowed {}
 
+impl NotAllowed {
+    pub fn new(why: String) -> Self {
+        Self(why)
+    }
+}
+
+/// Whether someone can be asked. Questions are on stderr: with either one redirected, nobody
+/// would see them or answer.
+pub fn can_ask() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// Whether the answer to `question`, asked on the terminal, is yes.
+pub async fn confirm(question: String) -> Result<bool> {
+    Ok(yes(&read_answer(question).await?))
+}
+
+fn yes(answer: &str) -> bool {
+    matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
+}
+
 impl Consent {
     /// `named`: the user gave this UDID, rather than compote finding the device.
     pub fn new(config: &Path, udid: &str, named: bool) -> Self {
@@ -82,9 +103,7 @@ impl Consent {
     /// Asks on the terminal, unless consent is given; fails with [`NotAllowed`] on a no, and
     /// when there is no terminal. `name` is the device's, as it gives it.
     pub async fn ask(&self, act: Act, name: &str, wifi: bool) -> Result<()> {
-        // The question is on stderr: with either one redirected, nobody would see it or answer.
-        let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-        self.ask_with(act, name, wifi, terminal, read_answer).await
+        self.ask_with(act, name, wifi, can_ask(), read_answer).await
     }
 
     async fn ask_with(
@@ -115,7 +134,7 @@ impl Consent {
             }
         };
         let answer = answer(format!("{unknown}.\n{does} Continue? [y/N] ")).await?;
-        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+        if !yes(&answer) {
             return Err(NotAllowed(format!("not confirmed: \"{name}\" was left as it is")).into());
         }
         self.grant();

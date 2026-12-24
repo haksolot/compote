@@ -105,6 +105,8 @@ pub struct Signer {
     choices: Mutex<Choices>,
     /// Whether the App IDs were made for another app.
     reused: bool,
+    /// Whether the account looks like a free one.
+    free: bool,
     config: PathBuf,
 }
 
@@ -173,9 +175,9 @@ pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -
                 },
             );
         }
-        anyhow::Ok((identity, plan, team, placement.reused))
+        anyhow::Ok((identity, plan, team, placement))
     });
-    let (identity, plan, team, reused) = prepared.map_err(|error| private.hide(error))?;
+    let (identity, plan, team, placement) = prepared.map_err(|error| private.hide(error))?;
     Ok(Signer {
         certificate_der: identity.certificate_der,
         private_key_pem: identity.private_key_pem,
@@ -185,9 +187,26 @@ pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -
         destination,
         private,
         choices: Mutex::new(choices),
-        reused,
+        reused: placement.reused,
+        free: placement.free,
         config,
     })
+}
+
+/// The path in the app of the bundle that compote puts on the watch itself, if it does.
+fn straight<'a>(
+    free: bool,
+    watches: &[Watch],
+    mut bundles: impl Iterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let watch_app = |path: &&str| {
+        let name = path.strip_prefix("Watch/");
+        name.is_some_and(|name| !name.contains('/'))
+    };
+    match free && !watches.is_empty() {
+        true => bundles.find(watch_app),
+        false => None,
+    }
 }
 
 fn pairs(bundles: Vec<Bundle>) -> Vec<(String, String)> {
@@ -212,8 +231,30 @@ impl Signer {
         }
     }
 
-    /// Once the app is installed, says how its watch app gets to the watch.
+    /// The watch app that compote puts on the watch itself once `app` is installed: the
+    /// bundle, and the watch's name. None for a paid account, whose watch app the iPhone
+    /// transfers, and when no watch is paired.
+    pub fn for_watch(&self, app: &Path) -> Option<(PathBuf, &str)> {
+        let watches = self.destination.as_ref()?.watches();
+        let bundles = self.bundles.iter().map(|(path, _)| path.as_str());
+        let bundle = straight(self.free, watches, bundles)?;
+        Some((app.join(bundle), appid::watch_name(&watches[0])))
+    }
+
+    /// `error` without what names the team or the devices.
+    pub fn hide(&self, error: anyhow::Error) -> anyhow::Error {
+        match error.is::<compote_device::consent::NotAllowed>() {
+            true => error,
+            false => self.private.hide(error),
+        }
+    }
+
+    /// Once the app is installed, says how the iPhone gets its watch app to the watch, when
+    /// compote doesn't.
     pub fn say_watch(&self) {
+        if self.free {
+            return;
+        }
         let watches = self.destination.as_ref().map(Destination::watches);
         for watch in watches.unwrap_or_default() {
             eprintln!(
@@ -324,6 +365,25 @@ async fn confirm_revocation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_free_account_with_a_watch_goes_straight_to_it() {
+        let watch = compote_device::watches::from_values("W", &Default::default());
+        let watch = std::slice::from_ref(&watch);
+        let bundles = [
+            "",
+            "PlugIns/A.appex",
+            "Watch/B.app/PlugIns/C.appex",
+            "Watch/B.app",
+        ];
+        let way = |free, watches, bundles: &[&'static str]| {
+            straight(free, watches, bundles.iter().copied())
+        };
+        assert_eq!(way(true, watch, &bundles), Some("Watch/B.app"));
+        assert_eq!(way(false, watch, &bundles), None);
+        assert_eq!(way(true, &[], &bundles), None);
+        assert_eq!(way(true, watch, &bundles[..2]), None);
+    }
 
     #[test]
     fn a_profile_must_be_for_the_watch() {

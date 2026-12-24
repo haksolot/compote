@@ -53,6 +53,7 @@ Useful `compote dev run` options:
 | `--disable-console` | Launch without following the app. |
 | `--frameworks` | Also show what system frameworks (UIKit, …) log inside the app. |
 | `-w, --watch` | Rebuild, reinstall and relaunch the app each time you save a file of the project. See [Watching for changes](#watching-for-changes). |
+| `--trust-watch` | Let compote write its trust record on the Apple Watch without asking here. See [A watch app with a free account](#a-watch-app-with-a-free-account). |
 | `--scheme <scheme>` | Xcode scheme, for Xcode projects. |
 | `--app-id <App ID>` | Sign the app under an App ID that compote made before for another app. See [App IDs of a free account](#app-ids-of-a-free-account). |
 | `-v, --verbose` | Verbose build output. |
@@ -305,7 +306,8 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote debug [app]` | Debug an app with lldb, the project's by default. See [Debugging](#debugging). |
 | `compote crashes [app]` | List the app's crash reports and show the latest one. |
 | `compote refresh [app…]` | Sign again and reinstall the apps whose signature is about to end. See [Refreshing apps](#refreshing-apps). |
-| `compote uninstall <bundle-id>` | Uninstall an app. |
+| `compote uninstall <bundle-id>` | Uninstall an app. `--watch` also removes its [watch app](#a-watch-app-with-a-free-account), when compote put it on the watch. |
+| `compote watch forget` | Make the paired Apple Watch forget compote. |
 | `compote info` | Show the device's name, model, iOS version, battery and storage. See [Device information](#device-information). |
 | `compote photos list` | List the photos and videos on the device. See [Photos and videos](#photos-and-videos). |
 | `compote photos pull <directory>` | Copy the photos and videos to a directory. |
@@ -663,8 +665,15 @@ it registers anything, it lists what your Apple account needs and doesn't have y
 - the iPhone and each paired watch, registered as devices;
 - an App ID for the watch app, beside the app's own.
 
-The iPhone then sends the watch app to the watch by itself, once it trusts the developer
-(Settings > General > VPN & Device Management).
+How the watch app then gets on the watch depends on the account:
+
+- **Paid account**: the iPhone sends it by itself, once it trusts the developer
+  (Settings > General > VPN & Device Management).
+- **Free account**: watchOS refuses it from the iPhone (`MIInstallerErrorDomain 111`), so
+  compote puts it on the watch itself, through the iPhone. See
+  [below](#a-watch-app-with-a-free-account).
+
+compote takes an account that may have 10 App IDs or fewer for a free one.
 
 - `compote app-id plan <app>` says the same and changes nothing.
 - `compote dev sign` reaches no iPhone: give the watch with `--watch-udid <UDID>`.
@@ -673,9 +682,39 @@ The iPhone then sends the watch app to the watch by itself, once it trusts the d
 - An app that is for the watch alone is installed on the iPhone but not launched: open it on
   the watch. `compote debug` doesn't debug it.
 
-> [!WARNING]
-> With a free Apple account, the watch app may never reach the watch: watchOS 10.6.2 refused
-> one that came through the iPhone (`MIInstallerErrorDomain 111`). It still uses an App ID.
+### A watch app with a free account
+
+`compote dev` and `compote install` install the iOS app first, then the watch app. Keep the
+watch unlocked and near the iPhone.
+
+1. The first time, compote asks before it writes a trust record on the watch, then the watch
+   asks too: accept there. Without a terminal, pass `--trust-watch`.
+2. Developer Mode must be on. Only you can turn it on, on the watch: Settings > Privacy &
+   Security > Developer Mode. The watch restarts and asks to confirm. If the setting isn't
+   there, compote offers to make it appear.
+3. Open the app on the watch: compote can't open it from the computer.
+
+If the watch app can't be installed, the iOS app stays, compote says why and exits with 1.
+`compote dev` then doesn't launch the iOS app.
+
+| Command | What it does |
+| --- | --- |
+| `compote uninstall <app> --watch` | Removes the watch app, then the iOS app. |
+| `compote watch forget` | Makes the watch forget compote, and checks that it did. Installed apps stay. |
+
+- The trust record is a private key, kept in the watch's folder of `devices/` in compote's
+  config directory. The iPhone's own record isn't touched.
+- With several watches paired with the iPhone, compote installs on none: it can't tell which
+  one it would reach.
+- `compote refresh` signs the iOS app again, not the copy of the watch app on the watch. After
+  7 days, run `compote install` or `compote dev` again.
+- `compote debug` leaves the watch app out.
+- To reach the watch, the iPhone opens ports for compote, which closes them when it ends, on
+  Ctrl-C too. If it was killed, the next command that reaches the iPhone closes them, and so
+  does unplugging the iPhone.
+
+> [!NOTE]
+> Tried on one watch, with watchOS 10.6.2, from Windows with the iPhone on USB.
 
 ## App IDs of a free account
 

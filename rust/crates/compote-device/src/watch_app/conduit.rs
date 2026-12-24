@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use plist::{Dictionary, Value};
 
-use crate::wire::dict;
+use super::wire::dict;
 
 const METADATA: &str = "META-INF/com.apple.ZipMetadata.plist";
 pub const END: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
@@ -93,32 +93,26 @@ impl App {
         ])
     }
 
-    pub fn size(&self) -> usize {
-        self.files.iter().map(|(_, data)| data.len()).sum()
-    }
-
-    pub fn count(&self) -> usize {
-        self.files.len()
-    }
-
-    /// The zip stream, piece by piece.
-    pub fn pieces(&self) -> Result<Vec<Vec<u8>>> {
+    /// The zip stream.
+    pub fn stream(&self) -> Result<Vec<u8>> {
+        let size: usize = self.files.iter().map(|(_, data)| data.len()).sum();
         let metadata = dict([
             ("RecordCount", u64::try_from(self.files.len() + 2)?.into()),
             ("StandardDirectoryPerms", 0o40755.into()),
             // 0o100644, as the signed 16-bit number Xcode sends.
             ("StandardFilePerms", (-32348).into()),
-            ("TotalUncompressedBytes", u64::try_from(self.size())?.into()),
+            ("TotalUncompressedBytes", u64::try_from(size)?.into()),
             ("Version", 2.into()),
         ]);
         let mut xml = Vec::new();
         plist::to_writer_xml(&mut xml, &metadata)?;
-        let mut pieces = vec![entry("META-INF/", &[])?, entry(METADATA, &xml)?];
+        let mut stream = entry("META-INF/", &[])?;
+        stream.extend(entry(METADATA, &xml)?);
         for (name, data) in &self.files {
-            pieces.push(entry(name, data)?);
+            stream.extend(entry(name, data)?);
         }
-        pieces.push(END.to_vec());
-        Ok(pieces)
+        stream.extend(END);
+        Ok(stream)
     }
 }
 

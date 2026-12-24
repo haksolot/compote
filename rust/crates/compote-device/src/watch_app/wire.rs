@@ -1,20 +1,19 @@
-//! One connection: length-prefixed XML plists, each read and write with a time-out.
+//! One connection to the iPhone or the watch: length-prefixed XML plists, each read and write
+//! with a time-out.
 
 use std::{fmt, time::Duration};
 
-use anyhow::{Context, Result, anyhow, bail};
-use compote_device::idevice::ReadWrite;
+use anyhow::{Context, Result, bail};
+use idevice::ReadWrite;
 use plist::{Dictionary, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,
 };
 
-use crate::mask::{Out, show};
-
 pub type Stream = Box<dyn ReadWrite>;
 
-/// No answer the probe reads is near this.
+/// No answer read here is near this.
 const LARGEST_ANSWER: u32 = 16 << 20;
 
 /// The device answered, and the answer is no.
@@ -37,11 +36,43 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// The device didn't answer.
+#[derive(Debug)]
+pub enum Broken {
+    /// In time.
+    Silent(Duration),
+    /// It closed the connection, or can't be reached.
+    Closed(String),
+}
+
+impl fmt::Display for Broken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Broken::Silent(wait) => write!(f, "no answer in {} s", wait.as_secs()),
+            Broken::Closed(why) => write!(f, "the connection was closed: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for Broken {}
+
 /// The name of the refusal, when `error` is one.
 pub fn refusal(error: &anyhow::Error) -> Option<&str> {
     error
         .downcast_ref::<Refused>()
         .map(|refused| refused.error.as_str())
+}
+
+/// `work` within `wait`, its failure being one of the connection.
+pub async fn within<T, E: fmt::Display>(
+    wait: Duration,
+    work: impl Future<Output = Result<T, E>>,
+) -> Result<T, Broken> {
+    match timeout(wait, work).await {
+        Ok(Ok(done)) => Ok(done),
+        Ok(Err(error)) => Err(Broken::Closed(format!("{error:#}"))),
+        Err(_) => Err(Broken::Silent(wait)),
+    }
 }
 
 pub struct Wire {
@@ -55,14 +86,12 @@ impl Wire {
         Wire { stream, wait }
     }
 
-    pub async fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        timeout(self.wait, async {
+    pub async fn write(&mut self, bytes: &[u8]) -> Result<(), Broken> {
+        within(self.wait, async {
             self.stream.write_all(bytes).await?;
             self.stream.flush().await
         })
         .await
-        .map_err(|_| anyhow!("time-out: the device takes no data"))?
-        .context("the connection broke while sending")
     }
 
     pub async fn send(&mut self, request: &Dictionary) -> Result<()> {
@@ -70,11 +99,11 @@ impl Wire {
         plist::to_writer_xml(&mut body, request)?;
         let mut frame = u32::try_from(body.len())?.to_be_bytes().to_vec();
         frame.extend(body);
-        self.write(&frame).await
+        Ok(self.write(&frame).await?)
     }
 
-    pub async fn read(&mut self) -> Result<Dictionary> {
-        let body = timeout(self.wait, async {
+    async fn read(&mut self) -> Result<Dictionary> {
+        let body = within(self.wait, async {
             let mut length = [0; 4];
             self.stream.read_exact(&mut length).await?;
             let length = u32::from_be_bytes(length);
@@ -87,32 +116,23 @@ impl Wire {
             self.stream.read_exact(&mut body).await?;
             Ok(body)
         })
-        .await
-        .map_err(|_| anyhow!("time-out: no answer in {:?}", self.wait))?
-        .context("the device closed the connection without an answer")?;
+        .await?;
         plist::from_bytes(&body).context("the answer is not a plist")
     }
 
-    /// Reads one answer to `request`, prints it, and fails if it is a refusal.
-    pub async fn answer(&mut self, out: &Out, request: &str) -> Result<Dictionary> {
+    /// Reads one answer to `request`, and fails if it is a refusal.
+    pub async fn answer(&mut self, request: &str) -> Result<Dictionary> {
         let answer = self.read().await.with_context(|| request.to_string())?;
-        out.say(&format!("<- {}", show(&answer)));
         refuse_errors(request, &answer)?;
         Ok(answer)
     }
 
-    /// Sends `fields`, printed as `request`, and reads one answer.
-    pub async fn ask(
-        &mut self,
-        out: &Out,
-        request: &str,
-        fields: &Dictionary,
-    ) -> Result<Dictionary> {
-        out.say(&format!("-> {request}"));
+    /// Sends `fields`, named `request` in errors, and reads one answer.
+    pub async fn ask(&mut self, request: &str, fields: &Dictionary) -> Result<Dictionary> {
         self.send(fields)
             .await
             .with_context(|| request.to_string())?;
-        self.answer(out, request).await
+        self.answer(request).await
     }
 }
 
@@ -134,6 +154,19 @@ pub fn refuse_errors(request: &str, answer: &Dictionary) -> Result<()> {
         error: text(error),
         detail: detail.join("; "),
     })
+}
+
+/// The port an answer gives under `key`.
+pub fn port(answer: &Dictionary, key: &str) -> Result<u16> {
+    answer
+        .get(key)
+        .and_then(|port| port.as_unsigned_integer())
+        .and_then(|port| u16::try_from(port).ok())
+        .with_context(|| format!("the answer holds no {key}"))
+}
+
+pub fn is_true(answer: &Dictionary, key: &str) -> bool {
+    answer.get(key).and_then(|yes| yes.as_boolean()) == Some(true)
 }
 
 /// A plist dictionary from its fields.
