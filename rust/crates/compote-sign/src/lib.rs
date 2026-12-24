@@ -2,10 +2,9 @@
 //!
 //! Signs an `.app` and the bundles nested in it (app extensions, a watch app)
 //! with a certificate, a provisioning profile per bundle and entitlements per
-//! bundle, through the pure-Rust `apple-codesign` crate. It reproduces what the
-//! Swift implementation does in `AutoSigner` and `RCodesignSigner`: rewrite each
-//! bundle's identifier, embed its profile, then sign the whole tree recursively
-//! with entitlements scoped by bundle-relative path.
+//! bundle, through the pure-Rust `apple-codesign` crate. It reproduces what compote 0.1.0 does in
+//! `AutoSigner` and `RCodesignSigner`: rewrite each bundle's identifier, embed its profile, then
+//! sign the whole tree recursively with entitlements scoped by bundle-relative path.
 //!
 //! Nothing here touches the network: no timestamp server is configured and
 //! notarization is compiled out (ADR-3c99). Everything is plain filesystem work,

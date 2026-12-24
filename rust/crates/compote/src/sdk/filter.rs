@@ -1,4 +1,4 @@
-//! Which paths of Xcode.app the SDK keeps: those of the Swift implementation's slim SDK
+//! Which paths of Xcode.app the SDK keeps: those of compote 0.1.0's slim SDK
 //! (`SDKEntry.wanted` and `SDKBuilder.isWanted`), plus the watchOS SDK and the version files
 //! `compote sdk status` and the build read.
 
@@ -58,7 +58,7 @@ const SWIFT_LIB: [&str; 7] = [
     "swift",
 ];
 
-/// The Swift implementation's `expectedXcodeChildren`.
+/// compote 0.1.0's `expectedXcodeChildren`.
 fn full_tree() -> Vec<Entry> {
     vec![
         leaf("Contents/Developer"),
@@ -73,7 +73,7 @@ fn slim_tree() -> Vec<Entry> {
             name,
             vec![
                 leaf("Info.plist"),
-                // Not kept by the Swift implementation; the build reads its ProductBuildVersion.
+                // Not kept by compote 0.1.0; the build reads its ProductBuildVersion.
                 leaf("version.plist"),
                 e(
                     "Developer",
@@ -103,7 +103,7 @@ fn slim_tree() -> Vec<Entry> {
                         platform("iPhoneOS.platform"),
                         platform("MacOSX.platform"),
                         platform("iPhoneSimulator.platform"),
-                        // Watch apps, which the Swift implementation does not build: what a
+                        // Watch apps, which compote 0.1.0 does not build: what a
                         // build reads. The rest is for tests and for Xcode itself.
                         e(
                             "WatchOS.platform",
@@ -155,9 +155,9 @@ impl Filter {
             return false;
         }
         // swift/<platform>/prebuilt-modules: modules Apple's compiler built from the SDK's
-        // .swiftinterface files, which another compiler does not load. The Swift
-        // implementation means to drop them too but tests the component after (index 9),
-        // which no path of Xcode 27.3 has, so it keeps them: 1.29 GB in 9 platforms.
+        // .swiftinterface files, which another compiler does not load. compote 0.1.0 means to drop
+        // them too but tests the component after (index 9), which no path of Xcode 27.3 has, so it
+        // keeps them: 1.29 GB in 9 platforms.
         if self.flavor == Flavor::Slim
             && components.len() > 8
             && components[8] == "prebuilt-modules"

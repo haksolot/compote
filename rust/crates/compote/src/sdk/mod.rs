@@ -1,6 +1,6 @@
 //! `compote sdk`: installs the Darwin SDK in `<config>/darwin.xtoolsdk`, from Xcode.xip,
 //! extracted natively, from an Xcode.app or from a `darwin.xtoolsdk` made elsewhere, in the two
-//! layouts of the Swift implementation's `SDKBuilder`: full, or slim.
+//! layouts of compote 0.1.0's `SDKBuilder`: full, or slim.
 
 pub mod cpio;
 pub mod extract;
@@ -26,7 +26,7 @@ use source::Source;
 use swap::Replacement;
 use toolset::Toolset;
 
-/// Version stamp of SDKs built here; the Swift implementation writes
+/// Version stamp of SDKs built here; compote 0.1.0 writes
 /// `epoch=6,darwinTools=1.1.0,oam=1.4.1` for the bundles it builds.
 pub const SDK_VERSION: &str = "epoch=6,builder=rust";
 pub const BUNDLE: &str = "darwin.xtoolsdk";
@@ -92,7 +92,7 @@ pub fn install(options: &InstallOptions) -> Result<()> {
     status()
 }
 
-/// `compote sdk build`: a slim `<output>/darwin.xtoolsdk`, as the Swift implementation's, for
+/// `compote sdk build`: a slim `<output>/darwin.xtoolsdk`, as compote 0.1.0's, for
 /// `compote sdk install` on another computer.
 pub fn build(path: &Path, output: &Path, arch: Arch, toolset: Option<PathBuf>) -> Result<()> {
     let source = Source::open(path)?;

@@ -31,7 +31,7 @@ pub fn cache_name() -> &'static str {
     &Configuration::get().build.cache_name
 }
 
-/// compote's cache root, as the Swift implementation computes it:
+/// compote's cache root, as compote 0.1.0 computes it:
 /// `$COMPOTE_TMPDIR/sh.compote` when set, `$XDG_CACHE_HOME/compote` or `~/.cache/compote`
 /// on Linux, `~/Library/Caches/sh.compote` on macOS, `%LOCALAPPDATA%\sh.compote` on Windows.
 pub fn compote_cache_directory() -> Option<PathBuf> {

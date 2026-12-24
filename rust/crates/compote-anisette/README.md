@@ -2,7 +2,7 @@
 
 Local Anisette in Rust: Apple's ADI code (from the pinned macOS restore image) makes the
 `X-Apple-I-MD` / `X-Apple-I-MD-M` headers Apple requires on authenticated requests. A port of
-swift-anisette (`../../../swift/Vendor/swift-anisette`).
+[swift-anisette](https://github.com/haksolot/compote/tree/v0.1.0/swift/Vendor/swift-anisette).
 
 - **Assets.** Seven Apple files in `<compote cache>/anisette/apple-assets-macos-27-26B131-arm64-v1`
   (`~/.cache/compote` on Linux), downloaded from Apple's restore image and checked against the

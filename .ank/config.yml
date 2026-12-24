@@ -3,11 +3,6 @@ requires_ank: 0.9.5
 context_budget: 8000
 claim_ttl_max: 2h
 verifiers:
-  swift-test:
-    run: swift test
-    cwd: swift
-    timeout: 60m
-    inputs: ["swift/**"]
   rust-test:
     run: cargo test --locked
     cwd: rust

@@ -1,6 +1,4 @@
 .ank/** text eol=lf
-# DemoXcode compares this file byte for byte once it runs: no CRLF on Windows.
-swift/Examples/DemoXcode/Resources/*.txt text eol=lf
 # Written into Swift files, and compared with generated ones.
 rust/crates/compote/src/build/assets/**/*.swift text eol=lf
 rust/crates/compote/src/build/assets/fixtures/*.bin binary

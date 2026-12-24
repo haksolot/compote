@@ -1,6 +1,6 @@
 //! `compote-device`: device services that need iOS 17+ CoreDevice, for compote.
 //!
-//! The Swift implementation of compote calls this helper. Human-readable messages go to
+//! `compote doctor` runs this helper, as compote 0.1.0 did. Human-readable messages go to
 //! stderr; lines starting with `@compote ` on stderr are JSON events for the caller.
 //! The device code itself is the `compote_device` library, which the Rust compote uses too.
 

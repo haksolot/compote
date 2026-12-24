@@ -86,7 +86,7 @@ pub fn sign(app: &Path, destination: Destination, args: &AppIdArgs) -> Result<Si
 }
 
 /// Signs `app` in place for the devices the team has already registered, registering none,
-/// as the Swift implementation's `dev build --sign` (`signInPlace` with no target device).
+/// as compote 0.1.0's `dev build --sign` (`signInPlace` with no target device).
 pub fn sign_for_team(app: &Path, args: &AppIdArgs) -> Result<()> {
     prepare(app, None, args)?.sign(app)
 }

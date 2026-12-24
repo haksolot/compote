@@ -8,15 +8,15 @@ author: haksolot@omarchy
 status: open
 scope:
   - rust/crates/compote-device/**
-  - swift/Sources/XToolSupport/DoctorCommand.swift
   - docs/troubleshooting.md
+  - rust/crates/compote/src/doctor.rs
 blocked_by: []
 done_criteria: |
   The cause of the iPhone dropping out of usbmuxd while still plugged in (kernel 'ipheth ... ipheth_rcvbulk_callback: urb status: -32', then usbmuxd 'Attempted to connect to nonexistent device' until the cable is replugged) is identified from a reproduction on the user's machine and iPhone, with each hypothesis below confirmed or ruled out by an experiment recorded in the task log; compote then either avoids the drop or detects it and says how to recover (compote doctor and the compote-device error naming the stall), that behaviour is covered by a test, and docs/troubleshooting.md states the confirmed cause and fix.
 criteria_by: creator
 method: diagnose
 schema: 4
-version: 3
+version: 4
 ---
 
 Observed on 2026-12-19 (Linux omarchy, usbmuxd 1.1.1, libusb 1.0.30, iPhone 00008130-0010393A366A001C on iOS 27.3):

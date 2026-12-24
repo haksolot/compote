@@ -1,6 +1,6 @@
 //! compote: builds, signs and runs native iOS apps from Linux, Windows and macOS.
 //!
-//! It replaces the Swift implementation of `swift/`, whose command lines it keeps
+//! It replaces compote 0.1.0, written in Swift, whose command lines it keeps
 //! (v0_1_0.rs).
 
 #[cfg(target_os = "linux")]
@@ -600,7 +600,7 @@ fn main() -> ExitCode {
     pipe::guard(run)
 }
 
-/// What the Swift compote read in the environment and this one doesn't, with what to do.
+/// What compote 0.1.0 read in the environment and this one doesn't, with what to do.
 fn outdated_variables(variable: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let set = |name: &str| {
         ["COMPOTE_", "XTL_"].iter().find_map(|prefix| {

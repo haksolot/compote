@@ -1,6 +1,6 @@
 //! Xcode's file type identifiers, told from file names, and how they derive from each other.
 //!
-//! Tables of the Swift implementation (swift/Sources/XcodePIFConversion/XcodeFileType.swift),
+//! Tables of compote 0.1.0 (swift/Sources/XcodePIFConversion/XcodeFileType.swift),
 //! which mirror what `xcodebuild -dumpPIF` reports.
 
 /// The type of a file or directory named `name`; `None` when Xcode has no type for it.

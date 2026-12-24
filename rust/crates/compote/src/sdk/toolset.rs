@@ -1,6 +1,6 @@
 //! The SDK's `toolset/`: the `ld64.lld` the build links with, and the tools next to it.
 //!
-//! The Swift implementation downloads xtool's darwin-tools-linux-llvm and OpenAppleMacros,
+//! compote 0.1.0 downloads xtool's darwin-tools-linux-llvm and OpenAppleMacros,
 //! neither built for Windows. Here the toolset comes, on Windows and Linux, from the
 //! `ld64.lld` compote's CI builds (`llvm.rs`), since the Swift toolchain's `ld64.lld` cannot
 //! link for Apple platforms on Windows; on other hosts from the installed Swift toolchain;

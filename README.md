@@ -96,7 +96,7 @@ IDs per 7 days. A paid Apple Developer account removes these limits.
 ## Project status
 
 compote is alpha software, written in Rust in [`rust/`](rust/). Releases up to 0.1.0 were in
-Swift: that version, in [`swift/`](swift/), is deprecated and will be removed.
+Swift: that code is at the tag [`v0.1.0`](https://github.com/haksolot/compote/tree/v0.1.0/swift).
 [Upgrading](docs/installation.md#upgrading-from-010) says what changes.
 
 What was tried on a real iPhone, with iOS 27.3, and an Apple Watch, with watchOS 10.6:
@@ -118,7 +118,7 @@ order, `ank find --status open` what remains, and `ank tui` browses everything.
 ## Credits
 
 - [xtool](https://github.com/xtool-org/xtool) by Kabir Oberai and contributors. Its full
-  git history is kept under `swift/`.
+  git history is in this repository's.
 - [swift-anisette](https://github.com/KishanBagaria/swift-anisette) by Kishan Bagaria, ported to
   Rust in `rust/crates/compote-anisette` and `rust/crates/compote-adi`, and
   [Unicorn](https://www.unicorn-engine.org/), which the second one runs on.

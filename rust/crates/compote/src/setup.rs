@@ -1,5 +1,5 @@
 //! `compote setup`: installs compote's Swift toolchain where it downloads one, logs in with
-//! Apple if needed, then makes sure the Darwin SDK is installed, as the Swift implementation's
+//! Apple if needed, then makes sure the Darwin SDK is installed, as compote 0.1.0's
 //! `SetupOperation` (`AuthOperation` then `EnsureSDKOperation`).
 
 use std::path::PathBuf;

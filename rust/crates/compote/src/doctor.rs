@@ -1,6 +1,6 @@
-//! `compote doctor`: checks that everything compote needs is ready, as the Swift
-//! implementation's `DoctorCommand` does (swift/Sources/XToolSupport/DoctorCommand.swift),
-//! on Linux, Windows and macOS.
+//! `compote doctor`: checks that everything compote needs is ready, as compote 0.1.0's
+//! `DoctorCommand` does (swift/Sources/XToolSupport/DoctorCommand.swift), on Linux, Windows and
+//! macOS.
 //!
 //! Devices are reached through compote-device (ADR-b2de): `devices` lists them, `info` opens
 //! a lockdown session, which is what tells a paired device from a locked or untrusting one.
@@ -503,7 +503,7 @@ pub fn account_checks(config: &Path) -> Vec<Check> {
                 );
             }
         }
-        // The Swift compote signs with such a key; this one does not yet (token::saved).
+        // compote 0.1.0 signs with such a key; this one does not yet (token::saved).
         Ok(Loaded::AppStoreConnect) => checks.push(
             Check::fail(
                 "Logged in with an App Store Connect key, which this compote does not use yet",
@@ -528,7 +528,7 @@ pub fn account_checks(config: &Path) -> Vec<Check> {
     });
 
     // Anisette is always generated on this machine (compote-anisette): there is no remote
-    // provider to warn about, as the Swift implementation does for COMPOTE_ANISETTE_PROVIDER.
+    // provider to warn about, as compote 0.1.0 does for COMPOTE_ANISETTE_PROVIDER.
     let ready = compote_anisette::default_anisette_directory()
         .map(|dir| compote_anisette::Anisette::assets_directory(&dir))
         .is_some_and(|dir| dir.is_dir());
@@ -545,7 +545,7 @@ pub fn account_checks(config: &Path) -> Vec<Check> {
 
 // MARK: - SDK
 
-/// The iOS SDK version (`Version` of its SDKSettings.json), as the Swift implementation reads it.
+/// The iOS SDK version (`Version` of its SDKSettings.json), as compote 0.1.0 reads it.
 fn installed_sdk_version() -> Option<String> {
     let bundle = crate::sdk::bundle_path().ok()?;
     let settings = bundle.join(
