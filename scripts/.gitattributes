@@ -1,0 +1,2 @@
+# Run by Linux shells, and piped into them from GitHub: never with CRLF, on any computer.
+* text=auto eol=lf

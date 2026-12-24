@@ -14,6 +14,7 @@ permissions:
   contents: read
 
 jobs:
+  # Deprecated, kept until TASK-34eb removes swift/.
   swift-linux:
     name: Swift (${{ matrix.arch }})
     strategy:
@@ -56,6 +57,13 @@ jobs:
       - name: No identifier of a real device
         if: runner.os == 'Linux'
         run: ../scripts/check-identifiers.sh
+      - name: The installer, against a fake release
+        if: runner.os == 'Linux'
+        run: ../scripts/test-get.sh
+      - name: The installer, against a fake release
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ../scripts/test-get.ps1
       - name: Build and test
         run: |
           rustc --version

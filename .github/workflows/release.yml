@@ -1,7 +1,8 @@
 name: Release
 
-# Pushing a v* tag builds compote for Linux x86_64 and aarch64 and publishes the archives,
-# with their SHA-256 sums, as a GitHub Release.
+# Pushing a v* tag builds compote for Linux x86_64 and aarch64 and for Windows x86_64, runs each
+# archive on a system that didn't build it, and publishes them, with their SHA-256 sums, as a
+# GitHub Release.
 on:
   push:
     tags: ["v*"]
@@ -10,8 +11,8 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build (${{ matrix.arch }})
+  linux:
+    name: Linux (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -21,33 +22,35 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: aarch64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
 
       - name: Build the build image
-        run: |
-          docker build --target dev -t compote-dev swift
-          docker build -t compote-release -f scripts/release.Dockerfile scripts
+        run: docker build -t compote-release -f scripts/release.Dockerfile scripts
 
+      # In the user's name: cargo keeps what it downloads in a folder of its own.
       - name: Build and package
         run: |
-          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e XTL_CI=1 \
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/tmp/cargo \
             -v "$PWD:/src" -w /src compote-release \
             ./scripts/build-release.sh "$GITHUB_REF_NAME"
 
-      # On a bare Ubuntu 22.04, the oldest system the archive supports, without Swift or Rust.
+      # On a bare Ubuntu 22.04, the oldest system the archive supports, without Swift or Rust,
+      # installed as get.sh does.
       - name: Run the archive on a clean system
         run: |
-          docker run --rm -v "$PWD/dist:/dist:ro" ubuntu:22.04 bash -euc '
-            mkdir /opt/compote
-            tar -xzf /dist/compote-*-linux-${{ matrix.arch }}.tar.gz -C /opt/compote --strip-components=1
+          docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/scripts:/scripts:ro" ubuntu:22.04 bash -euc '
+            mkdir /unpacked
+            tar -xzf /dist/compote-*-linux-${{ matrix.arch }}.tar.gz -C /unpacked --strip-components=1
             if command -v swift || command -v cargo; then echo "not a clean system"; exit 1; fi
-            /opt/compote/compote --version
-            [ "$(/opt/compote/compote --version)" = "compote $0" ]
+            COMPOTE_FROM=/unpacked sh /scripts/get.sh
+            compote=$HOME/.local/bin/compote
+            [ "$("$compote" --version)" = "compote $0" ]
+            "$HOME/.local/lib/compote/compote-device" --help >/dev/null
             # Exit status 1 means problems found, expected here (no Swift, no login); a missing
             # library or a crash exits otherwise.
-            status=0; /opt/compote/compote doctor --no-devices || status=$?
+            status=0; "$compote" doctor --no-devices || status=$?
             [ "$status" -le 1 ]
           ' "$GITHUB_REF_NAME"
 
@@ -57,16 +60,71 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  windows:
+    name: Windows (x86_64)
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      # Rust, libclang, Python and Visual Studio come with the image. The script fails when a
+      # program loads a DLL that isn't part of Windows.
+      - name: Build and package
+        shell: bash
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          RUSTUP_TOOLCHAIN=1.95.0 ./scripts/build-release.sh "$GITHUB_REF_NAME"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compote-windows-x86_64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  # Another runner, with nothing of the build, and only Windows' own folders in PATH.
+  windows-check:
+    name: Run the Windows archive on a clean system
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: compote-windows-x86_64
+          path: dist
+
+      - name: Install it and run it
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "compote-$($env:GITHUB_REF_NAME.Substring(1))-windows-x86_64"
+          Expand-Archive "dist\$name.zip" unpacked
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:COMPOTE_FROM = "unpacked\$name"
+          & .\scripts\get.ps1
+          $printed = compote --version
+          if ($printed -ne "compote $env:GITHUB_REF_NAME") { throw "compote --version printed $printed" }
+          & "$env:LOCALAPPDATA\Programs\compote\compote-device.exe" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "compote-device exited with $LASTEXITCODE" }
+          # 1 means problems found, expected here (no Swift, no login).
+          compote doctor --no-devices
+          if ($LASTEXITCODE -notin 0, 1) { throw "compote doctor exited with $LASTEXITCODE" }
+          exit 0
+
   release:
     name: Publish
-    needs: build
+    needs: [linux, windows, windows-check]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: compote-linux-*
+          pattern: compote-*
           merge-multiple: true
           path: dist
 
@@ -75,7 +133,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          sha256sum compote-*.tar.gz > SHA256SUMS
+          [ "$(ls compote-*.tar.gz compote-*.zip | wc -l)" -eq 3 ]
+          sha256sum compote-*.tar.gz compote-*.zip > SHA256SUMS
           cat SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" compote-*.tar.gz SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" compote-*.tar.gz compote-*.zip SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --title "compote ${GITHUB_REF_NAME#v}" --generate-notes
