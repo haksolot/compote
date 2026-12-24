@@ -36,6 +36,9 @@ idevice = { version = "0.1.68", default-features = false, features = [
     "bt_packet_logger",
 ] }
 uuid = { version = "1", features = ["v4"] }
+# The identity compote has of its own on an Apple Watch, as idevice makes the iPhone's.
+rsa = { version = "0.9", features = ["sha2"] }
+x509-cert = { version = "0.2", features = ["builder", "pem"] }
 mdns-sd = "0.23.1"
 plist = "1"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -49,6 +52,8 @@ tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
 [dev-dependencies]
 base64 = "0.23.1"
+# The TLS of the fake watch.
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 # The hash comparison of examples/verify_photos.rs.
 sha1 = "0.10"
 tempfile = "3.27.0"

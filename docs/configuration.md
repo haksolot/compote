@@ -41,7 +41,7 @@ resources:
 | `watch` | dictionary | The app's Apple Watch app. See [`watch`](#watch). |
 | `environments` | dictionary | Variants of the app, such as dev and prod. See [Environments](#environments). |
 | `defaultEnvironment` | string | Environment used when `--env` isn't given. |
-| `skipLSP` | boolean | Don't create `.bsp/compote.json` (editor integration) automatically. |
+| `skipLSP` | boolean | Accepted for projects made with compote 0.1.0 or xtool; does nothing now. |
 
 ### `extensions`
 
@@ -167,26 +167,18 @@ AppEnvironment.value("API_URL")   // "https://dev.example.com"
 
 ## Editor support
 
-compote creates `.bsp/compote.json` so that editors using SourceKit-LSP (VS Code,
-Neovim, Zed, …) get completion and diagnostics for iOS APIs. Restart the editor after
-the file is created. Set `skipLSP: true` to opt out.
+Completion and diagnostics for iOS APIs in editors, through SourceKit-LSP, are not there yet. A
+`.bsp/compote.json` left by compote 0.1.0 has no effect: delete it. To debug from an editor, see
+[In VS Code and other editors](commands.md#in-vs-code-and-other-editors).
 
 ## Environment variables
 
 | Variable | Effect |
 |---|---|
-| `COMPOTE_ANISETTE_PROVIDER` | `local` (default) generates Anisette on your machine. `omnisette` uses a remote Anisette server instead; this requires logging in again. |
-| `COMPOTE_DEBUG_ERRORS` | Set to `1` to print detailed errors. |
-| `COMPOTE_HTTP_PROXY` | HTTP proxy for compote's requests, as `<host>:<port>` (Linux only; macOS uses the system proxy). |
-| `COMPOTE_TMPDIR` | Keeps compote's cache in `$COMPOTE_TMPDIR/sh.compote` instead of `~/.cache/compote`. |
-| `COMPOTE_DEVICE_HELPER` | Path to the `compote-device` helper, if it isn't next to `compote` or in `PATH`. |
+| `COMPOTE_TMPDIR` | Keeps compote's cache in `$COMPOTE_TMPDIR/sh.compote` instead of [its usual folder](how-it-works.md#what-compote-stores). `XTL_TMPDIR` works too. |
 | `COMPOTE_SWIFT` | Path to a `swift` executable to use instead of the toolchain `compote setup` installs. |
+| `COMPOTE_METAL` | Folder of Apple's Metal tools, when `compote metal-toolchain install` didn't install them. |
+| `COMPOTE_ADI` | Path to `compote-adi`, which generates the login headers, if it isn't next to `compote`. |
+| `COMPOTE_DEVICE_HELPER` | Path to `compote-device`, for `compote doctor`, if it isn't next to `compote` or in `PATH`. |
 | `COMPOTE_ACCEPT_MSVC_LICENSE` | Windows: set to `1` to confirm, without being asked, that you hold a Visual Studio licence (Community counts) and accept the licence terms of [Visual Studio Build Tools](https://go.microsoft.com/fwlink/?LinkId=2179911) and of the [Windows SDK](https://learn.microsoft.com/legal/windows-sdk/license). `compote setup` then downloads the MSVC C runtime and Windows SDK pieces Swift needs from Microsoft's servers, checked by SHA-256. Same as `compote setup --accept-msvc-license`; without either, a run without a terminal downloads nothing and you need Visual Studio Build Tools. |
-
-For debugging compote itself: `COMPOTE_DEBUG_TMP`, `COMPOTE_DEV_LOG`,
-`COMPOTE_DISABLE_TLS_VALIDATION`, `COMPOTE_SIGNPOST`, `COMPOTE_TOOLSET_TARBALL` and
-`COMPOTE_OAM_TARBALL`.
-
-The old `XTL_` names from xtool (`XTL_ANISETTE_PROVIDER`, `XTL_DEBUG_ERRORS`,
-`XTL_HTTP_PROXY`, `XTL_TMPDIR`, …) are still read. When both are set, the
-`COMPOTE_` name wins.
+| `HTTPS_PROXY` | Proxy for compote's requests, as `http://<host>:<port>`. |

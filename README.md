@@ -2,14 +2,13 @@
 
 # compote 🍎
 
-**Build, sign and run native iOS apps from Linux.**<br>
+**Build, sign and run native iOS apps from Windows and Linux.**<br>
 No Mac. No third-party servers.
 
 [![CI](https://github.com/haksolot/compote/actions/workflows/ci.yml/badge.svg)](https://github.com/haksolot/compote/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Platform: Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)](docs/installation.md)
-[![Swift 6.4+](https://img.shields.io/badge/Swift-6.4%2B-F05138?logo=swift&logoColor=white)](https://swift.org/install/linux)
-[![Rust: preview](https://img.shields.io/badge/Rust-preview-B7410E?logo=rust&logoColor=white)](rust/)
+[![Platform: Windows and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D4)](docs/installation.md)
+[![Written in Rust](https://img.shields.io/badge/written%20in-Rust-B7410E?logo=rust&logoColor=white)](rust/)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#project-status)
 
 </div>
@@ -28,7 +27,7 @@ works), and installs them on your iPhone or iPad.
 compote is a fork of [xtool](https://github.com/xtool-org/xtool) built around one rule:
 **everything runs on your machine.**
 
-- **Local Anisette.** Apple's login requires device headers called Anisette. Other Linux
+- **Local Anisette.** Apple's login requires device headers called Anisette. Other
   tools fetch them from a public third-party server, which is often down. compote
   generates them locally, in under a second, by emulating Apple's own code.
 - **Reliable login.** Apple's login service intermittently answers HTTP 503. compote
@@ -36,28 +35,39 @@ compote is a fork of [xtool](https://github.com/xtool-org/xtool) built around on
   authentication.
 - **Your credentials only go to Apple.**
 - **Made for day-to-day work.** `compote dev` launches the app and shows its output, logs
-  and crash backtraces, like Xcode's Run, over USB or Wi-Fi. Project templates (app, tabs, widget),
-  dev/staging/prod environments, and `compote doctor` to diagnose your setup.
+  and crash backtraces, like Xcode's Run, over USB or Wi-Fi. `compote dev --watch` does it again
+  each time you save, and `compote debug` opens lldb on the app. Project templates (app, tabs,
+  widget), dev/staging/prod environments, and `compote doctor` to diagnose your setup.
 
 Read [How it works](docs/how-it-works.md) for the details, including exactly what is
 downloaded and stored.
 
 ## Quick start
 
-You need Linux (x86_64 or arm64), Swift 6.4+, `usbmuxd`, an Apple ID, and `Xcode.xip`
-downloaded from <https://developer.apple.com/download/all/?q=Xcode>.
+You need Windows 11, Linux (x86_64 or arm64) or a Mac with Apple silicon, an Apple ID, and `Xcode.xip` downloaded from
+<https://developer.apple.com/download/all/?q=Xcode>.
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/haksolot/compote/main/scripts/get.ps1 | iex
+```
+
+On Linux and macOS:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/haksolot/compote/main/scripts/get.sh | sh
-compote auth                                       # log in with your Apple ID
-compote sdk install ~/Downloads/Xcode_27.3.xip     # extract the iOS SDK
-compote doctor                                     # check that everything is ready
 ```
 
-The first line installs the latest [prebuilt release](docs/installation.md#2-install-compote)
-to `~/.local`, after checking it against the release's `SHA256SUMS`; set
-`COMPOTE_VERSION=0.1.0` to pin a version. To build compote from source instead (this also
-needs Rust), clone the repository and run `./scripts/install.sh`.
+Then, on each:
+
+```bash
+compote setup      # Swift, access to the iPhone, your Apple ID, the iOS SDK
+compote doctor     # check that everything is ready
+```
+
+The first line installs the latest [prebuilt release](docs/installation.md#1-install-compote) for
+your user only, after checking it against the release's `SHA256SUMS`.
 
 Then create an app, plug in your iPhone, and run `compote dev`. The first time, enable
 Developer Mode and trust your certificate on the iPhone: the
@@ -83,14 +93,21 @@ IDs per 7 days. A paid Apple Developer account removes these limits.
 
 ## Project status
 
-compote is alpha software. The current implementation, in [`swift/`](swift/), is a
-working proof of concept based on xtool: we build, sign, install and launch SwiftUI
-apps, with their console, over USB or Wi-Fi, on an iPhone running iOS 27.3. A Rust implementation, in
-[`rust/`](rust/), replaces it step by step; the device layer (`compote-device`) is
-already in Rust.
+compote is alpha software, written in Rust in [`rust/`](rust/). Releases up to 0.1.0 were in
+Swift: that version, in [`swift/`](swift/), is deprecated and will be removed.
+[Upgrading](docs/installation.md#upgrading-from-010) says what changes.
 
-Next: a one-line installer for the prebuilt releases, Windows support (WSL2 first, then
-native through the Rust implementation), and reinstall on save.
+What was tried on a real iPhone, with iOS 27.3:
+
+- **Windows 11**: building, signing, installing, launching, logs and debugging, over USB, and in part
+  over Wi-Fi.
+- **Linux**: logging in, and, in WSL2, installing and launching over USB. The rest is built and
+  tested there without a device.
+- **macOS**, on Apple silicon: built and tested without a device. Nobody has tried it on a Mac with
+  an iPhone yet. On a Mac with an Intel processor, build it from source.
+
+Not there yet: completion for iOS APIs in editors, the iOS simulator on macOS, signing with an App
+Store Connect API key, and storyboards, xibs and Core Data models of Xcode projects.
 
 The plan lives in the repository as [ank](https://github.com/haksolot/ank) tasks and
 architecture decisions, in `.ank/`. With ank installed, `ank graph` shows the tasks in
@@ -100,12 +117,13 @@ order, `ank find --status open` what remains, and `ank tui` browses everything.
 
 - [xtool](https://github.com/xtool-org/xtool) by Kabir Oberai and contributors. Its full
   git history is kept under `swift/`.
-- [swift-anisette](https://github.com/KishanBagaria/swift-anisette) by Kishan Bagaria,
-  vendored in `swift/Vendor/`, and the local Anisette integration from xtool
-  [#443](https://github.com/xtool-org/xtool/pull/443).
-- [idevice](https://github.com/jkcoxson/idevice) by Jackson Coxson, which `compote-device`
-  uses to install and launch apps, stream the system log, pair for Wi-Fi and read crash
-  reports.
+- [swift-anisette](https://github.com/KishanBagaria/swift-anisette) by Kishan Bagaria, ported to
+  Rust in `rust/crates/compote-anisette` and `rust/crates/compote-adi`, and
+  [Unicorn](https://www.unicorn-engine.org/), which the second one runs on.
+- [idevice](https://github.com/jkcoxson/idevice) by Jackson Coxson, to install and launch apps,
+  stream the system log, pair for Wi-Fi and read crash reports.
+- [isideload](https://github.com/nab138/isideload) and
+  [apple-codesign](https://github.com/indygreg/apple-platform-rs), to log in and to sign.
 - [libimobiledevice](https://libimobiledevice.org/) and
   [usbmuxd](https://github.com/libimobiledevice/usbmuxd).
 
@@ -114,4 +132,7 @@ Xcode are trademarks of Apple Inc.
 
 ## License
 
-[MIT](LICENSE).
+compote is under the [MIT licence](LICENSE). `compote-adi`, the separate program that runs Apple's
+login code, contains Unicorn and is under the [GPL version 2](rust/crates/compote-adi/COPYING), like
+it; its complete source is published with each release. Each archive has the licences of all the
+libraries.

@@ -64,7 +64,15 @@ pub fn fake(directory: &Path) -> Metal {
     });
     std::fs::create_dir_all(directory).unwrap();
     let to = directory.join(&name);
-    std::fs::copy(built.path().join(&name), &to).unwrap();
+    let built = built.path().join(&name);
+    if cfg!(windows) {
+        std::fs::copy(built, &to).unwrap();
+    } else {
+        // By another program: one that another test starts meanwhile would hold the copy open for
+        // writing, had this process made it, and Linux doesn't start such a file.
+        let copied = Command::new("cp").arg(built).arg(&to).status().unwrap();
+        assert!(copied.success());
+    }
     Metal::native(to)
 }
 

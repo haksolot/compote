@@ -18,5 +18,5 @@ done_criteria: |
   Every Swift subcommand has a Rust equivalent verified on a device, except dev build-server (TASK-f2cf), dev run --simulator (TASK-645d, macOS only) and the hidden _emulate, which Sean let follow the switch on 2026-12-23; install.sh, the releases and the docs ship and describe the Rust binary; the full flow new, dev, logs, crashes works on Linux and on Windows; the Swift implementation is marked deprecated in README.
 criteria_by: creator
 schema: 4
-version: 6
+version: 20
 ---

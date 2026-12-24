@@ -320,6 +320,8 @@ pub struct Placement {
     pub ids: Vec<AppId>,
     /// Whether they were made for another app.
     pub reused: bool,
+    /// Whether the account looks like a free one.
+    pub free: bool,
 }
 
 /// The App ID of each bundle, registered if needed. When the account can't make those it
@@ -394,6 +396,7 @@ pub async fn place(
     Ok(Placement {
         ids: resolved(&account, &names),
         reused,
+        free: limits::free(&account),
     })
 }
 

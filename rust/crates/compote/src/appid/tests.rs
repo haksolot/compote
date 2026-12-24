@@ -177,7 +177,7 @@ async fn the_watch_is_registered_once_it_was_said() {
         "  dev.you.Hello.watchkitapp: would be new",
         "it can make 4 more, of 10",
         // A free account, as its count says.
-        "MIInstallerErrorDomain 111",
+        "put them on the watch themselves",
     ] {
         assert!(before.contains(line), "{line}: {before}");
     }

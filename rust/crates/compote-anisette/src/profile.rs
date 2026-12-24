@@ -1,14 +1,14 @@
 //! The pinned Apple build (`profile.json`, copied from swift-anisette) and the
 //! guest images prepared from its assets.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
+use compote_adi_protocol::{Image, Mac, SERVICES_BASE, Segment};
 use serde::Deserialize;
 
-use crate::error::{Error, Result, guest_add, guest_align, require};
+use crate::error::{Error, Result, guest_add, require};
 use crate::macho::MachO;
-use crate::services::SERVICES_BASE;
 
 /// One extracted Apple file: what it must weigh and hash to.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -78,41 +78,26 @@ impl SystemInfo {
         )
     }
 
-    pub(crate) fn sysctl_value(&self, name: &str) -> Option<&str> {
-        match name {
-            "hw.model" => Some(&self.model),
-            "kern.osversion" => Some(&self.build_version),
-            "kern.osrelease" => Some(&self.darwin_version),
-            "kern.osproductversion" => Some(&self.product_version),
-            "kern.ostype" => Some("Darwin"),
-            _ => None,
-        }
+    /// The names by which Apple's code asks for them.
+    pub(crate) fn sysctls(&self) -> BTreeMap<String, String> {
+        [
+            ("hw.model", &self.model[..]),
+            ("kern.osversion", &self.build_version),
+            ("kern.osrelease", &self.darwin_version),
+            ("kern.osproductversion", &self.product_version),
+            ("kern.ostype", "Darwin"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .into()
     }
-}
-
-/// Absolute guest addresses the runtime calls or checks.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Entries {
-    pub start_provisioning: u64,
-    pub end_provisioning: u64,
-    #[serde(rename = "requestOTP")]
-    pub request_otp: u64,
-    pub daemon_main: u64,
-    pub fair_play_daemon_main: u64,
-    pub kernel_start: u64,
-    pub kernel_setup: u64,
-    pub kernel_init: u64,
-    pub kernel_message: u64,
-    pub kernel_stack_probe: u64,
-    pub kernel_stack_probe_value: u64,
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Configuration {
     pub build: PinnedBuild,
     pub system: SystemInfo,
-    pub entries: Entries,
+    /// Absolute guest addresses compote-adi calls or checks.
+    pub entries: BTreeMap<String, u64>,
     pub functions: HashMap<String, String>,
     pub slots: HashMap<String, String>,
 }
@@ -123,47 +108,6 @@ impl Configuration {
         CONFIGURATION.get_or_init(|| {
             serde_json::from_str(include_str!("profile.json")).expect("profile.json is valid")
         })
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct Segment {
-    pub address: u64,
-    pub size: u64,
-    pub offset: usize,
-    pub length: usize,
-}
-
-#[derive(Clone)]
-pub(crate) struct Image {
-    pub name: &'static str,
-    pub segments: Vec<Segment>,
-    pub data: Vec<u8>,
-}
-
-impl Image {
-    /// Page ranges to map, merged, then the file-backed bytes to write.
-    pub fn pages(&self) -> Result<Vec<(u64, u64)>> {
-        let mut pages = vec![];
-        for segment in self.segments.iter().filter(|s| s.size != 0) {
-            require(
-                segment.size <= 1 << 30 && segment.address <= u64::MAX - segment.size,
-                "Invalid image segment",
-            )?;
-            pages.push((
-                segment.address & !4095,
-                guest_align(segment.address + segment.size, 4096)?,
-            ));
-        }
-        pages.sort_by_key(|p| p.0);
-        let mut merged: Vec<(u64, u64)> = vec![];
-        for page in pages {
-            match merged.last_mut() {
-                Some(last) if page.0 <= last.1 => last.1 = last.1.max(page.1),
-                _ => merged.push(page),
-            }
-        }
-        Ok(merged)
     }
 }
 
@@ -218,18 +162,12 @@ fn base_of(name: &str, image: &MachO) -> Result<u64> {
     })
 }
 
+/// What compote-adi is given: the virtual Mac and Apple's images, prepared for it.
 #[derive(Clone)]
 pub(crate) struct Profile {
     pub system: SystemInfo,
+    pub mac: Mac,
     pub images: Vec<Image>,
-    pub entries: Entries,
-    pub imports: HashMap<String, u64>,
-    pub exports: HashMap<String, u64>,
-    /// Guest address of each prelinked shared-cache function stub, and its target.
-    pub functions: HashMap<u64, u64>,
-    /// Guest address of each prelinked shared-cache pointer slot, and its target.
-    pub slots: HashMap<u64, u64>,
-    pub icxs: Vec<u8>,
 }
 
 impl Profile {
@@ -242,7 +180,7 @@ impl Profile {
                 .ok_or_else(|| Error::new(format!("Missing Apple image {name}")))?;
             originals.insert(name, MachO::parse(bytes)?);
         }
-        let mut exports = HashMap::new();
+        let mut exports = BTreeMap::new();
         let exported: [(&str, u64, &[&str]); 2] = [
             (
                 "CoreFP",
@@ -281,7 +219,7 @@ impl Profile {
             }
         }
 
-        let mut imports: HashMap<String, u64> = HashMap::new();
+        let mut imports: BTreeMap<String, u64> = BTreeMap::new();
         let mut resolve = |name: &str| -> Result<u64> {
             if let Some(&value) = exports.get(name).or_else(|| imports.get(name)) {
                 return Ok(value);
@@ -293,7 +231,7 @@ impl Profile {
         };
         let resolve_table = |table: &HashMap<String, String>,
                              resolve: &mut dyn FnMut(&str) -> Result<u64>|
-         -> Result<HashMap<u64, u64>> {
+         -> Result<BTreeMap<u64, u64>> {
             let mut entries = table
                 .iter()
                 .map(|(key, name)| {
@@ -354,7 +292,7 @@ impl Profile {
                 })
                 .collect::<Result<Vec<_>>>()?;
             images.push(Image {
-                name,
+                name: name.to_owned(),
                 segments,
                 data: image.data,
             });
@@ -366,13 +304,16 @@ impl Profile {
             .clone();
         Ok(Profile {
             system: configuration.system.clone(),
+            mac: Mac {
+                sysctls: configuration.system.sysctls(),
+                entries: configuration.entries.clone(),
+                imports,
+                exports,
+                functions,
+                slots,
+                icxs,
+            },
             images,
-            entries: configuration.entries.clone(),
-            imports,
-            exports,
-            functions,
-            slots,
-            icxs,
         })
     }
 }

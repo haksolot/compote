@@ -8,7 +8,7 @@ Run `compote help <command>` for the full help of any command.
 |---|---|
 | `compote doctor` | Check the toolchain, USB access to devices, login, SDK and connected devices, and explain how to fix problems. |
 | `compote setup` | Install compote's Swift toolchain (Linux, Windows), log in and install the SDK, whichever is missing. On Windows it offers to fetch Microsoft's C runtime and Windows SDK pieces from Microsoft; `--accept-msvc-license` confirms without asking. |
-| `compote setup --airdrop` | Linux, Rust version: install the helper that lends the Wi-Fi card to AirDrop, after asking. No card is known to work yet, so for now it says why and installs nothing. See [how it works](how-it-works.md#airdrop-and-the-wi-fi-card-linux). |
+| `compote setup --airdrop` | Linux: install the helper that lends the Wi-Fi card to AirDrop, after asking. No card is known to work yet, so for now it says why and installs nothing. See [how it works](how-it-works.md#airdrop-and-the-wi-fi-card-linux). |
 | `compote auth` | Log in to Apple Developer Services (`login` is the default subcommand). |
 | `compote auth status` | Show the logged-in Apple ID, team and token expiry. |
 | `compote auth logout` | Log out. `--reset-2fa` (`-r`) also forgets the device compote presents to Apple, so the next login asks for a two-factor code again. |
@@ -27,7 +27,7 @@ this computer yet makes the iPhone ask you to trust it.
 `compote auth login` accepts `--username` (`-u`), `--password` (`-p`) and `--mode key|password`
 (`-m`) for scripted logins; without `--mode` it asks which one. Avoid `--password` on shared
 machines: it ends up in your shell history. `--mode key` saves an App Store Connect API key
-(key ID, issuer ID and the `.p8` file); the Rust implementation saves it but signs only with an
+(key ID, issuer ID and the `.p8` file); compote saves it but signs only with an
 Apple ID login for now.
 
 ## Development
@@ -53,6 +53,7 @@ Useful `compote dev run` options:
 | `--disable-console` | Launch without following the app. |
 | `--frameworks` | Also show what system frameworks (UIKit, …) log inside the app. |
 | `-w, --watch` | Rebuild, reinstall and relaunch the app each time you save a file of the project. See [Watching for changes](#watching-for-changes). |
+| `--trust-watch` | Let compote write its trust record on the Apple Watch without asking here. See [A watch app with a free account](#a-watch-app-with-a-free-account). |
 | `--scheme <scheme>` | Xcode scheme, for Xcode projects. |
 | `--app-id <App ID>` | Sign the app under an App ID that compote made before for another app. See [App IDs of a free account](#app-ids-of-a-free-account). |
 | `-v, --verbose` | Verbose build output. |
@@ -218,7 +219,6 @@ It also takes `--configuration`, `--env`, `--scheme` and `--scripts`, as `compot
   - There is a file for each of the last three versions of iOS, of 1 GiB at most, and lldb's own index of the symbols in `index`. The index also has the names of your app's functions; nothing of its data is kept.
   - To remove it all, delete the `debug` directory while no debugger runs. The next session fills it again.
 - The debugger's port is only open on 127.0.0.1, until lldb is connected. compote hangs up on any other program that connects to it, on Windows and Linux; on macOS it takes the first that comes.
-- This command is only in the Rust compote.
 
 #### In VS Code and other editors
 
@@ -235,7 +235,7 @@ extension and write `.vscode/launch.json`:
       "name": "Debug on the iPhone",
       "type": "lldb-dap",
       "request": "attach",
-      "debugAdapterExecutable": "/home/you/.cargo/bin/compote",
+      "debugAdapterExecutable": "/home/you/.local/lib/compote/compote",
       "debugAdapterArgs": ["debug", "--dap"],
       "attachCommands": ["compote-attach"],
       "timeout": 120
@@ -267,9 +267,8 @@ compote new Weather -t widget           # app + home screen widget extension
 | `--skip-setup` | Don't run `compote setup` first. |
 
 The first time, compote asks for your org ID if you don't pass one. Every project gets
-`compote.yml`, `.gitignore`, `.editorconfig`, VS Code recommendations, a README, editor
-support (`.bsp/compote.json`), an `AppEnvironment` helper for
-[environments](configuration.md#environments), and a git repository with no commit.
+`compote.yml`, `.gitignore`, `.editorconfig`, VS Code recommendations, a README, an
+`AppEnvironment` helper for [environments](configuration.md#environments), and a git repository with no commit.
 
 ### Logs
 
@@ -307,7 +306,8 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote debug [app]` | Debug an app with lldb, the project's by default. See [Debugging](#debugging). |
 | `compote crashes [app]` | List the app's crash reports and show the latest one. |
 | `compote refresh [app…]` | Sign again and reinstall the apps whose signature is about to end. See [Refreshing apps](#refreshing-apps). |
-| `compote uninstall <bundle-id>` | Uninstall an app. |
+| `compote uninstall <bundle-id>` | Uninstall an app. `--watch` also removes its [watch app](#a-watch-app-with-a-free-account), when compote put it on the watch. |
+| `compote watch forget` | Make the paired Apple Watch forget compote. |
 | `compote info` | Show the device's name, model, iOS version, battery and storage. See [Device information](#device-information). |
 | `compote photos list` | List the photos and videos on the device. See [Photos and videos](#photos-and-videos). |
 | `compote photos pull <directory>` | Copy the photos and videos to a directory. |
@@ -318,7 +318,7 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote wifi enable` | Pair the device on USB for Wi-Fi. See [Wi-Fi](#wi-fi). |
 | `compote wifi status` | Show which devices are paired for Wi-Fi. |
 
-`compote install`, `fetch`, `launch`, `debug`, `crashes`, `info`, `photos`, `capture`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
+`compote install`, `uninstall`, `fetch`, `launch`, `debug`, `crashes`, `info`, `photos`, `capture`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`. `compote wifi enable` accepts `--udid`.
 
 ### Device information
 
@@ -362,7 +362,6 @@ $ compote info --json
 - compote doesn't ask the device for its serial number, IMEI or phone number.
 - Like `reboot`, it doesn't wait for a device: if none is reachable it fails and says where it looked. With several devices, `--json` needs `--udid`.
 - The developer disk image isn't needed.
-- This command is only in the Rust compote.
 
 ### Getting an app back
 
@@ -406,8 +405,6 @@ Removed the files kept on the device.
 - If the app was installed again since, `fetch --kept` warns that the files may be those of an earlier build. `--keep-ipa` replaces the files kept before.
 - `--symbols` takes a `.dSYM` or any file. compote doesn't make the `.dSYM`: run `dsymutil` on the built app's executable, on the computer that built it.
 
-These commands are only in the Rust compote.
-
 ### Photos and videos
 
 `compote photos list` shows what is in the device's photo library, newest first, and `compote photos pull` copies it:
@@ -431,7 +428,6 @@ Copied 118 files (1.2 GB) to /home/you/Pictures/iPhone. Already there: 2040 file
 - Characters Windows doesn't accept in file names are replaced with `_`, on every system.
 - A file the device refuses to give doesn't stop the others; they are listed at the end, and the command fails.
 - Both work over USB and [Wi-Fi](#wi-fi). Prefer the cable for a whole library: listing asks the device about each file, and videos are large.
-- These commands are only in the Rust compote.
 
 ### Network captures
 
@@ -461,7 +457,6 @@ $ compote capture network - | wireshark -k -i -
 - In PowerShell, `|` changes binary data before version 7.4: use a newer one, or `cmd`.
 - Like `compote info`, it doesn't wait for a device: if none is reachable it fails and says where it looked. With several devices, `-` needs `--udid`.
 - The developer disk image isn't needed.
-- This command is only in the Rust compote.
 
 ### Bluetooth captures
 
@@ -489,7 +484,6 @@ After 5 seconds without a packet, compote says so on the error output, and goes 
 - It works over the cable and over [Wi-Fi](#wi-fi): unlike network captures, iOS 27.3 allows it there.
 - iOS dates the packets in the device's local time. compote writes them in UTC, as Wireshark expects, from the time zone the device gives. A device whose time zone changes during a capture gives wrong times from there.
 - The developer disk image isn't needed.
-- This command is only in the Rust compote.
 
 ### Restarting and switching off
 
@@ -504,7 +498,6 @@ Shutting down iPhone (USB, udid: 00008030-001A2B3C4D5E802E).
 - `compote shutdown` asks first. `-y, --yes` skips the question; without a terminal to ask on, such as in a script, `--yes` is required. `compote reboot` doesn't ask.
 - Both return once the device has accepted, without waiting for it to go down or come back.
 - Like `compote info` and unlike the other commands, they don't wait for a device: if none is reachable they fail and say where they looked.
-- These commands are only in the Rust compote.
 
 ### Wi-Fi
 
@@ -544,7 +537,8 @@ Installing to device: iPhone (Wi-Fi, udid: 00008030-001A2B3C4D5E802E)
 
 An app signed with a free Apple account stops opening after 7 days. `compote refresh` signs
 again the apps that compote installed and whose signature ends within a day, and installs them
-over themselves. It builds nothing, and the apps keep their data. An app that is open is closed.
+over themselves. It builds nothing, and the apps keep their data on the iPhone or iPad. An
+app that is open is closed.
 
 ```console
 $ compote refresh
@@ -572,14 +566,18 @@ com.yourname.Hello on iPhone: refreshed, ends 2026-12-30 21:05
   others go on.
 - The apps keep their App IDs, and no new one is registered. If your account no longer has
   one of them, compote says so: install that app once more.
+- With a free account, it also renews the [watch app](#a-watch-app-with-a-free-account) that
+  compote put on the Apple Watch, after its iOS app. A watch that can't be reached, or no longer
+  trusts compote, leaves the iOS app refreshed: the run ends with 1, and the next one tries the
+  watch alone. A watch app you removed on the watch is not put back. The iPhone may erase the
+  watch app's data on the way.
 - It asks nothing and never logs in. When Apple no longer takes the saved login, it stops and
   says to run `compote auth login --force`.
-- This command is only in the Rust compote.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Every app that was due is refreshed, or none was. |
-| 1 | An app that was due could not be refreshed: its device was away or locked, for example. |
+| 1 | An app that was due could not be refreshed: its device, or its Apple Watch, was away or locked, for example. |
 | 3 | You must log in again. |
 
 ### Refreshing on a timer
@@ -673,8 +671,15 @@ it registers anything, it lists what your Apple account needs and doesn't have y
 - the iPhone and each paired watch, registered as devices;
 - an App ID for the watch app, beside the app's own.
 
-The iPhone then sends the watch app to the watch by itself, once it trusts the developer
-(Settings > General > VPN & Device Management).
+How the watch app then gets on the watch depends on the account:
+
+- **Paid account**: the iPhone sends it by itself, once it trusts the developer
+  (Settings > General > VPN & Device Management).
+- **Free account**: watchOS refuses it from the iPhone (`MIInstallerErrorDomain 111`), so
+  compote puts it on the watch itself, through the iPhone. See
+  [below](#a-watch-app-with-a-free-account).
+
+compote takes an account that may have 10 App IDs or fewer for a free one.
 
 - `compote app-id plan <app>` says the same and changes nothing.
 - `compote dev sign` reaches no iPhone: give the watch with `--watch-udid <UDID>`.
@@ -683,9 +688,56 @@ The iPhone then sends the watch app to the watch by itself, once it trusts the d
 - An app that is for the watch alone is installed on the iPhone but not launched: open it on
   the watch. `compote debug` doesn't debug it.
 
+### A watch app with a free account
+
+`compote dev` and `compote install` install the iOS app first, then the watch app. Keep the
+watch unlocked and near the iPhone.
+
+1. The first time, compote asks before it writes a trust record on the watch, then the watch
+   asks too: accept there. Without a terminal, pass `--trust-watch`.
+2. Developer Mode must be on. Only you can turn it on, on the watch: Settings > Privacy &
+   Security > Developer Mode. The watch restarts and asks to confirm. If the setting isn't
+   there, compote offers to make it appear.
+3. Open the app on the watch: compote can't open it from the computer.
+
+If the watch app can't be installed, the iOS app stays, compote says why and exits with 1.
+`compote dev` launches the iOS app all the same, and says the watch's error again when it
+ends. `compote dev --watch` tries the watch again at each save. When nobody can be asked about
+the trust record, or you answer no, both stop at once.
+
 > [!WARNING]
-> With a free Apple account, the watch app may never reach the watch: watchOS 10.6.2 refused
-> one that came through the iPhone (`MIInstallerErrorDomain 111`). It still uses an App ID.
+> An update normally keeps the watch app's data, but it can erase them. When its own copy of
+> the app is updated, the iPhone sometimes removes the watch app from the watch, with its data,
+> before compote puts the new version there: seen once in the updates tried. compote can't
+> prevent it. Keep nothing on the watch that you can't lose while you develop.
+
+An update takes longer than a first install. The iPhone also sends its own copy of the new
+version, which the watch refuses with a free account, and compote waits for the end of that: a
+few seconds most often, up to 6 minutes when the watch doesn't answer the iPhone. compote reads
+the iPhone's log to know when it is over. If the iPhone removed the app, compote installs it.
+
+With `compote dev --watch`, count about 20 seconds more for each save that changes the watch app,
+and about 10 when it stays the same: compote then only checks that it is still there. These are
+estimates from the logs of a few installs of a small app.
+
+| Command | What it does |
+| --- | --- |
+| `compote uninstall <app> --watch` | Removes the watch app, then the iOS app. |
+| `compote watch forget` | Makes the watch forget compote, and checks that it did. Installed apps stay. |
+
+- The trust record is a private key, kept in the watch's folder of `devices/` in compote's
+  config directory. The iPhone's own record isn't touched.
+- With several watches paired with the iPhone, compote installs on none: it can't tell which
+  one it would reach.
+- `compote refresh` renews the watch app too, once this version of compote has installed it.
+- `compote debug` leaves the watch app out. The iPhone may then remove it from the watch, as
+  above; `compote refresh`, or a new install, puts it back.
+- To reach the watch, the iPhone opens ports for compote, which closes them when it ends, on
+  Ctrl-C too. If it was killed, the next command that reaches the iPhone closes them, and so
+  does unplugging the iPhone.
+
+> [!NOTE]
+> Tried on one watch, with watchOS 10.6.2, from Windows with the iPhone on USB.
 
 ## App IDs of a free account
 

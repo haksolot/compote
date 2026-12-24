@@ -1,6 +1,6 @@
 [package]
 name = "compote"
-description = "Build, sign and run native iOS apps from Linux (Rust implementation, work in progress)"
+description = "Build, sign and run native iOS apps from Windows and Linux"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

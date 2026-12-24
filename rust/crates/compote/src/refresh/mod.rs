@@ -19,13 +19,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
-use compote_device::{apps::App, text::printable};
+use compote_device::{apps::App, text::printable, watch_app::Interrupted};
 use compote_sign::BundleSigning;
 use isideload::dev::developer_session::AppId;
 
 use crate::appid::{self, Private, limits, offer, short};
 use crate::auth;
-use store::{Installed, Store};
+use store::{Installed, OnWatch, Store};
 
 #[derive(Args)]
 pub struct RefreshArgs {
@@ -99,6 +99,29 @@ trait Devices {
     fn apps(&mut self, udid: &str) -> Result<Vec<App>>;
     /// Installs over the app that is there, which keeps its data.
     fn install(&mut self, udid: &str, app: &Path) -> Result<()>;
+    /// Whether the Apple Watch paired with the iPhone `udid` has the app `identifier`.
+    fn watch_has(&mut self, udid: &str, identifier: &str) -> Result<bool>;
+    /// Installs the watch app at `app` on the watch paired with the iPhone `udid`.
+    fn install_on_watch(&mut self, udid: &str, app: &Path) -> Result<()>;
+}
+
+/// What of an app is due.
+#[derive(Clone, Copy)]
+struct Due {
+    device: bool,
+    /// The copy that compote put on the Apple Watch. With the device's, always: the iPhone may
+    /// remove it from the watch when its own app is updated.
+    watch: bool,
+}
+
+impl Due {
+    fn of(app: &Installed, limit: i64) -> Self {
+        let device = app.ends <= limit;
+        let watch = app
+            .on_watch
+            .is_some_and(|w| device || w.owed || w.ends <= limit);
+        Due { device, watch }
+    }
 }
 
 pub fn run(args: RefreshArgs) -> Result<ExitCode> {
@@ -151,9 +174,20 @@ impl<A: Apple, D: Devices, W: Write> Refresh<'_, A, D, W> {
                 "ends"
             };
             writeln!(self.out, "{}: {verb} {ends}", name(app))?;
+            if let Some(watch) = app.on_watch.filter(|w| w.ends != app.ends) {
+                writeln!(
+                    self.out,
+                    "{}: its copy on the Apple Watch ends {}",
+                    name(app),
+                    limits::day(time(watch.ends))
+                )?;
+            }
         }
         let limit = self.now + i64::from(self.args.within) * 86_400;
-        apps.retain(|app| app.ends <= limit);
+        apps.retain(|app| {
+            let due = Due::of(app, limit);
+            due.device || due.watch
+        });
         if apps.is_empty() {
             writeln!(self.out, "Nothing to refresh.")?;
             return Ok(Outcome::Done);
@@ -165,11 +199,12 @@ impl<A: Apple, D: Devices, W: Write> Refresh<'_, A, D, W> {
         };
         let mut account = None;
         let mut complete = true;
-        for apps in apps.chunk_by(|a, b| a.udid == b.udid) {
-            let udid = &apps[0].udid;
+        for apps in apps.chunk_by_mut(|a, b| a.udid == b.udid) {
+            let udid = &apps[0].udid.clone();
             let device = printable(&apps[0].device);
             let on_device = match self.devices.apps(udid) {
                 Ok(on_device) => on_device,
+                Err(error) if error.is::<Interrupted>() => return Err(error),
                 Err(error) => {
                     let error = private(&apps[0]).hide(error);
                     writeln!(
@@ -194,13 +229,33 @@ impl<A: Apple, D: Devices, W: Write> Refresh<'_, A, D, W> {
                     complete = false;
                     continue;
                 }
+                let mut due = Due::of(app, limit);
                 if self.args.dry_run {
-                    writeln!(
-                        self.out,
-                        "{}: would be signed again and reinstalled",
-                        name(app)
-                    )?;
+                    let what = match (due.device, due.watch) {
+                        (true, true) => {
+                            "would be signed again and reinstalled, on the Apple Watch too"
+                        }
+                        (true, false) => "would be signed again and reinstalled",
+                        _ => "would be signed again and reinstalled on the Apple Watch only",
+                    };
+                    writeln!(self.out, "{}: {what}", name(app))?;
                     continue;
+                }
+                if due.watch {
+                    match self.on_watch(app) {
+                        Ok(there) => due.watch = there,
+                        Err(error) if error.is::<Interrupted>() => return Err(error),
+                        // Tried again once the device is done: the watch may wake up.
+                        Err(_) if due.device => {}
+                        Err(error) => {
+                            self.say_watch(app, error)?;
+                            complete = false;
+                            continue;
+                        }
+                    }
+                    if !due.device && !due.watch {
+                        continue;
+                    }
                 }
                 if account.is_none() {
                     account = Some(match self.apple.open() {
@@ -209,13 +264,14 @@ impl<A: Apple, D: Devices, W: Write> Refresh<'_, A, D, W> {
                         Err(stop) => return self.stopped(stop),
                     });
                 }
-                match self.refresh(app, account.as_deref().unwrap_or_default()) {
-                    Ok(ends) => writeln!(
-                        self.out,
-                        "{}: refreshed, ends {}",
-                        name(app),
-                        limits::day(time(ends))
-                    )?,
+                match self.refresh(app, due, account.as_deref().unwrap_or_default()) {
+                    Ok(watch) => {
+                        if let Err(error) = watch {
+                            self.say_watch(app, error)?;
+                            complete = false;
+                        }
+                    }
+                    Err(Stop::Failed(error)) if error.is::<Interrupted>() => return Err(error),
                     Err(Stop::Failed(error)) => {
                         let error = private(app).hide(error);
                         writeln!(self.out, "{}: not refreshed: {error:#}", name(app))?;
@@ -232,6 +288,33 @@ impl<A: Apple, D: Devices, W: Write> Refresh<'_, A, D, W> {
             true => Outcome::Done,
             false => Outcome::Incomplete,
         })
+    }
+
+    /// Whether to renew the watch app: not when it was removed on the watch.
+    fn on_watch(&mut self, app: &mut Installed) -> Result<bool> {
+        let bundle = app.watch_app().context("it has no watch app")?;
+        if app.on_watch.is_some_and(|w| w.owed)
+            || self.devices.watch_has(&app.udid, &bundle.identifier)?
+        {
+            return Ok(true);
+        }
+        writeln!(
+            self.out,
+            "{}: removed from the Apple Watch. It is not put back there.",
+            name(app)
+        )?;
+        self.store.on_watch(app, None)?;
+        Ok(false)
+    }
+
+    fn say_watch(&mut self, app: &Installed, error: anyhow::Error) -> Result<()> {
+        let error = private(app).hide(error);
+        writeln!(
+            self.out,
+            "{}: not refreshed on the Apple Watch, left for next time: {error:#}",
+            name(app)
+        )?;
+        Ok(())
     }
 
     fn stopped(&mut self, stop: Stop) -> Result<Outcome> {
@@ -297,8 +380,14 @@ impl<A: Apple, D: Devices, W: Write> Refresh<'_, A, D, W> {
         Ok(())
     }
 
-    /// Signs a copy of the app under the same App IDs and installs it. Gives its new end.
-    fn refresh(&mut self, app: &Installed, account: &[AppId]) -> Result<i64, Stop> {
+    /// Signs a copy of the app under the same App IDs and installs what is due of it. Gives how
+    /// it went on the watch, once the device has it.
+    fn refresh(
+        &mut self,
+        app: &mut Installed,
+        due: Due,
+        account: &[AppId],
+    ) -> Result<Result<()>, Stop> {
         let kept = self.store.copy(app).context("the copy is gone")?;
         // Every App ID first: a missing one must not cost the requests for the others.
         let ids: Vec<&AppId> = app
@@ -353,7 +442,12 @@ impl<A: Apple, D: Devices, W: Write> Refresh<'_, A, D, W> {
                 },
             );
         }
-        if ends <= app.ends {
+        let former = match (due.device, app.on_watch) {
+            (false, Some(watch)) if watch.owed => i64::MIN,
+            (false, Some(watch)) => watch.ends,
+            _ => app.ends,
+        };
+        if ends <= former {
             return Err(anyhow!(
                 "Apple gave a profile that ends {}, no later than the one it has: nothing was installed",
                 limits::day(time(ends))
@@ -365,14 +459,36 @@ impl<A: Apple, D: Devices, W: Write> Refresh<'_, A, D, W> {
         let signed = staging.path().join(kept.file_name().unwrap_or_default());
         crate::sdk::extract::copy_tree(&kept, &signed)?;
         self.apple.sign(&signed, &plan)?;
-        if self.store.get(&app.udid, &app.identifier)?.as_ref() != Some(app) {
+        if self.store.get(&app.udid, &app.identifier)?.as_ref() != Some(&*app) {
             return Err(anyhow!("it was installed again meanwhile, and left as it is").into());
         }
-        self.devices.install(&app.udid, &signed)?;
-        self.store
-            .refreshed(app, ends)
-            .context("it was reinstalled, but its new end was not noted")?;
-        Ok(ends)
+        const NOT_NOTED: &str = "it was reinstalled, but its new end was not noted";
+        let day = limits::day(time(ends));
+        if due.device {
+            self.devices.install(&app.udid, &signed)?;
+            self.store.refreshed(app, ends).context(NOT_NOTED)?;
+            writeln!(self.out, "{}: refreshed, ends {day}", name(app))
+                .map_err(anyhow::Error::from)?;
+        }
+        let bundle = app.watch_app().filter(|_| due.watch);
+        let Some(watch_app) = bundle.map(|bundle| signed.join(&bundle.path)) else {
+            return Ok(Ok(()));
+        };
+        if let Err(error) = self.devices.install_on_watch(&app.udid, &watch_app) {
+            return match error.is::<Interrupted>() {
+                true => Err(error.into()),
+                false => Ok(Err(error)),
+            };
+        }
+        let renewed = OnWatch { ends, owed: false };
+        self.store.on_watch(app, Some(renewed)).context(NOT_NOTED)?;
+        writeln!(
+            self.out,
+            "{}: refreshed on the Apple Watch, ends {day}",
+            name(app)
+        )
+        .map_err(anyhow::Error::from)?;
+        Ok(Ok(()))
     }
 }
 

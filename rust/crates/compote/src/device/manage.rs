@@ -11,6 +11,7 @@ use compote_device::store::WifiStatus;
 use super::{ConnectionArgs, connect, run, select, target};
 use crate::appid::{self, Destination, cli::AppIdArgs};
 use crate::devsign;
+use crate::refresh::store::{Installed, Store};
 
 // MARK: - install
 
@@ -22,6 +23,8 @@ pub struct InstallArgs {
     path: PathBuf,
     #[command(flatten)]
     app_ids: AppIdArgs,
+    #[command(flatten)]
+    trust: super::watch::TrustArgs,
     /// Also leave the signed app, as an .ipa, in the installed app's data, for `compote fetch --kept` to get back from any computer. It takes that much more space on the device.
     #[arg(long)]
     keep_ipa: bool,
@@ -84,8 +87,21 @@ pub fn install(args: InstallArgs) -> Result<bool> {
             println!("\nSuccessfully installed!");
             signer.say_watch();
             if args.keep_ipa {
+                let (device, config) = (device.clone(), config.clone());
                 super::fetch::keep(&app, args.symbols.as_deref(), device, config)
                     .context("The app is installed, but its .ipa was not kept on the device")?;
+            }
+            if let Some((watch_app, watch)) = signer.for_watch(&app) {
+                let watch = watch.to_owned();
+                run(move || async move {
+                    let link = connect(&device, &config).await?;
+                    let udid = &device.udid;
+                    let trust = &args.trust;
+                    super::watch::install(&link, &config, udid, &watch_app, &watch, trust, None)
+                        .await
+                })
+                .map_err(|error| signer.hide(error))?;
+                signer.installed_on_watch(&app);
             }
             Ok(true)
         }
@@ -168,6 +184,21 @@ pub struct UninstallArgs {
     connection: ConnectionArgs,
     /// The app to uninstall: bundle ID or executable name
     bundle_id: String,
+    /// Also remove its watch app, when compote put it on the paired Apple Watch itself. The watch comes first: if it can't be reached, nothing is removed.
+    #[arg(long)]
+    watch: bool,
+}
+
+/// The watch app that went with the app `identifier` on the device `udid`, as compote signed
+/// it: by default, the bundle ID that compote gives a watch app.
+fn watch_app_of(apps: &[Installed], udid: &str, identifier: &str) -> String {
+    apps.iter()
+        .filter(|app| app.udid == udid && app.identifier == identifier)
+        .find_map(Installed::watch_app)
+        .map_or_else(
+            || format!("{identifier}.watchkitapp"),
+            |bundle| bundle.identifier.clone(),
+        )
 }
 
 pub fn uninstall(args: UninstallArgs) -> Result<()> {
@@ -177,9 +208,19 @@ pub fn uninstall(args: UninstallArgs) -> Result<()> {
         let mut link = connect(&device, &config).await?;
         let apps = link.apps().await?;
         let app = select(&args.bundle_id, &apps)?.bundle_id.clone();
+        let store = Store::new(&crate::paths::config_directory()?);
+        if args.watch {
+            let watch_app = watch_app_of(&store.all()?, &device.udid, &app);
+            let removed = super::watch::uninstall(&link, &config, &device.udid, &watch_app)
+                .await
+                .context("Nothing was removed from the iPhone")?;
+            match removed {
+                true => println!("Uninstalled {watch_app} from the Apple Watch."),
+                false => println!("The Apple Watch doesn't have {watch_app}."),
+            }
+        }
         link.uninstall(&app).await?;
         println!("Uninstalled {app}.");
-        let store = crate::refresh::store::Store::new(&crate::paths::config_directory()?);
         if let Err(error) = store.forget(&device.udid, &app) {
             eprintln!("warning: compote still has a copy of it: {error:#}");
         }
@@ -253,6 +294,38 @@ pub fn describe_wifi(statuses: &[WifiStatus]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::refresh::store::SignedBundle;
+
+    #[test]
+    fn the_watch_app_removed_is_the_one_that_went_with_the_app() {
+        let bundle = |path: &str, identifier: &str| SignedBundle {
+            path: path.into(),
+            identifier: identifier.into(),
+        };
+        let app = Installed {
+            udid: "PHONE".into(),
+            device: "iPhone".into(),
+            identifier: "dev.a".into(),
+            app: "dev.a".into(),
+            executable: None,
+            team: "TEAMID1234".into(),
+            bundles: vec![
+                bundle("", "dev.a"),
+                bundle("Watch/A.app/PlugIns/B.appex", "dev.a.w.b"),
+                bundle("Watch/A.app", "dev.a.w"),
+            ],
+            watches: vec![],
+            reused: false,
+            ends: 0,
+            copy: None,
+            on_watch: None,
+        };
+        let apps = [app];
+        assert_eq!(watch_app_of(&apps, "PHONE", "dev.a"), "dev.a.w");
+        for (udid, app) in [("OTHER", "dev.a"), ("PHONE", "dev.b")] {
+            assert_eq!(watch_app_of(&apps, udid, app), format!("{app}.watchkitapp"));
+        }
+    }
 
     fn status(udid: &str, paired: bool, network: Option<bool>) -> WifiStatus {
         WifiStatus {

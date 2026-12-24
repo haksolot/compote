@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
 use compote_device::text::printable;
@@ -14,7 +15,7 @@ use crate::appid::{
     self, Bundle, Destination, Private, Terminal, cli::AppIdArgs, limits, offer, store::Choices,
 };
 use crate::auth::{self, Developer};
-use crate::refresh::store::{Installed, SignedBundle, Store};
+use crate::refresh::store::{Installed, OnWatch, SignedBundle, Store};
 use compote_device::watches::Watch;
 
 /// The bundle ID of the bundle at `dir`, as its Info.plist has it.
@@ -105,6 +106,11 @@ pub struct Signer {
     choices: Mutex<Choices>,
     /// Whether the App IDs were made for another app.
     reused: bool,
+    /// Whether the account looks like a free one.
+    free: bool,
+    /// The date of every signature, so that a watch app that a rebuild leaves as it was stays
+    /// the same for the iPhone, which otherwise sends it to the watch again.
+    time: SystemTime,
     config: PathBuf,
 }
 
@@ -173,9 +179,9 @@ pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -
                 },
             );
         }
-        anyhow::Ok((identity, plan, team, placement.reused))
+        anyhow::Ok((identity, plan, team, placement))
     });
-    let (identity, plan, team, reused) = prepared.map_err(|error| private.hide(error))?;
+    let (identity, plan, team, placement) = prepared.map_err(|error| private.hide(error))?;
     Ok(Signer {
         certificate_der: identity.certificate_der,
         private_key_pem: identity.private_key_pem,
@@ -185,9 +191,27 @@ pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -
         destination,
         private,
         choices: Mutex::new(choices),
-        reused,
+        reused: placement.reused,
+        free: placement.free,
+        time: SystemTime::now(),
         config,
     })
+}
+
+/// The path in the app of the bundle that compote puts on the watch itself, if it does.
+fn straight<'a>(
+    free: bool,
+    watches: &[Watch],
+    mut bundles: impl Iterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let watch_app = |path: &&str| {
+        let name = path.strip_prefix("Watch/");
+        name.is_some_and(|name| !name.contains('/'))
+    };
+    match free && !watches.is_empty() {
+        true => bundles.find(watch_app),
+        false => None,
+    }
 }
 
 fn pairs(bundles: Vec<Bundle>) -> Vec<(String, String)> {
@@ -212,8 +236,30 @@ impl Signer {
         }
     }
 
-    /// Once the app is installed, says how its watch app gets to the watch.
+    /// The watch app that compote puts on the watch itself once `app` is installed: the
+    /// bundle, and the watch's name. None for a paid account, whose watch app the iPhone
+    /// transfers, and when no watch is paired.
+    pub fn for_watch(&self, app: &Path) -> Option<(PathBuf, &str)> {
+        let watches = self.destination.as_ref()?.watches();
+        let bundles = self.bundles.iter().map(|(path, _)| path.as_str());
+        let bundle = straight(self.free, watches, bundles)?;
+        Some((app.join(bundle), appid::watch_name(&watches[0])))
+    }
+
+    /// `error` without what names the team or the devices.
+    pub fn hide(&self, error: anyhow::Error) -> anyhow::Error {
+        match error.is::<compote_device::consent::NotAllowed>() {
+            true => error,
+            false => self.private.hide(error),
+        }
+    }
+
+    /// Once the app is installed, says how the iPhone gets its watch app to the watch, when
+    /// compote doesn't.
     pub fn say_watch(&self) {
+        if self.free {
+            return;
+        }
         let watches = self.destination.as_ref().map(Destination::watches);
         for watch in watches.unwrap_or_default() {
             eprintln!(
@@ -227,11 +273,31 @@ impl Signer {
     /// and to refresh it before its profile ends.
     pub fn installed(&self, app: &Path) {
         self.remember_occupant();
-        let remembered = self
-            .record(app)
-            .and_then(|record| Store::new(&self.config).remember(record, app));
+        let remembered = self.record(app).and_then(|record| {
+            let store = Store::new(&self.config);
+            store.remember(record.clone(), app)?;
+            match self.for_watch(app) {
+                Some(_) => Ok(()),
+                // The iPhone sends it, or no watch is paired any more.
+                None => store.watch_done(&record, None),
+            }
+        });
         if let Err(error) = remembered {
             eprintln!("warning: compote refresh won't be able to refresh this app: {error:#}");
+        }
+    }
+
+    /// Remembers that compote put the watch app of `app` on the watch, to refresh it there too.
+    pub fn installed_on_watch(&self, app: &Path) {
+        let remembered = self.record(app).and_then(|record| {
+            let ends = record.ends;
+            let renewed = OnWatch { ends, owed: false };
+            Store::new(&self.config).watch_done(&record, Some(renewed))
+        });
+        if let Err(error) = remembered {
+            eprintln!(
+                "warning: compote refresh won't be able to refresh this app on the Apple Watch: {error:#}"
+            );
         }
     }
 
@@ -266,6 +332,7 @@ impl Signer {
             reused: self.reused,
             ends,
             copy: None,
+            on_watch: None,
         })
     }
 
@@ -284,7 +351,8 @@ impl Signer {
     /// Signs `app` in place, rewriting its bundle IDs to the registered ones.
     pub fn sign(&self, app: &Path) -> Result<()> {
         let identity =
-            compote_sign::SigningIdentity::new(&self.certificate_der, &self.private_key_pem)?;
+            compote_sign::SigningIdentity::new(&self.certificate_der, &self.private_key_pem)?
+                .at(self.time);
         eprintln!("Signing {}...", app.display());
         compote_sign::sign_app(app, &Identity::Certificate(Box::new(identity)), &self.plan)?;
         Ok(())
@@ -324,6 +392,25 @@ async fn confirm_revocation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_free_account_with_a_watch_goes_straight_to_it() {
+        let watch = compote_device::watches::from_values("W", &Default::default());
+        let watch = std::slice::from_ref(&watch);
+        let bundles = [
+            "",
+            "PlugIns/A.appex",
+            "Watch/B.app/PlugIns/C.appex",
+            "Watch/B.app",
+        ];
+        let way = |free, watches, bundles: &[&'static str]| {
+            straight(free, watches, bundles.iter().copied())
+        };
+        assert_eq!(way(true, watch, &bundles), Some("Watch/B.app"));
+        assert_eq!(way(false, watch, &bundles), None);
+        assert_eq!(way(true, &[], &bundles), None);
+        assert_eq!(way(true, watch, &bundles[..2]), None);
+    }
 
     #[test]
     fn a_profile_must_be_for_the_watch() {

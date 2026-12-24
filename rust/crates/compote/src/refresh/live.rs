@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use compote_device::{Link, apps::App};
+use compote_device::{Link, apps::App, watch_app};
 use compote_sign::{BundleSigning, Identity};
 use isideload::dev::developer_session::AppId;
 use tokio::runtime::Runtime;
@@ -44,12 +44,21 @@ async fn reach(config: &Path, udid: &str) -> Result<Link> {
     }
 }
 
+/// `work`, unless the command is asked to end. Once the watch was used, on Linux and macOS,
+/// Ctrl-C no longer ends the program by itself.
+async fn or_interrupted<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::select! {
+        done = work => done,
+        () = watch_app::interrupted() => Err(watch_app::Interrupted.into()),
+    }
+}
+
 impl Devices for Phones {
     fn apps(&mut self, udid: &str) -> Result<Vec<App>> {
         let (config, udid) = (self.config.clone(), udid.to_owned());
         device::run(move || async move {
             let look = async { reach(&config, &udid).await?.apps().await };
-            tokio::time::timeout(LOOK_TIMEOUT, look)
+            tokio::time::timeout(LOOK_TIMEOUT, or_interrupted(look))
                 .await
                 .context("it did not answer in time")?
         })
@@ -59,11 +68,34 @@ impl Devices for Phones {
         let (config, udid, app) = (self.config.clone(), udid.to_owned(), app.to_owned());
         device::run(move || async move {
             let install = async { reach(&config, &udid).await?.install(&app, |_| {}).await };
-            tokio::time::timeout(INSTALL_TIMEOUT, install)
+            tokio::time::timeout(INSTALL_TIMEOUT, or_interrupted(install))
                 .await
                 .context("the device stopped answering during the install")?
         })
         .context("installing it failed (the device must be unlocked)")
+    }
+
+    fn watch_has(&mut self, udid: &str, identifier: &str) -> Result<bool> {
+        let (config, udid, identifier) =
+            (self.config.clone(), udid.to_owned(), identifier.to_owned());
+        device::run(move || async move {
+            let link = or_interrupted(reach(&config, &udid)).await?;
+            device::watch::has(&link, &config, &udid, &identifier).await
+        })
+    }
+
+    fn install_on_watch(&mut self, udid: &str, app: &Path) -> Result<()> {
+        let (config, udid, app) = (self.config.clone(), udid.to_owned(), app.to_owned());
+        device::run(move || async move {
+            let link = or_interrupted(reach(&config, &udid)).await?;
+            // Past it, the ports left open are closed the next time.
+            tokio::time::timeout(
+                INSTALL_TIMEOUT,
+                device::watch::renew(&link, &config, &udid, &app),
+            )
+            .await
+            .context("the Apple Watch did not finish in time")?
+        })
     }
 }
 

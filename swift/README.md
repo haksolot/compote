@@ -1,10 +1,11 @@
-# compote, Swift implementation
+# compote, Swift implementation (deprecated)
 
-This folder is the current implementation of compote, forked from
+> [!WARNING]
+> compote is now the Rust program in [`../rust/`](../rust/). This one is no longer released or
+> developed, and will be removed. The documentation in `../docs/` doesn't describe it.
+
+This folder is the first implementation of compote, up to 0.1.0, forked from
 [xtool](https://github.com/xtool-org/xtool) with its full git history.
-
-For installation and usage, see the [main README](../README.md) and the
-[documentation](../docs/README.md).
 
 ## Build
 
@@ -12,8 +13,7 @@ For installation and usage, see the [main README](../README.md) and the
 swift build --product compote -c release
 ```
 
-Or build and install with [`../scripts/install.sh`](../scripts/install.sh). The binary
-needs the `*.bundle` folders from the build output next to it.
+The binary needs the `*.bundle` folders from the build output next to it.
 
 ## What differs from xtool
 
