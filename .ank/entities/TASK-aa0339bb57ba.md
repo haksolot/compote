@@ -8,7 +8,6 @@ author: seanl@sean-laptop
 status: open
 scope:
   - rust/**
-  - swift/Sources/**
   - docs/**
 blocked_by: []
 done_criteria: |
@@ -16,7 +15,7 @@ done_criteria: |
 criteria_by: creator
 verify: [rust-test]
 schema: 4
-version: 1
+version: 2
 ---
 
 Follows ADR-4d50 (proposed 2026-12-21): compote needs nothing installed beside it.

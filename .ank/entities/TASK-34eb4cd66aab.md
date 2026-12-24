@@ -17,7 +17,7 @@ done_criteria: |
   swift/ is gone from the tree, with its CI jobs and release steps; nothing left in the repo builds, tests or names it as current; what the Rust crates took from xtool and swift-anisette keeps its licence and credit; a release made after it installs and runs the full flow new, dev, logs, crashes on Linux and Windows; the open tasks that only concern the Swift implementation are closed with the reason. The git history is left as it is.
 criteria_by: creator
 schema: 4
-version: 1
+version: 3
 ---
 
 Sean, 2026-12-23: the whole of compote in Rust, xtool's legacy gone. The Swift toolchain stays: the users' apps are written in Swift.
