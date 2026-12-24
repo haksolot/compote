@@ -16,6 +16,7 @@ use std::{
     fs,
     io::Cursor,
     path::{Component, Path, PathBuf},
+    time::SystemTime,
 };
 
 use apple_codesign::{
@@ -81,6 +82,7 @@ pub enum Identity {
 pub struct SigningIdentity {
     key: InMemorySigningKeyPair,
     certificate: CapturedX509Certificate,
+    time: Option<SystemTime>,
 }
 
 impl SigningIdentity {
@@ -121,7 +123,18 @@ impl SigningIdentity {
         {
             return Err(Error::KeyMismatch);
         }
-        Ok(Self { key, certificate })
+        Ok(Self {
+            key,
+            certificate,
+            time: None,
+        })
+    }
+
+    /// Dates the signatures `time`, instead of when they are made: an app that did not change
+    /// is then signed to the same bytes.
+    pub fn at(mut self, time: SystemTime) -> Self {
+        self.time = Some(time);
+        self
     }
 
     pub fn certificate(&self) -> &CapturedX509Certificate {
@@ -188,6 +201,9 @@ pub fn sign_app(
         settings.set_signing_key(&identity.key, identity.certificate.clone());
         settings.chain_apple_certificates();
         settings.set_team_id_from_signing_certificate();
+        if let Some(time) = identity.time {
+            settings.set_signing_time(time.into());
+        }
     }
     for (_, scope, _, entitlements) in &scoped {
         if let Some(xml) = entitlements {
