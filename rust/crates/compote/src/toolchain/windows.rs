@@ -138,10 +138,11 @@ pub fn swift(dir: &Path) -> Swift {
 pub fn install(dir: &Path) -> Result<()> {
     let download = dir.join(".download");
     std::fs::create_dir_all(&download)?;
-    for container in &CONTAINERS {
+    for (n, container) in CONTAINERS.iter().enumerate() {
         let path = download.join(format!("{}.cab", container.name));
         super::download_checked(
             INSTALLER,
+            Some((n + 1, CONTAINERS.len())),
             Some((container.offset, container.size)),
             container.size,
             container.sha256,

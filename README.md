@@ -2,7 +2,7 @@
 
 # compote 🍎
 
-**Build, sign and run native iOS apps from Windows and Linux.**<br>
+**Build, sign and run native iOS and Apple Watch apps from Windows and Linux.**<br>
 No Mac. No third-party servers.
 
 [![CI](https://github.com/haksolot/compote/actions/workflows/ci.yml/badge.svg)](https://github.com/haksolot/compote/actions/workflows/ci.yml)
@@ -20,7 +20,7 @@ compote dev        # build → sign → install → launch on your iPhone, with 
 
 compote cross-compiles real arm64 iOS apps with the Swift toolchain and Apple's iOS SDK
 (extracted from your own `Xcode.xip`), signs them with your Apple ID (a free account
-works), and installs them on your iPhone or iPad.
+works), and installs them on your iPhone or iPad, and their watch app on your Apple Watch.
 
 ## Why compote
 
@@ -38,6 +38,8 @@ compote is a fork of [xtool](https://github.com/xtool-org/xtool) built around on
   and crash backtraces, like Xcode's Run, over USB or Wi-Fi. `compote dev --watch` does it again
   each time you save, and `compote debug` opens lldb on the app. Project templates (app, tabs,
   widget), dev/staging/prod environments, and `compote doctor` to diagnose your setup.
+- **Apple Watch, even with a free account.** watchOS refuses a free account's watch app when it
+  comes through the iPhone, so compote [puts it on the watch itself](docs/commands.md#apple-watch-apps).
 
 Read [How it works](docs/how-it-works.md) for the details, including exactly what is
 downloaded and stored.
@@ -97,12 +99,12 @@ compote is alpha software, written in Rust in [`rust/`](rust/). Releases up to 0
 Swift: that version, in [`swift/`](swift/), is deprecated and will be removed.
 [Upgrading](docs/installation.md#upgrading-from-010) says what changes.
 
-What was tried on a real iPhone, with iOS 27.3:
+What was tried on a real iPhone, with iOS 27.3, and an Apple Watch, with watchOS 10.6:
 
 - **Windows 11**: building, signing, installing, launching, logs and debugging, over USB, and in part
-  over Wi-Fi.
-- **Linux**: logging in, and, in WSL2, installing and launching over USB. The rest is built and
-  tested there without a device.
+  over Wi-Fi. Watch apps: installing, updating, renewing and removing, over USB.
+- **Linux**, on x86_64: logging in, and `compote dev` over USB, watch app included. The rest is built
+  and tested there without a device, and so is arm64.
 - **macOS**, on Apple silicon: built and tested without a device. Nobody has tried it on a Mac with
   an iPhone yet. On a Mac with an Intel processor, build it from source.
 

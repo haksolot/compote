@@ -20,6 +20,8 @@ use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
 pub const VERSION: &str = "6.4.4";
+/// What it takes once installed: 3.7 GB on Windows, and 3.67 to 3.77 for the Linux archives.
+const DISK: u64 = 3_700_000_000;
 
 /// A Swift toolchain to run: its `swift` and the environment it needs.
 #[derive(Debug, Clone, PartialEq)]
@@ -153,6 +155,14 @@ pub enum Pin {
 }
 
 impl Pin {
+    /// What installing it downloads, in bytes.
+    pub fn download_size(&self) -> u64 {
+        match self {
+            Pin::Linux(archive) => archive.size,
+            Pin::Windows => windows::CONTAINERS.iter().map(|c| c.size).sum(),
+        }
+    }
+
     fn stamp(&self) -> String {
         match self {
             Pin::Linux(archive) => archive.sha256.to_owned(),
@@ -198,18 +208,41 @@ pub fn pin_for_host() -> Result<Pin> {
     }
 }
 
+fn gigabytes(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
+/// What `ensure` is about to do, said before it starts. `other`: the version of the Swift
+/// on the `PATH`.
+fn announcement(pin: &Pin, dir: &Path, other: Option<&str>) -> String {
+    let download = pin.download_size();
+    let why = other.map_or_else(String::new, |other| {
+        format!(
+            "The Swift {other} on your PATH stays as it is. compote builds with its own, whose \
+             version and files it has checked; to use yours instead, stop here and set \
+             COMPOTE_SWIFT to its path.\n"
+        )
+    });
+    format!(
+        "Installing Swift {VERSION} for compote alone: {} to download, then {} of disk ({} while \
+         it unpacks).\n{why}  from {}\n  into {}",
+        gigabytes(download),
+        gigabytes(DISK),
+        gigabytes(DISK + download),
+        pin.describe(),
+        dir.display()
+    )
+}
+
 /// compote's own toolchain, downloaded, checked and installed first if it is not there.
-pub fn ensure() -> Result<Swift> {
+/// `other`: the version of the Swift on the `PATH`, if any.
+pub fn ensure(other: Option<&str>) -> Result<Swift> {
     if let Some(swift) = installed() {
         return Ok(swift);
     }
     let pin = pin_for_host()?;
     let dir = directory()?;
-    println!(
-        "Installing Swift {VERSION} ({}) into {}",
-        pin.describe(),
-        dir.display()
-    );
+    println!("{}", announcement(&pin, &dir, other));
     // A fresh directory beside the final one, renamed into place when complete.
     let staging = dir.with_extension("partial");
     remove(&staging)?;
@@ -243,16 +276,23 @@ fn remove(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn downloading(url: &str, part: Option<(usize, usize)>, size: u64) -> String {
+    let part = part.map_or_else(String::new, |(n, of)| format!("part {n} of {of}, "));
+    format!("[Downloading] {url} ({part}{} MB)", size >> 20)
+}
+
 /// Downloads `url` (or the `range` of its bytes) into `path`, checking it against `sha256`
 /// as it comes. `size` is the expected length. The file is removed when it does not match.
+/// `part`: which of the parts of this file it is, for the person who waits.
 fn download_checked(
     url: &str,
+    part: Option<(usize, usize)>,
     range: Option<(u64, u64)>,
     size: u64,
     sha256: &str,
     path: &Path,
 ) -> Result<()> {
-    println!("[Downloading] {url} ({} MB)", size >> 20);
+    println!("{}", downloading(url, part, size));
     let mut request = ureq::get(url);
     if let Some((offset, length)) = range {
         request = request.header("Range", format!("bytes={offset}-{}", offset + length - 1));
@@ -304,6 +344,36 @@ fn download_checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_what_it_takes_before_it_starts() {
+        let dir = Path::new("cache");
+        let windows = announcement(&Pin::Windows, dir, None);
+        assert!(
+            windows.contains("1.3 GB to download, then 3.7 GB of disk (5.0 GB while"),
+            "{windows}"
+        );
+        assert!(!windows.contains("PATH"), "{windows}");
+        for archive in linux::ARCHIVES {
+            let linux = announcement(&Pin::Linux(archive), dir, Some("6.4.4"));
+            assert!(linux.contains("GB to download, then 3.7 GB"), "{linux}");
+            assert!(
+                linux.contains("The Swift 6.4.4 on your PATH stays"),
+                "{linux}"
+            );
+            assert!(linux.contains("COMPOTE_SWIFT"), "{linux}");
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_file_are_told_apart() {
+        let part = |part| downloading("https://example.com/a", part, 5 << 20);
+        assert_eq!(part(None), "[Downloading] https://example.com/a (5 MB)");
+        assert_eq!(
+            part(Some((2, 2))),
+            "[Downloading] https://example.com/a (part 2 of 2, 5 MB)"
+        );
+    }
 
     #[test]
     fn runs_swift_with_its_directories_first_on_the_path_and_its_variables() {

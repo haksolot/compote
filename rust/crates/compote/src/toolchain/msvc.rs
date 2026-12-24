@@ -434,7 +434,7 @@ fn install_into(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(&download)?;
     for piece in PIECES {
         let path = download.join(piece.name);
-        super::download_checked(piece.url, None, piece.size, piece.sha256, &path)?;
+        super::download_checked(piece.url, None, None, piece.size, piece.sha256, &path)?;
         if piece.kind == Kind::Vsix {
             unpack_vsix(&path, dir).with_context(|| format!("Could not unpack {}", piece.name))?;
         }

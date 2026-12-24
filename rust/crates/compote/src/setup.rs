@@ -35,7 +35,8 @@ fn ensure_swift(quiet: bool) -> Result<()> {
         }
         return Ok(());
     }
-    toolchain::ensure()?;
+    // compote's own is not there: this is the one on the PATH.
+    toolchain::ensure(doctor::swift_version(&toolchain::resolve()).as_deref())?;
     println!();
     Ok(())
 }
