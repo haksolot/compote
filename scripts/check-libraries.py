@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Fails when a program loads a library that a bare system doesn't have, or needs a newer glibc.
+"""Fails when a program loads a library that a bare system doesn't have, or needs a newer one.
 
     python3 -I scripts/check-libraries.py <program>...
 
-ELF through readelf (binutils), Windows' PE read here: the runners that build have Visual C++'s
+Newer: than glibc 2.35 on Linux, than macOS 11 on a Mac. ELF through readelf (binutils); macOS'
+Mach-O, where it is Homebrew's libraries that slip in, and Windows' PE read here: the runners that build have Visual C++'s
 runtime, so running the program there wouldn't show that it is missing.
 """
 
@@ -13,6 +14,7 @@ import subprocess
 import sys
 
 GLIBC = (2, 35)  # Ubuntu 22.04
+MACOS = (11, 0)  # The first one for Apple silicon; build-release.sh asks for it
 LINUX = re.compile(r"^(libc|libm|libdl|librt|libpthread|libgcc_s|ld-linux-(x86-64|aarch64))\.so\.\d+$")
 # DLLs of Windows itself, on every edition.
 WINDOWS = {
@@ -54,9 +56,35 @@ def pe_libraries(data):
     return names
 
 
+def mach_o(data):
+    """The libraries of an arm64 program for macOS, and the oldest macOS it runs on."""
+    magic, processor, kind, commands = struct.unpack_from("<II4xII", data)
+    assert (processor, kind) == (0x0100000C, 2), "not an arm64 program"
+    names, oldest, at = [], None, 32
+    for _ in range(commands):
+        command, size = struct.unpack_from("<II", data, at)
+        if command & 0x7FFFFFFF in (0xC, 0x18, 0x1F, 0x20, 0x23):  # LC_LOAD_DYLIB and its variants
+            start = at + struct.unpack_from("<I", data, at + 8)[0]
+            names.append(data[start:data.index(b"\0", start)].decode())
+        elif command == 0x32:  # LC_BUILD_VERSION
+            platform, version = struct.unpack_from("<II", data, at + 8)
+            assert platform == 1, "not for macOS"
+            oldest = (version >> 16, version >> 8 & 0xFF)
+        at += size
+    assert names and oldest, "no library or no version found: is the reading right?"
+    return names, oldest
+
+
 def problems(path):
     with open(path, "rb") as file:
         data = file.read()
+    if data[:4] == b"\xcf\xfa\xed\xfe":
+        names, oldest = mach_o(data)
+        print(f"{path} loads {', '.join(names)}; macOS {oldest[0]}.{oldest[1]}")
+        found = [n for n in names if not n.startswith(("/usr/lib/", "/System/Library/"))]
+        if oldest > MACOS:
+            found.append(f"macOS {oldest[0]}.{oldest[1]}, newer than {MACOS[0]}.{MACOS[1]}")
+        return found
     if data[:2] == b"MZ":
         names = pe_libraries(data)
         assert names, "no import found: is the reading right?"

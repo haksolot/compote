@@ -1,5 +1,6 @@
 #!/bin/sh
-# Install the latest prebuilt compote release on Linux, for the current user.
+# Install the latest prebuilt compote release on Linux or on a Mac with Apple silicon, for the
+# current user.
 #
 #   curl -fsSL https://raw.githubusercontent.com/haksolot/compote/main/scripts/get.sh | sh
 #
@@ -94,8 +95,10 @@ install_folder() {
 
     case ":$PATH:" in
         *":$BIN_DIR:"*) ;;
-        *) warn "$BIN_DIR is not in your PATH. Add it to your shell profile, for example:"
-           warn "  echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.profile" ;;
+        *) profile='~/.profile'
+           [ "$(uname -s)" != Darwin ] || profile='~/.zprofile'
+           warn "$BIN_DIR is not in your PATH. Add it to your shell profile, for example:"
+           warn "  echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> $profile" ;;
     esac
 
     found="$(command -v compote || true)"
@@ -137,15 +140,26 @@ main() {
         return
     fi
 
-    [ "$(uname -s)" = "Linux" ] || fail "Prebuilt releases for this script are for Linux. For Windows and macOS, see https://github.com/haksolot/compote/blob/main/docs/installation.md"
+    source="https://github.com/haksolot/compote/blob/main/docs/installation.md#from-source"
+    case "$(uname -s)" in
+        Linux) os=linux system=Linux ;;
+        Darwin) os=macos system=macOS ;;
+        *) fail "Prebuilt releases for this script are for Linux and macOS. For Windows, see https://github.com/haksolot/compote/blob/main/docs/installation.md" ;;
+    esac
     command -v curl >/dev/null 2>&1 || fail "curl not found."
     command -v tar >/dev/null 2>&1 || fail "tar not found."
     machine="$(uname -m)"
     case "$machine" in
         x86_64 | amd64) arch=x86_64 ;;
         aarch64 | arm64) arch=aarch64 ;;
-        *) fail "No prebuilt release for $machine (only x86_64 and aarch64). Build from source: https://github.com/haksolot/compote/blob/main/docs/installation.md#from-source" ;;
+        *) fail "No prebuilt release for $machine (only x86_64 and aarch64). Build from source: $source" ;;
     esac
+    if [ "$os" = macos ] && [ "$arch" = x86_64 ]; then
+        # A terminal that runs in Rosetta says x86_64 on Apple silicon too.
+        [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ] \
+            || fail "No prebuilt release for a Mac with an Intel processor. Build from source: $source"
+        arch=aarch64
+    fi
 
     if [ -n "${COMPOTE_VERSION:-}" ]; then
         tag="v${COMPOTE_VERSION#v}"
@@ -153,10 +167,10 @@ main() {
         tag="$(latest_tag)"
     fi
     version="${tag#v}"
-    name="compote-$version-linux-$arch"
+    name="compote-$version-$os-$arch"
     base="$RELEASES_URL/download/$tag"
 
-    bold "Installing compote $tag for Linux $arch"
+    bold "Installing compote $tag for $system $arch"
 
     work="$(mktemp -d)"
     trap 'rm -rf "$work"' EXIT

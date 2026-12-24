@@ -27,23 +27,24 @@ fail() { printf '  \033[31m✗\033[0m %s\n' "$*"; failures=$((failures + 1)); }
 
 SITE="$WORK/site"
 
-# make_archive <version> <arch>: an archive laid out like build-release.sh's.
+# make_archive <version> <arch> [os]: an archive laid out like build-release.sh's.
 make_archive() {
-    local version="$1" arch="$2" name="compote-$1-linux-$2"
+    local version="$1" arch="$2" name="compote-$1-${3:-linux}-$2"
     local stage="$WORK/stage/$name"
     mkdir -p "$stage" "$SITE/download/v$version"
     printf '#!/bin/sh\necho "compote v%s"\n' "$version" >"$stage/compote"
     printf '#!/bin/sh\necho "compote-device %s"\n' "$arch" >"$stage/compote-device"
     printf '#!/bin/sh\necho "compote-adi %s"\n' "$arch" >"$stage/compote-adi"
-    echo "$arch" >"$stage/ARCH"
+    echo "$arch${3:+ $3}" >"$stage/ARCH"
     chmod +x "$stage"/compote*
     tar -C "$WORK/stage" -czf "$SITE/download/v$version/$name.tar.gz" "$name"
 }
 
-# make_release <version>: both archives and their SHA256SUMS.
+# make_release <version>: the archives and their SHA256SUMS.
 make_release() {
     make_archive "$1" x86_64
     make_archive "$1" aarch64
+    make_archive "$1" aarch64 macos
     (cd "$SITE/download/v$1" && sha256sum compote-*.tar.gz >SHA256SUMS)
 }
 
@@ -112,16 +113,20 @@ RELEASES_URL="http://127.0.0.1:$(tr -d '\r\n' <"$WORK/port")"
 
 # --- Running get.sh ---------------------------------------------------------------------
 
-# A uname that reports the architecture the case asks for.
+# A uname that reports the system and the architecture the case asks for, and macOS' sysctl.
 mkdir -p "$WORK/fakebin"
 cat >"$WORK/fakebin/uname" <<'EOF'
 #!/bin/sh
 case "$1" in
     -m) echo "${FAKE_ARCH:-x86_64}" ;;
-    *) echo Linux ;;
+    *) echo "${FAKE_OS:-Linux}" ;;
 esac
 EOF
-chmod +x "$WORK/fakebin/uname"
+cat >"$WORK/fakebin/sysctl" <<'EOF'
+#!/bin/sh
+[ "$*" = "-n hw.optional.arm64" ] && [ -n "${FAKE_SILICON:-}" ] && echo 1
+EOF
+chmod +x "$WORK/fakebin/uname" "$WORK/fakebin/sysctl"
 
 # launch <case> [VAR=value...]: runs get.sh | sh with the case's own HOME.
 launch() {
@@ -166,6 +171,10 @@ launch latest &
 launch aarch64 FAKE_ARCH=aarch64 &
 launch arm64 FAKE_ARCH=arm64 &
 launch riscv FAKE_ARCH=riscv64 &
+launch mac FAKE_OS=Darwin FAKE_ARCH=arm64 FAKE_SILICON=1 &
+launch rosetta FAKE_OS=Darwin FAKE_ARCH=x86_64 FAKE_SILICON=1 &
+launch intel-mac FAKE_OS=Darwin FAKE_ARCH=x86_64 &
+launch freebsd FAKE_OS=FreeBSD &
 launch pinned COMPOTE_VERSION=0.1.0 &
 launch pinned-v COMPOTE_VERSION=v0.1.0 &
 launch missing-version COMPOTE_VERSION=9.9.9 &
@@ -210,6 +219,19 @@ expect_installed "treats arm64 as aarch64" 0.2.0 aarch64
 
 look riscv
 expect_refused "refuses an architecture without a release" "riscv64"
+
+look mac
+expect_installed "installs the macOS archive on a Mac with Apple silicon" 0.2.0 "aarch64 macos"
+if grep -q "zprofile" "$out"; then pass "and names zsh's profile there"; else fail "no ~/.zprofile"; show_output; fi
+
+look rosetta
+expect_installed "and from a terminal in Rosetta" 0.2.0 "aarch64 macos"
+
+look intel-mac
+expect_refused "refuses a Mac with an Intel processor" "Intel"
+
+look freebsd
+expect_refused "refuses another system" "for Linux and macOS"
 
 look pinned
 expect_installed "COMPOTE_VERSION=0.1.0 pins that version" 0.1.0 x86_64

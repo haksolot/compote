@@ -5,7 +5,8 @@
 #
 # Linux x86_64 and aarch64: run it in the image of release.Dockerfile (Ubuntu 22.04, so that the
 # archive runs with glibc 2.35 or later). Windows x86_64: in Git Bash, with Rust, libclang and
-# the C++ tools of Visual Studio 2022. .github/workflows/release.yml does both.
+# the C++ tools of Visual Studio 2022. macOS on Apple silicon: with Rust, CMake and Xcode's command
+# line tools; the archive runs on macOS 11 or later. .github/workflows/release.yml does them all.
 #
 # Writes dist/compote-<version>-<os>-<arch>.tar.gz, or .zip on Windows, whose folder holds:
 #
@@ -36,6 +37,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "$(uname -s)" in
     Linux) os=linux exe='' ;;
     MINGW* | MSYS*) os=windows exe=.exe ;;
+    Darwin) os=macos exe='' ;;
     *) echo "error: no release is built on $(uname -s)" >&2; exit 1 ;;
 esac
 case "$(uname -m)" in
@@ -43,6 +45,7 @@ case "$(uname -m)" in
     aarch64 | arm64) arch=aarch64 ;;
     *) echo "error: no release is built for $(uname -m)" >&2; exit 1 ;;
 esac
+[ "$os-$arch" != macos-x86_64 ] || { echo "error: no release is built for Intel Macs" >&2; exit 1; }
 NAME="compote-$VERSION-$os-$arch"
 DIST="$REPO_ROOT/dist"
 STAGE="$DIST/$NAME"
@@ -69,6 +72,12 @@ if [ "$os" = windows ]; then
     # Microsoft's C runtime inside: vcruntime140.dll is not part of Windows.
     flags+=(-C target-feature=+crt-static)
     target=$arch-pc-windows-msvc
+elif [ "$os" = macos ]; then
+    # The first macOS for Apple silicon, for Rust, C and CMake alike.
+    export MACOSX_DEPLOYMENT_TARGET=11.0
+    # liblzma inside, and no library of Homebrew: build scripts find them through pkg-config.
+    export LZMA_API_STATIC=1 PKG_CONFIG=/usr/bin/false
+    target=$arch-apple-darwin
 else
     # A bare Ubuntu has neither: liblzma goes inside, and so does GCC's libatomic, which
     # compote-adi/build.rs links statically when the compiler has it.
@@ -103,6 +112,16 @@ built="$CARGO_TARGET_DIR/release"
 cp "$built/compote$exe" "$built/compote-device$exe" "$built/compote-adi$exe" "$REPO_ROOT/LICENSE" "$STAGE/"
 "$python" -I "$(native "$REPO_ROOT/scripts/licences.py")" write "$target" "$TAG" "$(native "$STAGE")"
 
+if [ "$os" = macos ]; then
+    # Apple silicon only runs signed code. The linker has signed each program, without a
+    # certificate; stripping them must not have broken that.
+    for program in compote compote-device compote-adi; do
+        codesign --verify --strict --verbose=2 "$STAGE/$program"
+        codesign --display --verbose=2 "$STAGE/$program" 2>&1 | grep -E '^Signature=adhoc' \
+            || { echo "error: $program has another signature than the linker's" >&2; exit 1; }
+    done
+fi
+
 # Nothing but what every system has may be loaded beside the programs.
 "$python" -I "$(native "$REPO_ROOT/scripts/check-libraries.py")" "$(native "$STAGE/compote$exe")" \
     "$(native "$STAGE/compote-device$exe")" "$(native "$STAGE/compote-adi$exe")"
@@ -123,6 +142,10 @@ if [ "$os" = windows ]; then
     # Windows' own tar writes zip archives; Git Bash's doesn't.
     archive="$NAME.zip"
     (cd "$DIST" && "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -a -cf "$archive" "$NAME")
+elif [ "$os" = macos ]; then
+    # Without the ._ files macOS' tar makes of extended attributes.
+    archive="$NAME.tar.gz"
+    COPYFILE_DISABLE=1 tar -C "$DIST" --uid 0 --gid 0 -czf "$DIST/$archive" "$NAME"
 else
     archive="$NAME.tar.gz"
     tar -C "$DIST" --owner=0 --group=0 -czf "$DIST/$archive" "$NAME"
