@@ -377,3 +377,22 @@ fn reads_a_profile() {
     );
     assert!(compote_sign::decode_profile(b"not cms").is_err());
 }
+
+/// `compote dev --watch`: the iPhone tells a new watch app by its signed executable.
+#[test]
+fn signatures_of_one_date_are_the_same_bytes() {
+    let sign = |time: std::time::SystemTime| {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = fixture_app(tmp.path());
+        let identity = SigningIdentity::new(CERTIFICATE, KEY).unwrap().at(time);
+        let identity = Identity::Certificate(Box::new(identity));
+        sign_app(&app, &identity, &BTreeMap::new()).unwrap();
+        fs::read(app.join("PlugIns/Widget.appex/Widget")).unwrap()
+    };
+    let now = std::time::SystemTime::now();
+    let first = sign(now);
+    // Signatures count in seconds.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(first == sign(now));
+    assert!(first != sign(now + std::time::Duration::from_secs(60)));
+}

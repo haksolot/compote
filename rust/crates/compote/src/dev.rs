@@ -176,13 +176,15 @@ struct Session {
     /// Why the last install left the watch app out, said again at the end: the app's console
     /// comes after it.
     watch_error: Option<Error>,
+    /// The watch app that this command put on the watch last.
+    watch_build: Option<u64>,
 }
 
 /// What the end of the watch's install changes: its failure is kept for the end, and the iOS
 /// app is launched all the same. Fails when compote wasn't allowed to go on, or was asked to end.
-fn after_watch(installed: Result<()>) -> Result<Option<Error>> {
+fn after_watch<T>(installed: Result<T>) -> Result<Option<Error>> {
     match installed {
-        Ok(()) => Ok(None),
+        Ok(_) => Ok(None),
         Err(error) if error.is::<NotAllowed>() || error.is::<Interrupted>() => Err(error),
         Err(error) => Ok(Some(error)),
     }
@@ -211,6 +213,7 @@ impl Session {
             to_watch: true,
             at_watch: Arc::default(),
             watch_error: None,
+            watch_build: None,
         }
     }
 
@@ -293,11 +296,14 @@ impl Session {
         {
             let (udid, trust) = (self.target()?.udid.clone(), self.args.trust.clone());
             let config = self.config.clone();
+            let former = self.watch_build.take();
             let link = self.link().await?.clone();
             self.at_watch.store(true, Ordering::Relaxed);
             let installed =
-                device::watch::install(&link, &config, &udid, &watch_app, watch, &trust).await;
+                device::watch::install(&link, &config, &udid, &watch_app, watch, &trust, former)
+                    .await;
             self.at_watch.store(false, Ordering::Relaxed);
+            self.watch_build = installed.as_ref().ok().copied();
             self.watch_error = after_watch(installed)?.map(|error| signer.hide(error));
             match &self.watch_error {
                 Some(error) => {
@@ -556,7 +562,7 @@ mod tests {
     #[test]
     fn a_watch_that_fails_does_not_keep_the_app_from_its_launch() {
         assert!(after_watch(Ok(())).unwrap().is_none());
-        let kept = after_watch(Err(anyhow!("locked").context("not installed on the watch")));
+        let kept = after_watch::<()>(Err(anyhow!("locked").context("not installed on the watch")));
         assert_eq!(
             format!("{:#}", kept.unwrap().unwrap()),
             "not installed on the watch: locked"
@@ -567,7 +573,7 @@ mod tests {
             Interrupted.into(),
         ] {
             let error: Error = error;
-            assert!(after_watch(Err(error.context("the watch app"))).is_err());
+            assert!(after_watch::<()>(Err(error.context("the watch app"))).is_err());
         }
     }
 

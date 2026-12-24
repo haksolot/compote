@@ -1,13 +1,13 @@
 //! The watch app's way against a fake iPhone and watch, TLS included, on a paused clock.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
 
-use idevice::pairing_file::PairingFile;
+use idevice::{Idevice, pairing_file::PairingFile, syslog_relay::SyslogRelayClient};
 use rsa::{
     RsaPrivateKey, RsaPublicKey,
     pkcs1::EncodeRsaPublicKey,
@@ -39,6 +39,9 @@ const CANCELED: &str = "Error Domain=IXErrorDomain Code=24 \"Client appconduitd 
     uninstall for dev.example.hello\" UserInfo={SourceFileLine=197, \
     NSLocalizedFailureReason=Uninstall requested error.}";
 
+/// How long an install of the iPhone's stays stuck, as seen.
+const STUCK: Duration = Duration::from_secs(298);
+
 // MARK: - The fake
 
 #[derive(Clone, Copy, PartialEq)]
@@ -67,8 +70,10 @@ struct State {
     forgets_app: bool,
     /// How long an install takes.
     installs_in: Duration,
-    /// Until when the iPhone's own install of the app holds the watch's coordinator.
-    busy: Option<Instant>,
+    /// When the iPhone's own install of the app begins and ends: it holds the app meanwhile.
+    attempt: Option<(Instant, Instant)>,
+    /// compote's transfer came in the middle of it, and it then stays stuck.
+    disturbed: bool,
     /// When the iPhone, no longer trusting the app, removes it from the watch.
     removal: Option<Instant>,
     reveals: bool,
@@ -107,7 +112,8 @@ impl Fake {
             installed: Vec::new(),
             forgets_app: false,
             installs_in: Duration::from_secs(20),
-            busy: None,
+            attempt: None,
+            disturbed: false,
             removal: None,
             reveals: true,
             files: Vec::new(),
@@ -142,6 +148,73 @@ impl Fake {
         let mut state = self.0.lock().unwrap();
         if !state.forgets_app {
             change(&mut state);
+        }
+    }
+
+    /// Whether the iPhone's own install holds the app. Asking is what disturbs it.
+    fn holds(&self) -> bool {
+        let mut state = self.0.lock().unwrap();
+        let Some((start, end)) = state.attempt else {
+            return false;
+        };
+        let now = Instant::now();
+        let held = start <= now && now < end;
+        if held && !state.disturbed {
+            state.disturbed = true;
+            state.attempt = Some((start, end.max(start + STUCK)));
+        }
+        held
+    }
+
+    /// The iPhone's log, from now on: what it says of its work on the app, as it happens.
+    async fn write_log(self, mut stream: DuplexStream) -> Result<()> {
+        let mut said = Instant::now();
+        loop {
+            sleep(Duration::from_millis(100)).await;
+            let now = Instant::now();
+            let (attempt, removal) = {
+                let state = self.0.lock().unwrap();
+                (state.attempt, state.removal)
+            };
+            let second = Duration::from_secs(1);
+            let mut lines = vec![(now, "SpringBoard[1]", "dev.example.hello: noise")];
+            if let Some((start, end)) = attempt {
+                lines.push((
+                    start,
+                    "appconduitd(M)[2]",
+                    "dev.example.hello: Sending install start",
+                ));
+                lines.push((
+                    end,
+                    "appconduitd(M)[2]",
+                    "Failed to install app dev.example.hello : Error",
+                ));
+                lines.push((
+                    end + second,
+                    "appconduitd(M)[2]",
+                    "Setting state to installed for dev.example.hello",
+                ));
+            }
+            if let Some(at) = removal {
+                lines.push((
+                    at - 3 * second,
+                    "appconduitd(M)[2]",
+                    "dev.example.hello: app is no longer trusted so removing from watch",
+                ));
+                lines.push((
+                    at - Duration::from_millis(100),
+                    "appconduitd(M)[2]",
+                    "Setting state to removed for dev.example.hello",
+                ));
+            }
+            for (at, process, words) in lines {
+                if said < at && at <= now {
+                    let line = format!("Dec 24 12:00:00 iPhone {process} <Notice>: {words}\n\0");
+                    stream.write_all(line.as_bytes()).await?;
+                }
+            }
+            said = now;
+            self.removes();
         }
     }
 
@@ -486,8 +559,7 @@ impl Fake {
                 ("ErrorDescription", text.into()),
             ]))
         };
-        let busy = self.0.lock().unwrap().busy;
-        if busy.is_some_and(|until| Instant::now() < until) {
+        if self.holds() {
             return write(&mut stream, &internal(HELD)).await;
         }
         let half = [
@@ -517,6 +589,16 @@ impl Phone for Fake {
         let (ours, theirs) = duplex(1 << 16);
         tokio::spawn(self.clone().watch(watch_port, theirs));
         Ok(Box::new(ours))
+    }
+
+    async fn log(&self) -> Result<SyslogRelayClient> {
+        let (ours, theirs) = duplex(1 << 16);
+        match self.fault("log") {
+            Some(Fault::Silent) => std::future::pending().await,
+            Some(_) => drop(theirs),
+            None => drop(tokio::spawn(self.clone().write_log(theirs))),
+        }
+        Ok(SyslogRelayClient::new(Idevice::new(Box::new(ours), "")))
     }
 }
 
@@ -549,6 +631,8 @@ struct FakePerson {
     wants_reveal: bool,
     asked: RefCell<Vec<&'static str>>,
     said: RefCell<Vec<String>>,
+    /// How many times the app was shown as all sent.
+    sent: Cell<usize>,
     /// When a visit of the watch is interrupted.
     interrupt: Option<Duration>,
 }
@@ -559,6 +643,7 @@ fn person() -> FakePerson {
         wants_reveal: false,
         asked: RefCell::default(),
         said: RefCell::default(),
+        sent: Cell::default(),
         interrupt: None,
     }
 }
@@ -589,6 +674,7 @@ impl Person for FakePerson {
 
     fn progress(&self, percent: u64) {
         assert!(percent <= 100);
+        self.sent.set(self.sent.get() + usize::from(percent == 100));
     }
 
     async fn interrupted(&self) {
@@ -622,7 +708,7 @@ fn write_app(directory: &Path) -> PathBuf {
 async fn install(fake: &Fake, config: &Path, person: &FakePerson) -> Result<()> {
     let app = write_app(config);
     let mut watch = WatchApps::open(fake, config, IPHONE, person, WAITS).await?;
-    watch.install(&app).await
+    watch.install(&app, None).await.map(|_| ())
 }
 
 async fn uninstall(fake: &Fake, config: &Path) -> Result<bool> {
@@ -892,21 +978,75 @@ async fn an_app_the_watch_does_not_list_is_not_installed() {
 
 // MARK: - The iPhone acts on the watch too
 
+fn seconds(seconds: u64) -> Duration {
+    Duration::from_secs(seconds)
+}
+
+/// A paired watch that has the app, just updated on the iPhone: its own install begins in 2 s,
+/// and the watch refuses it 3 s later.
+fn updated(config: &Path) -> Fake {
+    let start = Instant::now() + seconds(2);
+    Fake::paired(config).with(|state| {
+        state.installed = vec![APP.into()];
+        state.attempt = Some((start, start + seconds(3)));
+    })
+}
+
 #[tokio::test(start_paused = true)]
-async fn compote_waits_for_the_iphone_s_own_install_to_end() {
+async fn compote_stays_away_from_the_iphone_s_own_install() {
+    for fault in [None, Some(Fault::HangUp), Some(Fault::Silent)] {
+        let config = config();
+        let fake = updated(config.path());
+        // Without the log, a fixed time does it.
+        let fake = fake.with(|state| state.faults.extend(fault.map(|fault| ("log", fault))));
+        let start = Instant::now();
+        let person = person();
+        install(&fake, config.path(), &person).await.unwrap();
+        assert_eq!(count(&fake.asked(), "transfer"), 1);
+        assert!(start.elapsed() < seconds(45), "{:?}", start.elapsed());
+        assert!(!fake.0.lock().unwrap().disturbed);
+        fake.check_all_stopped();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stuck_install_is_waited_for() {
+    for deaf in [false, true] {
+        let config = config();
+        // Begun by an earlier update: nothing in the log until it ends.
+        let now = Instant::now();
+        let fake = Fake::paired(config.path()).with(|state| {
+            state.attempt = Some((now - seconds(1), now + STUCK));
+            if deaf {
+                state.faults = vec![("log", Fault::HangUp)];
+            }
+        });
+        let person = person();
+        install(&fake, config.path(), &person).await.unwrap();
+        assert!(now.elapsed() < STUCK + seconds(70), "{:?}", now.elapsed());
+        assert!(count(&fake.asked(), "transfer") <= 12);
+        // One line, which says how long, and one progress.
+        assert_eq!(person.said.borrow().len(), 1, "{:?}", person.said);
+        assert!(person.said("up to 6 minutes"));
+        assert!(person.said("Nothing is broken"));
+        assert_eq!(person.sent.get(), 1);
+        fake.check_all_stopped();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_install_that_gets_stuck_by_itself_is_not_disturbed() {
     let config = config();
-    let fake = Fake::paired(config.path());
+    let fake = updated(config.path()).with(|state| {
+        let (start, _) = state.attempt.unwrap();
+        state.attempt = Some((start, start + STUCK));
+    });
     let start = Instant::now();
-    let fake = fake.with(|state| state.busy = Some(start + Duration::from_secs(60)));
     let person = person();
     install(&fake, config.path(), &person).await.unwrap();
-    assert!(start.elapsed() < Duration::from_secs(100));
-    assert_eq!(fake.0.lock().unwrap().installed, [APP]);
-    // Said once, however many tries it takes.
-    assert!(count(&fake.asked(), "transfer") > 2);
-    assert_eq!(person.said.borrow().len(), 1, "{:?}", person.said);
-    assert!(person.said("The iPhone is installing or removing the app"));
-    fake.check_all_stopped();
+    assert!(start.elapsed() < STUCK + seconds(45));
+    assert_eq!(count(&fake.asked(), "transfer"), 1);
+    assert!(person.said("up to 6 minutes"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -914,10 +1054,12 @@ async fn an_iphone_that_never_ends_is_an_error_that_starts_with_its_meaning() {
     let config = config();
     let start = Instant::now();
     let fake = Fake::paired(config.path())
-        .with(|state| state.busy = Some(start + Duration::from_secs(86_400)));
+        .with(|state| state.attempt = Some((start, start + seconds(86_400))));
     let error = text(install(&fake, config.path(), &person()).await);
-    assert!(start.elapsed() < WAITS.busy + Duration::from_secs(30));
+    assert!(start.elapsed() > STUCK);
+    assert!(start.elapsed() < WAITS.busy + seconds(30));
     assert!(error.starts_with("The iPhone is still"), "{error}");
+    assert!(error.contains("after 6 minutes"), "{error}");
     assert!(
         error.contains("IXErrorDomain 48: Coordinator found"),
         "{error}"
@@ -929,38 +1071,79 @@ async fn an_iphone_that_never_ends_is_an_error_that_starts_with_its_meaning() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_app_the_iphone_removes_is_installed_again() {
-    // While compote installs it, and just after.
-    for (installs_in, removal) in [(20, 10), (2, 7)] {
+async fn an_app_the_iphone_removes_is_installed_after_that() {
+    let config = config();
+    let removal = Instant::now() + seconds(4);
+    let fake = Fake::paired(config.path()).with(|state| {
+        state.installed = vec![APP.into()];
+        state.removal = Some(removal);
+    });
+    install(&fake, config.path(), &person()).await.unwrap();
+    assert_eq!(count(&fake.asked(), "transfer"), 1);
+    assert_eq!(fake.0.lock().unwrap().installed, [APP]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_the_iphone_removes_later_is_installed_again() {
+    // While compote installs it, and just after. The log is what would have told.
+    for (installs_in, removal) in [(20, 25), (2, 18)] {
         let config = config();
-        let removal = Instant::now() + Duration::from_secs(removal);
+        let removal = Instant::now() + seconds(removal);
         let fake = Fake::paired(config.path()).with(|state| {
             state.installed = vec![APP.into()];
-            state.installs_in = Duration::from_secs(installs_in);
+            state.installs_in = seconds(installs_in);
             state.removal = Some(removal);
+            state.faults = vec![("log", Fault::HangUp)];
         });
         install(&fake, config.path(), &person()).await.unwrap();
         // Whatever the iPhone still had to do is done.
-        sleep(Duration::from_secs(60)).await;
+        sleep(seconds(60)).await;
         fake.removes();
         assert!(fake.0.lock().unwrap().installed.contains(&APP.to_string()));
-        assert_eq!(count(&fake.asked(), "transfer"), 2);
+        assert_eq!(count(&fake.asked(), "transfer"), 2, "{installs_in}");
         fake.check_all_stopped();
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_build_the_watch_has_is_not_sent_again() {
+    let config = config();
+    let fake = Fake::paired(config.path());
+    let person = person();
+    let app = write_app(config.path());
+    let mut watch = WatchApps::open(&fake, config.path(), IPHONE, &person, WAITS)
+        .await
+        .unwrap();
+    let first = watch.install(&app, None).await.unwrap();
+    assert!(!first.kept);
+    let again = watch.install(&app, Some(first.build)).await.unwrap();
+    assert!(again.kept);
+    assert_eq!(count(&fake.asked(), "transfer"), 1);
+    // Removed meanwhile, or changed.
+    fake.0.lock().unwrap().installed.clear();
+    let again = watch.install(&app, Some(first.build)).await.unwrap();
+    assert!(!again.kept);
+    std::fs::write(app.join("Hello"), "another build").unwrap();
+    let other = watch.install(&app, Some(first.build)).await.unwrap();
+    assert!(!other.kept);
+    assert_ne!(other.build, first.build);
+    assert_eq!(count(&fake.asked(), "transfer"), 3);
 }
 
 #[tokio::test(start_paused = true)]
 async fn waiting_for_the_iphone_can_be_interrupted() {
     let config = config();
     let start = Instant::now();
-    let fake = Fake::paired(config.path())
-        .with(|state| state.busy = Some(start + Duration::from_secs(86_400)));
-    // Between two tries: a try takes under 5 s here.
+    let fake = updated(config.path()).with(|state| {
+        let (start, _) = state.attempt.unwrap();
+        state.attempt = Some((start, start + STUCK));
+    });
     let mut person = person();
-    person.interrupt = Some(WAITS.again - Duration::from_secs(1));
+    person.interrupt = Some(seconds(4));
     let error = text(install(&fake, config.path(), &person).await);
     assert!(error.contains("interrupted"), "{error}");
-    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(start.elapsed() < seconds(20));
+    assert_eq!(count(&fake.asked(), "transfer"), 0);
     fake.check_all_stopped();
 }
 

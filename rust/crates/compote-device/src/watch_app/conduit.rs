@@ -6,6 +6,7 @@
 
 use std::{
     fs,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
 };
 
@@ -69,6 +70,13 @@ impl App {
             folder,
             files,
         })
+    }
+
+    /// Tells one build from another, signature included.
+    pub fn build(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.files.hash(&mut hasher);
+        hasher.finish()
     }
 
     pub fn request(&self) -> Dictionary {

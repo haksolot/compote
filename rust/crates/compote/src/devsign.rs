@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
 use compote_device::text::printable;
@@ -107,6 +108,9 @@ pub struct Signer {
     reused: bool,
     /// Whether the account looks like a free one.
     free: bool,
+    /// The date of every signature, so that a watch app that a rebuild leaves as it was stays
+    /// the same for the iPhone, which otherwise sends it to the watch again.
+    time: SystemTime,
     config: PathBuf,
 }
 
@@ -189,6 +193,7 @@ pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -
         choices: Mutex::new(choices),
         reused: placement.reused,
         free: placement.free,
+        time: SystemTime::now(),
         config,
     })
 }
@@ -346,7 +351,8 @@ impl Signer {
     /// Signs `app` in place, rewriting its bundle IDs to the registered ones.
     pub fn sign(&self, app: &Path) -> Result<()> {
         let identity =
-            compote_sign::SigningIdentity::new(&self.certificate_der, &self.private_key_pem)?;
+            compote_sign::SigningIdentity::new(&self.certificate_der, &self.private_key_pem)?
+                .at(self.time);
         eprintln!("Signing {}...", app.display());
         compote_sign::sign_app(app, &Identity::Certificate(Box::new(identity)), &self.plan)?;
         Ok(())
