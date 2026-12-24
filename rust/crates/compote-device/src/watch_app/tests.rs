@@ -27,6 +27,18 @@ const CLOSED: &str = "the conduit was closed, nothing sent";
 const FREE_PROFILE: &str = "The bundle being installed is authorized by a free provisioning \
     profile, but apps validated by those are not allowed to be installed from this source.";
 
+/// What the watch answers while the iPhone installs the app too, as seen on one.
+const HELD: &str = "Error Domain=IXErrorDomain Code=48 \"Coordinator found for \
+    [dev.example.hello/Invalid] with UUID 00000000-0000-0000-0000-000000000000 was process-scoped, \
+    but not for client streaming_zip_conduit (pid 369).\" UserInfo={FunctionName=-[IXSCoordinatorManager \
+    _lookupCoordinatorForIdentity:checkingScopeForConnection:error:], NSLocalizedFailureReason=A \
+    coordinated install exists for this identity, but it's scoped to a different process., \
+    SourceFileLine=407}";
+/// What it told the iPhone's own install when the app was removed under it.
+const CANCELED: &str = "Error Domain=IXErrorDomain Code=24 \"Client appconduitd (pid 265) requested \
+    uninstall for dev.example.hello\" UserInfo={SourceFileLine=197, \
+    NSLocalizedFailureReason=Uninstall requested error.}";
+
 // MARK: - The fake
 
 #[derive(Clone, Copy, PartialEq)]
@@ -53,6 +65,12 @@ struct State {
     installed: Vec<String>,
     /// The app is said to be installed, and isn't.
     forgets_app: bool,
+    /// How long an install takes.
+    installs_in: Duration,
+    /// Until when the iPhone's own install of the app holds the watch's coordinator.
+    busy: Option<Instant>,
+    /// When the iPhone, no longer trusting the app, removes it from the watch.
+    removal: Option<Instant>,
     reveals: bool,
     files: Vec<(String, Vec<u8>)>,
 }
@@ -88,6 +106,9 @@ impl Fake {
             developer_mode: true,
             installed: Vec::new(),
             forgets_app: false,
+            installs_in: Duration::from_secs(20),
+            busy: None,
+            removal: None,
             reveals: true,
             files: Vec::new(),
         })))
@@ -122,6 +143,17 @@ impl Fake {
         if !state.forgets_app {
             change(&mut state);
         }
+    }
+
+    /// Whether the iPhone's removal of the app is due. It happens once.
+    fn removes(&self) -> bool {
+        let mut state = self.0.lock().unwrap();
+        let due = state.removal.is_some_and(|at| at <= Instant::now());
+        if due {
+            state.removal = None;
+            state.installed.retain(|app| app != APP);
+        }
+        due
     }
 
     fn log(&self) -> Vec<String> {
@@ -382,6 +414,7 @@ impl Fake {
             .unwrap()
             .clone();
         self.note(format!("Lookup {asked:?}"));
+        self.removes();
         if self.failed("Lookup", &mut stream).await? {
             return Ok(());
         }
@@ -447,12 +480,26 @@ impl Fake {
             Some(Fault::HangUp) => return Ok(()),
             None => {}
         }
+        let internal = |text: &str| {
+            progress(dict([
+                ("Error", "APIInternalError".into()),
+                ("ErrorDescription", text.into()),
+            ]))
+        };
+        let busy = self.0.lock().unwrap().busy;
+        if busy.is_some_and(|until| Instant::now() < until) {
+            return write(&mut stream, &internal(HELD)).await;
+        }
         let half = [
             ("Status", "VerifyingApplication".into()),
             ("PercentComplete", 50.into()),
         ];
         write(&mut stream, &progress(dict(half))).await?;
-        sleep(Duration::from_secs(20)).await;
+        let wait = self.0.lock().unwrap().installs_in;
+        sleep(wait).await;
+        if self.removes() {
+            return write(&mut stream, &internal(CANCELED)).await;
+        }
         self.change(|state| state.installed.push(APP.into()));
         write(&mut stream, &dict([("Status", "DataComplete".into())])).await
     }
@@ -843,6 +890,80 @@ async fn an_app_the_watch_does_not_list_is_not_installed() {
     assert!(error.contains("doesn't list it"), "{error}");
 }
 
+// MARK: - The iPhone acts on the watch too
+
+#[tokio::test(start_paused = true)]
+async fn compote_waits_for_the_iphone_s_own_install_to_end() {
+    let config = config();
+    let fake = Fake::paired(config.path());
+    let start = Instant::now();
+    let fake = fake.with(|state| state.busy = Some(start + Duration::from_secs(60)));
+    let person = person();
+    install(&fake, config.path(), &person).await.unwrap();
+    assert!(start.elapsed() < Duration::from_secs(100));
+    assert_eq!(fake.0.lock().unwrap().installed, [APP]);
+    // Said once, however many tries it takes.
+    assert!(count(&fake.asked(), "transfer") > 2);
+    assert_eq!(person.said.borrow().len(), 1, "{:?}", person.said);
+    assert!(person.said("The iPhone is installing or removing the app"));
+    fake.check_all_stopped();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_iphone_that_never_ends_is_an_error_that_starts_with_its_meaning() {
+    let config = config();
+    let start = Instant::now();
+    let fake = Fake::paired(config.path())
+        .with(|state| state.busy = Some(start + Duration::from_secs(86_400)));
+    let error = text(install(&fake, config.path(), &person()).await);
+    assert!(start.elapsed() < WAITS.busy + Duration::from_secs(30));
+    assert!(error.starts_with("The iPhone is still"), "{error}");
+    assert!(
+        error.contains("IXErrorDomain 48: Coordinator found"),
+        "{error}"
+    );
+    for noise in ["UserInfo", "SourceFileLine", "Error Domain"] {
+        assert!(!error.contains(noise), "{error}");
+    }
+    fake.check_all_stopped();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_the_iphone_removes_is_installed_again() {
+    // While compote installs it, and just after.
+    for (installs_in, removal) in [(20, 10), (2, 7)] {
+        let config = config();
+        let removal = Instant::now() + Duration::from_secs(removal);
+        let fake = Fake::paired(config.path()).with(|state| {
+            state.installed = vec![APP.into()];
+            state.installs_in = Duration::from_secs(installs_in);
+            state.removal = Some(removal);
+        });
+        install(&fake, config.path(), &person()).await.unwrap();
+        // Whatever the iPhone still had to do is done.
+        sleep(Duration::from_secs(60)).await;
+        fake.removes();
+        assert!(fake.0.lock().unwrap().installed.contains(&APP.to_string()));
+        assert_eq!(count(&fake.asked(), "transfer"), 2);
+        fake.check_all_stopped();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_for_the_iphone_can_be_interrupted() {
+    let config = config();
+    let start = Instant::now();
+    let fake = Fake::paired(config.path())
+        .with(|state| state.busy = Some(start + Duration::from_secs(86_400)));
+    // Between two tries: a try takes under 5 s here.
+    let mut person = person();
+    person.interrupt = Some(WAITS.again - Duration::from_secs(1));
+    let error = text(install(&fake, config.path(), &person).await);
+    assert!(error.contains("interrupted"), "{error}");
+    assert!(start.elapsed() < Duration::from_secs(20));
+    fake.check_all_stopped();
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_iphone_unplugged_midway_is_one_message_and_its_ports_are_stopped_later() {
     let config = config();
@@ -929,6 +1050,28 @@ async fn an_interruption_stops_the_forwards_too() {
         // What was being asked of the watch can still be undone.
         assert!(has_record(config.path()));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn looking_for_an_app_asks_nothing() {
+    let config = config();
+    let person = person();
+    let has = async |fake: &Fake| {
+        let mut watch = WatchApps::open(fake, config.path(), IPHONE, &person, WAITS).await?;
+        watch.has(APP).await
+    };
+    let error = text(has(&Fake::new()).await);
+    assert!(error.contains("doesn't trust compote"), "{error}");
+    let fake = Fake::paired(config.path());
+    assert!(!has(&fake).await.unwrap());
+    let fake = fake.with(|state| state.installed = vec![APP.into()]);
+    assert!(has(&fake).await.unwrap());
+    fake.check_all_stopped();
+    let fake = fake.with(|state| state.trusted = None);
+    let error = text(has(&fake).await);
+    assert!(error.contains("no longer trusts compote"), "{error}");
+    assert_eq!(count(&fake.asked(), "Pair"), 0);
+    assert!(person.asked.borrow().is_empty());
 }
 
 // MARK: - Undoing

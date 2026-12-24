@@ -16,14 +16,14 @@ use std::{fmt, path::Path, time::Duration};
 
 use anyhow::{Context, Error, Result, anyhow, bail};
 use plist::{Dictionary, Value};
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, sleep_until};
 
 pub use relay::{Phone, WAITS, Waits};
 
 use conduit::App;
 use record::Record;
 use relay::{Relay, secure};
-use wire::{Broken, Stream, Wire, dict, is_true, port, refusal, refuse_errors, within};
+use wire::{Broken, Refused, Stream, Wire, dict, is_true, port, refusal, refuse_errors, within};
 
 const LOCKDOWN_PORT: u16 = 62078;
 const CONDUIT: &str = "com.apple.streaming_zip_conduit";
@@ -50,8 +50,9 @@ pub trait Person {
     async fn interrupted(&self);
 }
 
+/// The command was asked to end while the watch was used.
 #[derive(Debug)]
-struct Interrupted;
+pub struct Interrupted;
 
 impl fmt::Display for Interrupted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -71,6 +72,18 @@ impl fmt::Display for DeveloperModeOff {
 }
 
 impl std::error::Error for DeveloperModeOff {}
+
+/// The watch took the app, and doesn't have it.
+#[derive(Debug)]
+struct Removed;
+
+impl fmt::Display for Removed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("The Apple Watch says that it installed the app, but doesn't list it")
+    }
+}
+
+impl std::error::Error for Removed {}
 
 /// The one watch paired with an iPhone.
 pub struct WatchApps<'a, P, H> {
@@ -161,25 +174,38 @@ impl<'a, P: Phone, H: Person> WatchApps<'a, P, H> {
 
     /// Installs the signed watch app at `app`, replacing the installed version. The first time,
     /// asks the person, then the watch, to trust compote.
+    ///
+    /// To call right after its iOS app is installed, never before. When the iPhone updates an
+    /// app whose watch app is on the watch, it acts there by itself: it installs its own copy,
+    /// or finds the watch app untrusted for a moment and removes it. compote can't prevent
+    /// either, so it comes last, and tries again while the iPhone is in the way.
     pub async fn install(&mut self, app: &Path) -> Result<()> {
         let app = App::read(app)?;
-        let known = match Record::load(self.config, &self.udid)? {
-            Some(record) => match self
-                .visit(async |watch| watch.install(&record, &app).await)
-                .await
-            {
-                Err(error) if refusal(&error) == Some(UNTRUSTED) => None,
-                done => Some(done),
-            },
-            None => None,
-        };
-        let done = match known {
-            Some(done) => done,
-            None => {
-                let record = self.pair().await?;
-                self.visit(async |watch| watch.install(&record, &app).await)
-                    .await
+        let waits = self.relay.waits;
+        let mut end = None;
+        let mut said = None;
+        let done = loop {
+            let done = self.install_once(&app).await;
+            let Some(why) = done.as_ref().err().and_then(in_the_way) else {
+                break done;
+            };
+            if Instant::now() >= *end.get_or_insert_with(|| Instant::now() + waits.busy) {
+                break done.map_err(|error| match error.is::<Removed>() {
+                    true => error,
+                    false => error.context(format!(
+                        "The iPhone is still installing or removing the app on the Apple Watch, after {} minutes. Try again in a few minutes",
+                        waits.busy.as_secs() / 60
+                    )),
+                });
             }
+            if said.replace(why) != Some(why) {
+                self.person.say(why);
+            }
+            let pause = async {
+                sleep(waits.again).await;
+                Ok(())
+            };
+            self.or_interrupted(pause).await?;
         };
         match done {
             Err(error) if error.is::<DeveloperModeOff>() => {
@@ -193,6 +219,38 @@ impl<'a, P: Phone, H: Person> WatchApps<'a, P, H> {
         }
     }
 
+    async fn install_once(&mut self, app: &App) -> Result<()> {
+        if let Some(record) = Record::load(self.config, &self.udid)? {
+            let done = self
+                .visit(async |watch| watch.install(&record, app).await)
+                .await;
+            match done {
+                Err(error) if refusal(&error) == Some(UNTRUSTED) => {}
+                done => return done,
+            }
+        }
+        let record = self.pair().await?;
+        self.visit(async |watch| watch.install(&record, app).await)
+            .await
+    }
+
+    /// Whether the watch has the app `bundle_id`. Asks the person nothing.
+    pub async fn has(&mut self, bundle_id: &str) -> Result<bool> {
+        const AGAIN: &str = "Install the app once more, to be asked to trust it again";
+        let record = Record::load(self.config, &self.udid)?
+            .context("The Apple Watch doesn't trust compote")
+            .context(AGAIN)?;
+        self.visit(async |watch| {
+            let mut wire = watch.trusted(&record).await?;
+            watch.has(&mut wire, &record, bundle_id).await
+        })
+        .await
+        .map_err(|error| match refusal(&error) {
+            Some(UNTRUSTED) => error.context(AGAIN),
+            _ => error,
+        })
+    }
+
     /// Removes the app `bundle_id` from the watch. False when the watch doesn't have it.
     pub async fn uninstall(&mut self, bundle_id: &str) -> Result<bool> {
         let record = Record::load(self.config, &self.udid)?.context(
@@ -201,9 +259,7 @@ impl<'a, P: Phone, H: Person> WatchApps<'a, P, H> {
         self.visit(async |watch| watch.uninstall(&record, bundle_id).await)
             .await
             .map_err(|error| match refusal(&error) {
-                Some(UNTRUSTED) => error.context(
-                    "The Apple Watch no longer trusts compote. Remove the app on the watch",
-                ),
+                Some(UNTRUSTED) => error.context("Remove the app on the watch"),
                 _ => error,
             })
     }
@@ -283,6 +339,24 @@ impl<'a, P: Phone, H: Person> WatchApps<'a, P, H> {
     }
 }
 
+/// What to say when `error` comes from what the iPhone does itself with the app on the watch,
+/// which ends.
+fn in_the_way(error: &Error) -> Option<&'static str> {
+    if error.is::<Removed>() {
+        return Some(
+            "The app is gone from the Apple Watch: the iPhone can remove it when its own app is updated. Installing it again...",
+        );
+    }
+    // 48: another program's install holds the app. 24: it was uninstalled meanwhile.
+    let detail = &error.downcast_ref::<Refused>()?.detail;
+    let held = ["48", "24"]
+        .iter()
+        .any(|code| detail.contains(&format!("IXErrorDomain Code={code} ")));
+    held.then_some(
+        "The iPhone is installing or removing the app on the Apple Watch too. Waiting for it to end...",
+    )
+}
+
 /// `error` led by what it means for the person. `gone`: the iPhone doesn't answer either.
 fn explain(error: Error, gone: bool) -> Error {
     let meaning = match (error.downcast_ref::<Broken>(), refusal(&error)) {
@@ -293,6 +367,7 @@ fn explain(error: Error, gone: bool) -> Error {
         (Some(Broken::Closed(_)), _) => {
             "The connection to the Apple Watch was cut. Keep the watch unlocked and near the iPhone, and try again"
         }
+        (_, Some(UNTRUSTED)) => "The Apple Watch no longer trusts compote",
         (_, Some("PasswordProtected")) => "The Apple Watch is locked. Unlock it, and try again",
         (_, Some("UserDeniedPairing")) => {
             "The Apple Watch was told not to trust compote. Try again, and accept on the watch"
@@ -509,6 +584,7 @@ impl<P: Phone, H: Person> Visit<'_, '_, P, H> {
     }
 
     async fn install(&mut self, record: &Record, app: &App) -> Result<()> {
+        let settled = Instant::now() + self.relay.waits.removal;
         let mut wire = self.trusted(record).await?;
         let domain = Some("com.apple.security.mac.amfi");
         let mode = value(&mut wire, domain, "DeveloperModeStatus").await?;
@@ -527,8 +603,10 @@ impl<P: Phone, H: Person> Visit<'_, '_, P, H> {
             true => error.context("The watch may still finish installing the app"),
             false => error,
         })?;
+        // Not at once: the iPhone's removal of the former version may still come.
+        sleep_until(settled).await;
         if !self.has(&mut wire, record, &app.bundle_id).await? {
-            bail!("The Apple Watch says that it installed the app, but doesn't list it.");
+            return Err(Removed.into());
         }
         Ok(())
     }

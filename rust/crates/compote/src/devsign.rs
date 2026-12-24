@@ -14,7 +14,7 @@ use crate::appid::{
     self, Bundle, Destination, Private, Terminal, cli::AppIdArgs, limits, offer, store::Choices,
 };
 use crate::auth::{self, Developer};
-use crate::refresh::store::{Installed, SignedBundle, Store};
+use crate::refresh::store::{Installed, OnWatch, SignedBundle, Store};
 use compote_device::watches::Watch;
 
 /// The bundle ID of the bundle at `dir`, as its Info.plist has it.
@@ -268,11 +268,31 @@ impl Signer {
     /// and to refresh it before its profile ends.
     pub fn installed(&self, app: &Path) {
         self.remember_occupant();
-        let remembered = self
-            .record(app)
-            .and_then(|record| Store::new(&self.config).remember(record, app));
+        let remembered = self.record(app).and_then(|record| {
+            let store = Store::new(&self.config);
+            store.remember(record.clone(), app)?;
+            match self.for_watch(app) {
+                Some(_) => Ok(()),
+                // The iPhone sends it, or no watch is paired any more.
+                None => store.watch_done(&record, None),
+            }
+        });
         if let Err(error) = remembered {
             eprintln!("warning: compote refresh won't be able to refresh this app: {error:#}");
+        }
+    }
+
+    /// Remembers that compote put the watch app of `app` on the watch, to refresh it there too.
+    pub fn installed_on_watch(&self, app: &Path) {
+        let remembered = self.record(app).and_then(|record| {
+            let ends = record.ends;
+            let renewed = OnWatch { ends, owed: false };
+            Store::new(&self.config).watch_done(&record, Some(renewed))
+        });
+        if let Err(error) = remembered {
+            eprintln!(
+                "warning: compote refresh won't be able to refresh this app on the Apple Watch: {error:#}"
+            );
         }
     }
 
@@ -307,6 +327,7 @@ impl Signer {
             reused: self.reused,
             ends,
             copy: None,
+            on_watch: None,
         })
     }
 

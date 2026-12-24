@@ -40,6 +40,14 @@ pub struct Waits {
     pub settle: Duration,
     /// Stopping one forward.
     pub stop: Duration,
+    /// For the iPhone to end what it does itself with the app on the watch, from the first
+    /// time it is in the way.
+    pub busy: Duration,
+    /// Between two tries meanwhile.
+    pub again: Duration,
+    /// From the start of an install, how long the iPhone may take to remove the app: it did
+    /// 3 s after its own was updated.
+    pub removal: Duration,
 }
 
 pub const WAITS: Waits = Waits {
@@ -50,6 +58,10 @@ pub const WAITS: Waits = Waits {
     settle: Duration::from_secs(1),
     // Windows leaves a program 5 s when its window is closed, with two forwards to stop.
     stop: Duration::from_secs(2),
+    // The iPhone's own install was seen running for 49 s.
+    busy: Duration::from_secs(180),
+    again: Duration::from_secs(5),
+    removal: Duration::from_secs(10),
 };
 
 /// The iPhone, as far as the relay needs it.

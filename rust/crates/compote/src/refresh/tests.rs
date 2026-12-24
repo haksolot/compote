@@ -7,10 +7,11 @@ use std::rc::Rc;
 
 use super::*;
 use crate::appid::tests::{TEAM, made};
-use store::SignedBundle;
+use store::{OnWatch, SignedBundle};
 
 const PHONE: &str = "00008030-001A2B3C4D5E802E";
 const PAD: &str = "00008110-000000000000001E";
+const WATCH_APP: &str = "dev.a.Hello.watchkitapp";
 const NOW: i64 = 1_800_000_000;
 const HOUR: i64 = 3_600;
 const DAY: i64 = 24 * HOUR;
@@ -79,6 +80,11 @@ struct FakeDevices {
     apps: BTreeMap<String, Vec<App>>,
     /// Devices that refuse installs, as a locked one does.
     locked: BTreeSet<String>,
+    /// The apps of the Apple Watch, and why it can't be reached.
+    on_watch: BTreeSet<String>,
+    watch_away: Option<&'static str>,
+    /// An update of the iOS app removes its watch app from the watch.
+    iphone_removes: bool,
 }
 
 impl Devices for FakeDevices {
@@ -101,6 +107,34 @@ impl Devices for FakeDevices {
         if self.locked.contains(udid) {
             bail!("the device is locked");
         }
+        if self.iphone_removes {
+            self.on_watch.clear();
+        }
+        Ok(())
+    }
+
+    fn watch_has(&mut self, _: &str, identifier: &str) -> Result<bool> {
+        let call = format!("watch has {}", short(identifier));
+        self.calls.borrow_mut().push(call);
+        match self.watch_away {
+            Some(why) => bail!(why),
+            None => Ok(self.on_watch.contains(identifier)),
+        }
+    }
+
+    fn install_on_watch(&mut self, _: &str, app: &Path) -> Result<()> {
+        assert!(
+            app.join("../../signed").is_file(),
+            "installed what wasn't signed"
+        );
+        let file = app.file_name().unwrap().to_string_lossy().into_owned();
+        self.calls
+            .borrow_mut()
+            .push(format!("watch install {file}"));
+        if let Some(why) = self.watch_away {
+            bail!(why);
+        }
+        self.on_watch.insert(id(WATCH_APP));
         Ok(())
     }
 }
@@ -143,6 +177,9 @@ impl World {
                 calls: calls.clone(),
                 apps: BTreeMap::new(),
                 locked: BTreeSet::new(),
+                on_watch: BTreeSet::new(),
+                watch_away: None,
+                iphone_removes: true,
             }),
             calls,
         }
@@ -200,9 +237,34 @@ impl World {
             reused: false,
             ends,
             copy: None,
+            on_watch: None,
         };
         self.store().remember(record, &app).unwrap();
         self.store().get(udid, &id(bundle)).unwrap().unwrap()
+    }
+
+    /// An app with a watch app, which compote put on the watch.
+    fn install_with_watch(&mut self, ends: i64) -> Installed {
+        let mut app = self.install(PHONE, "dev.a.Hello", &[], ends);
+        let source = self.dir.path().join("project/Hello.app");
+        let identifier = id(WATCH_APP);
+        write_info(&source.join("Watch/W.app"), &identifier, "W");
+        self.apple().ids.push(made(WATCH_APP));
+        self.devices().on_watch.insert(identifier.clone());
+        app.bundles.push(SignedBundle {
+            path: "Watch/W.app".into(),
+            identifier,
+        });
+        let store = self.store();
+        store.remember(app.clone(), &source).unwrap();
+        let there = OnWatch { ends, owed: false };
+        store.watch_done(&app, Some(there)).unwrap();
+        store.get(PHONE, &app.identifier).unwrap().unwrap()
+    }
+
+    fn on_watch(&self) -> Option<OnWatch> {
+        let app = self.store().get(PHONE, &id("dev.a.Hello")).unwrap();
+        app.unwrap().on_watch
     }
 
     fn run(&mut self, args: &[&str]) -> (Outcome, String) {
@@ -490,6 +552,105 @@ fn the_profile_of_a_watch_app_must_be_for_the_watch() {
         assert_eq!(text.contains("no longer for its Apple Watch"), !listed);
         assert_eq!(world.calls().contains(&"sign".to_owned()), listed);
     }
+}
+
+#[test]
+fn a_watch_app_compote_installed_is_renewed_after_its_ios_app() {
+    let mut world = World::new();
+    world.install_with_watch(NOW + HOUR);
+    let (outcome, text) = world.run(&[]);
+    assert_eq!(outcome, Outcome::Done, "{text}");
+    assert!(
+        text.contains("refreshed on the Apple Watch, ends"),
+        "{text}"
+    );
+    let calls = world.calls();
+    assert_eq!(calls[1], "watch has dev.a.Hello.watchkitapp");
+    assert_eq!(
+        calls[calls.len() - 2..],
+        [
+            format!("install Hello.app {PHONE}"),
+            "watch install W.app".into()
+        ]
+    );
+    let ends = NOW + 7 * DAY;
+    assert_eq!(world.on_watch(), Some(OnWatch { ends, owed: false }));
+    assert!(world.run(&[]).1.contains("Nothing to refresh"));
+}
+
+#[test]
+fn a_watch_that_fails_is_tried_again_alone() {
+    for why in ["it is asleep", "it no longer trusts compote"] {
+        let mut world = World::new();
+        world.install_with_watch(NOW);
+        world.devices().watch_away = Some(why);
+        let (outcome, text) = world.run(&[]);
+        assert_eq!(outcome, Outcome::Incomplete);
+        assert!(text.contains("dev.a.Hello on iPhone: refreshed"), "{text}");
+        let left = format!("not refreshed on the Apple Watch, left for next time: {why}");
+        assert!(text.contains(&left), "{text}");
+        assert_eq!(world.ends(PHONE, "dev.a.Hello"), Some(NOW + 7 * DAY));
+        assert!(world.on_watch().unwrap().owed);
+
+        // Back. The iPhone removed the app from it, not the person: it is put there again, and
+        // the iOS app, already renewed with the same end, isn't touched.
+        world.calls();
+        world.devices().watch_away = None;
+        assert!(world.devices().on_watch.is_empty());
+        let (outcome, text) = world.run(&[]);
+        assert_eq!(outcome, Outcome::Done, "{text}");
+        let calls = world.calls();
+        assert!(
+            calls.contains(&"watch install W.app".to_owned()),
+            "{calls:?}"
+        );
+        assert!(!calls.iter().any(|call| call.starts_with("install")));
+        assert!(!world.on_watch().unwrap().owed);
+    }
+}
+
+#[test]
+fn a_watch_app_removed_on_the_watch_is_not_put_back() {
+    let mut world = World::new();
+    world.install_with_watch(NOW);
+    world.devices().on_watch.clear();
+    let (outcome, text) = world.run(&[]);
+    assert_eq!(outcome, Outcome::Done);
+    assert!(text.contains("It is not put back there"), "{text}");
+    assert!(!world.calls().contains(&"watch install W.app".to_owned()));
+    assert_eq!(world.on_watch(), None);
+    assert_eq!(world.ends(PHONE, "dev.a.Hello"), Some(NOW + 7 * DAY));
+}
+
+#[test]
+fn a_watch_app_the_iphone_transfers_is_left_to_it() {
+    let mut world = World::new();
+    let app = world.install_with_watch(NOW);
+    world.store().watch_done(&app, None).unwrap();
+    let (outcome, _) = world.run(&[]);
+    assert_eq!(outcome, Outcome::Done);
+    assert!(!world.calls().iter().any(|call| call.starts_with("watch")));
+}
+
+#[test]
+fn an_ios_app_installed_again_owes_its_watch_app() {
+    let mut world = World::new();
+    let app = world.install_with_watch(NOW + 7 * DAY);
+    let source = world.dir.path().join("project/Hello.app");
+    let mut newer = app.clone();
+    newer.on_watch = None;
+    world.store().remember(newer.clone(), &source).unwrap();
+    assert!(world.on_watch().unwrap().owed);
+    // Due at once, though nothing ends soon and Apple's profile ends no later.
+    let (outcome, text) = world.run(&[]);
+    assert_eq!(outcome, Outcome::Done, "{text}");
+    let calls = world.calls();
+    assert!(calls.contains(&"watch install W.app".to_owned()), "{text}");
+    assert!(!world.on_watch().unwrap().owed);
+    // Without its watch app, it owes nothing.
+    newer.bundles.pop();
+    world.store().remember(newer, &source).unwrap();
+    assert_eq!(world.on_watch(), None);
 }
 
 #[test]

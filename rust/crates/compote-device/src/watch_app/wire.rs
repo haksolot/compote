@@ -28,7 +28,7 @@ impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} was refused: {}", self.request, self.error)?;
         if !self.detail.is_empty() {
-            write!(f, " ({})", self.detail)?;
+            write!(f, " ({})", shorten(&self.detail))?;
         }
         Ok(())
     }
@@ -169,10 +169,59 @@ pub fn is_true(answer: &Dictionary, key: &str) -> bool {
     answer.get(key).and_then(|yes| yes.as_boolean()) == Some(true)
 }
 
+/// Apple's description of an error, down to what a person can use: of a chain of errors, the
+/// first and the one under all the others, each as its domain, its code and its sentence.
+fn shorten(detail: &str) -> String {
+    const LONGEST: usize = 300;
+    let mut parts = detail.split("Error Domain=");
+    let before = parts.next().unwrap_or_default();
+    let errors: Vec<String> = parts
+        .filter_map(|error| {
+            let (domain, rest) = error.split_once(" Code=")?;
+            let (code, rest) = rest.split_once(' ')?;
+            let text = rest.split("UserInfo=").next()?;
+            Some(format!(
+                "{domain} {code}: {}",
+                text.trim().trim_matches('"')
+            ))
+        })
+        .collect();
+    let mut short = match errors.as_slice() {
+        [] => detail.to_string(),
+        [one] => format!("{before}{one}"),
+        [first, .., last] => format!("{before}{first}; {last}"),
+    };
+    if let Some((end, _)) = short.char_indices().nth(LONGEST) {
+        short.truncate(end);
+        short.push('\u{2026}');
+    }
+    short
+}
+
 /// A plist dictionary from its fields.
 pub fn dict<const N: usize>(fields: [(&str, Value); N]) -> Dictionary {
     fields
         .into_iter()
         .map(|(key, value)| (key.to_string(), value))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apple_s_errors_are_shortened() {
+        let one =
+            r#"Error Domain=IXErrorDomain Code=48 "Held (pid 3)." UserInfo={Line=4, Text=Held}"#;
+        assert_eq!(shorten(one), "IXErrorDomain 48: Held (pid 3).");
+        let chain = r#"Error Domain=A Code=17 "Got error" UserInfo={NSUnderlyingError=0x7d {Error Domain=B Code=-2 "Uninstalled" UserInfo={Line=1}}}"#;
+        assert_eq!(shorten(chain), "A 17: Got error; B -2: Uninstalled");
+        let led = r#"Failed: Error Domain=A Code=1 "No" UserInfo={}"#;
+        assert_eq!(shorten(led), "Failed: A 1: No");
+        assert_eq!(shorten("A plain sentence."), "A plain sentence.");
+        let long = shorten(&"\u{e9}".repeat(5000));
+        assert_eq!(long.chars().count(), 301);
+        assert!(long.ends_with('\u{2026}'));
+    }
 }

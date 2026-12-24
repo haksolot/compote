@@ -35,6 +35,37 @@ pub struct Installed {
     pub ends: i64,
     /// The copy, relative to the config directory. None when it could not be made.
     pub copy: Option<PathBuf>,
+    /// Its watch app, once compote put it on the Apple Watch itself (a free account's).
+    #[serde(default)]
+    pub on_watch: Option<OnWatch>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct OnWatch {
+    /// When the copy on the watch ends, as `ends`.
+    pub ends: i64,
+    /// The iOS app was installed since, and this one not yet: if it isn't on the watch, the
+    /// iPhone may be what removed it.
+    pub owed: bool,
+}
+
+impl Installed {
+    /// The bundle of its watch app.
+    pub fn watch_app(&self) -> Option<&SignedBundle> {
+        self.bundles.iter().find(|bundle| {
+            let name = bundle.path.strip_prefix("Watch/");
+            name.is_some_and(|name| !name.contains('/'))
+        })
+    }
+
+    /// Whether it has what `on_watch` is about.
+    fn owes(&self, former: Option<OnWatch>) -> Option<OnWatch> {
+        let former = former.filter(|_| self.watch_app().is_some())?;
+        Some(OnWatch {
+            owed: true,
+            ..former
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,6 +131,8 @@ impl Store {
     pub fn remember(&self, mut app: Installed, source: &Path) -> Result<()> {
         let _lock = self.lock()?;
         let mut apps = self.all()?;
+        let former = apps.iter().find(|a| same(a, &app));
+        app.on_watch = app.owes(former.and_then(|a| a.on_watch));
         apps.retain(|a| !same(a, &app));
         let folder = folder(&app);
         let copied = self.replace_copy(&folder, source);
@@ -109,12 +142,35 @@ impl Store {
         copied.map(|_| ())
     }
 
-    /// Notes that `app` is signed until `ends`.
-    pub fn refreshed(&self, app: &Installed, ends: i64) -> Result<()> {
+    /// Notes that `app`, on the device, is signed until `ends`.
+    pub fn refreshed(&self, app: &mut Installed, ends: i64) -> Result<()> {
+        self.update(app, |app| {
+            app.ends = ends;
+            app.on_watch = app.owes(app.on_watch);
+        })
+    }
+
+    /// Notes what the watch has of `app`.
+    pub fn on_watch(&self, app: &mut Installed, on_watch: Option<OnWatch>) -> Result<()> {
+        self.update(app, |app| app.on_watch = on_watch)
+    }
+
+    /// As `on_watch`, for the app that `app` names, just installed.
+    pub fn watch_done(&self, app: &Installed, on_watch: Option<OnWatch>) -> Result<()> {
+        match self.get(&app.udid, &app.identifier)? {
+            Some(mut app) => self.on_watch(&mut app, on_watch),
+            None => Ok(()),
+        }
+    }
+
+    /// Changes `app` here and in the file, unless it was installed again since it was read.
+    fn update(&self, app: &mut Installed, change: impl FnOnce(&mut Installed)) -> Result<()> {
         let _lock = self.lock()?;
         let mut apps = self.all()?;
-        if let Some(found) = apps.iter_mut().find(|a| *a == app) {
-            found.ends = ends;
+        let found = apps.iter_mut().find(|a| *a == app);
+        change(app);
+        if let Some(found) = found {
+            found.clone_from(app);
         }
         self.save(apps)
     }
