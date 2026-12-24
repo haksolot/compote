@@ -5,7 +5,7 @@ slug: unicorn-runs-in-a-program-of-its-own-so-that-com
 title: Unicorn runs in a program of its own, so that compote stays under the MIT licence
 created: 2026-12-24T10:31:51Z
 author: orchestrator
-status: in_progress
+status: open
 scope:
   - rust/crates/compote-anisette/**
   - rust/crates/compote/**
@@ -17,5 +17,5 @@ done_criteria: |
 criteria_by: creator
 method: tdd
 schema: 4
-version: 2
+version: 3
 ---
