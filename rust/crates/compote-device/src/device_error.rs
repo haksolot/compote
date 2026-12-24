@@ -54,14 +54,14 @@ mod tests {
     use super::*;
 
     // Shape of the real error for launching while the iPhone is locked (bytes trimmed).
-    const LOCKED: &str = r#"device returned an error: Dictionary({"userInfoWithNSSecureCoding": Data([98, 112]), "code": Integer(10002), "userInfo": Dictionary({"BundleIdentifier": String("XTL-3F3S2CJARV.dev.haksolot.Hello.dev"), "NSUnderlyingError": Dictionary({"code": Integer(1), "userInfo": Dictionary({"BSErrorCodeDescription": String("RequestDenied"), "NSLocalizedFailureReason": String("The request was denied by service delegate (SBMainWorkspace) for reason: Locked (\"Unable to launch XTL-3F3S2CJARV.dev.haksolot.Hello.dev because the device was not, or could not be, unlocked\")."), "NSLocalizedDescription": String("The request to open \"XTL-3F3S2CJARV.dev.haksolot.Hello.dev\" failed."), "NSUnderlyingError": Dictionary({"code": Integer(7), "userInfo": Dictionary({"BSErrorCodeDescription": String("Locked"), "NSLocalizedFailureReason": String("Unable to launch XTL-3F3S2CJARV.dev.haksolot.Hello.dev because the device was not, or could not be, unlocked.")}), "domain": String("FBSOpenApplicationErrorDomain")})}), "domain": String("FBSOpenApplicationServiceErrorDomain")}), "NSLocalizedDescription": String("The application failed to launch.")}), "domain": String("com.apple.dt.CoreDeviceError")})"#;
+    const LOCKED: &str = r#"device returned an error: Dictionary({"userInfoWithNSSecureCoding": Data([98, 112]), "code": Integer(10002), "userInfo": Dictionary({"BundleIdentifier": String("XTL-TEAMID1234.dev.haksolot.Hello.dev"), "NSUnderlyingError": Dictionary({"code": Integer(1), "userInfo": Dictionary({"BSErrorCodeDescription": String("RequestDenied"), "NSLocalizedFailureReason": String("The request was denied by service delegate (SBMainWorkspace) for reason: Locked (\"Unable to launch XTL-TEAMID1234.dev.haksolot.Hello.dev because the device was not, or could not be, unlocked\")."), "NSLocalizedDescription": String("The request to open \"XTL-TEAMID1234.dev.haksolot.Hello.dev\" failed."), "NSUnderlyingError": Dictionary({"code": Integer(7), "userInfo": Dictionary({"BSErrorCodeDescription": String("Locked"), "NSLocalizedFailureReason": String("Unable to launch XTL-TEAMID1234.dev.haksolot.Hello.dev because the device was not, or could not be, unlocked.")}), "domain": String("FBSOpenApplicationErrorDomain")})}), "domain": String("FBSOpenApplicationServiceErrorDomain")}), "NSLocalizedDescription": String("The application failed to launch.")}), "domain": String("com.apple.dt.CoreDeviceError")})"#;
 
     #[test]
     fn takes_the_innermost_failure_reason() {
         assert_eq!(
             readable_reason(LOCKED).as_deref(),
             Some(
-                "Unable to launch XTL-3F3S2CJARV.dev.haksolot.Hello.dev because the device was not, or could not be, unlocked."
+                "Unable to launch XTL-TEAMID1234.dev.haksolot.Hello.dev because the device was not, or could not be, unlocked."
             )
         );
     }

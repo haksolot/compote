@@ -46,9 +46,57 @@ pub fn installed_bundle() -> Result<PathBuf> {
     Ok(bundle)
 }
 
-/// The iPhoneOS platform of the installed Darwin SDK.
+/// A platform of the Darwin SDK that compote builds for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    Ios,
+    Watch,
+}
+
+impl Platform {
+    /// The name of its directories: `iPhoneOS.platform`, `iPhoneOS.sdk`.
+    fn directory(self) -> &'static str {
+        match self {
+            Self::Ios => "iPhoneOS",
+            Self::Watch => "WatchOS",
+        }
+    }
+
+    /// Its key in the `SupportedTargets` of SDKSettings.plist.
+    fn target(self) -> &'static str {
+        match self {
+            Self::Ios => "iphoneos",
+            Self::Watch => "watchos",
+        }
+    }
+
+    pub fn deployment_target_setting(self) -> &'static str {
+        match self {
+            Self::Ios => "IPHONEOS_DEPLOYMENT_TARGET",
+            Self::Watch => "WATCHOS_DEPLOYMENT_TARGET",
+        }
+    }
+
+    fn device_families(self) -> Vec<i64> {
+        match self {
+            Self::Ios => vec![1, 2],
+            Self::Watch => vec![4],
+        }
+    }
+}
+
+/// The triples a watch app is built for: watches before Series 9 run arm64_32 alone, and arm64
+/// is what the later ones run since watchOS 26.
+pub const WATCH_TRIPLES: [&str; 2] = ["arm64_32-apple-watchos", "arm64-apple-watchos"];
+
+/// What to do when the installed SDK has no watchOS.
+pub const ADD_WATCHOS: &str =
+    "To add it, install the SDK again: `compote sdk install <path to Xcode.xip>`.";
+
+/// One platform of the installed Darwin SDK: iPhoneOS, or WatchOS from [`DarwinSdk::watch`].
 #[derive(Debug, Clone)]
 pub struct DarwinSdk {
+    pub platform: Platform,
     pub bundle: PathBuf,
     pub developer_dir: PathBuf,
     pub sdk_dir: PathBuf,
@@ -58,8 +106,12 @@ pub struct DarwinSdk {
     pub platform_build: String,
     /// The platform's `AdditionalInfo`: Info.plist keys added to every bundle.
     pub additional_info: plist::Dictionary,
-    /// Device families the SDK supports (1 = iPhone, 2 = iPad).
+    /// Device families the SDK supports (1 = iPhone, 2 = iPad, 4 = Apple Watch).
     pub device_families: Vec<i64>,
+    /// `27.3`
+    pub version: Option<String>,
+    /// The lowest system version the SDK builds for.
+    pub minimum_deployment_target: Option<String>,
 }
 
 fn read_dict(path: &Path) -> Result<plist::Dictionary> {
@@ -76,6 +128,10 @@ fn string_at(dict: &plist::Dictionary, key: &str, path: &Path) -> Result<String>
         .with_context(|| format!("{} has no {key}", path.display()))
 }
 
+fn platform_dir(developer_dir: &Path, platform: Platform) -> PathBuf {
+    developer_dir.join(format!("Platforms/{}.platform", platform.directory()))
+}
+
 impl DarwinSdk {
     pub fn installed() -> Result<Self> {
         let bundle = installed_bundle()?;
@@ -89,18 +145,45 @@ impl DarwinSdk {
     }
 
     pub fn load(bundle: PathBuf) -> Result<Self> {
+        Self::load_platform(bundle, Platform::Ios)
+    }
+
+    /// The watchOS SDK beside this one; `None` when it was installed by a compote that left
+    /// watchOS out.
+    pub fn watch(&self) -> Result<Option<Self>> {
+        if !platform_dir(&self.developer_dir, Platform::Watch).is_dir() {
+            return Ok(None);
+        }
+        Self::load_platform(self.bundle.clone(), Platform::Watch).map(Some)
+    }
+
+    /// The watchOS SDK, for a project with a watch app.
+    pub fn required_watch(&self) -> Result<Self> {
+        self.watch()?.with_context(|| {
+            format!(
+                "compote.yml has a watch app, and the installed SDK has no watchOS. {ADD_WATCHOS}"
+            )
+        })
+    }
+
+    fn load_platform(bundle: PathBuf, platform: Platform) -> Result<Self> {
         let developer_dir = bundle.join("Xcode.app/Contents/Developer");
-        let platform_dir = developer_dir.join("Platforms/iPhoneOS.platform");
-        let sdk_dir = platform_dir.join("Developer/SDKs/iPhoneOS.sdk");
+        let platform_dir = platform_dir(&developer_dir, platform);
+        let sdk_dir = platform_dir.join(format!("Developer/SDKs/{}.sdk", platform.directory()));
 
         let settings_path = sdk_dir.join("SDKSettings.plist");
         let settings = read_dict(&settings_path)?;
         let canonical_name = string_at(&settings, "CanonicalName", &settings_path)?;
-        let device_families = settings
+        let target = settings
             .get("SupportedTargets")
             .and_then(|t| t.as_dictionary())
-            .and_then(|t| t.get("iphoneos"))
-            .and_then(|t| t.as_dictionary())
+            .and_then(|t| t.get(platform.target()))
+            .and_then(|t| t.as_dictionary());
+        let minimum_deployment_target = target
+            .and_then(|t| t.get("MinimumDeploymentTarget"))
+            .and_then(|v| v.as_string())
+            .map(str::to_owned);
+        let device_families = target
             .and_then(|t| t.get("DeviceFamilies"))
             .and_then(|f| f.as_array())
             .map(|families| {
@@ -115,7 +198,11 @@ impl DarwinSdk {
                     })
                     .collect()
             })
-            .unwrap_or_else(|| vec![1, 2]);
+            .unwrap_or_else(|| platform.device_families());
+        let version = settings
+            .get("Version")
+            .and_then(|v| v.as_string())
+            .map(str::to_owned);
 
         let version_path = sdk_dir.join("System/Library/CoreServices/SystemVersion.plist");
         let sdk_build = string_at(
@@ -137,6 +224,7 @@ impl DarwinSdk {
             .unwrap_or_default();
 
         Ok(Self {
+            platform,
             bundle,
             developer_dir,
             sdk_dir,
@@ -145,6 +233,8 @@ impl DarwinSdk {
             platform_build,
             additional_info,
             device_families,
+            version,
+            minimum_deployment_target,
         })
     }
 
@@ -182,7 +272,8 @@ impl DarwinSdk {
     }
 
     /// Writes a Swift SDK bundle for `triple` under `directory`, returning the directory to pass
-    /// to `swift build --swift-sdks-path`. Rewritten only when its contents change, so that
+    /// to `swift build --swift-sdks-path`. It also declares [`WATCH_TRIPLES`] when the watchOS
+    /// SDK is installed. Rewritten only when its contents change, so that
     /// SwiftPM's incremental state survives. SwiftPM makes static libraries with `archiver`,
     /// which it calls as `ar`: a build that makes none can do without.
     pub fn write_swift_sdk(
@@ -194,7 +285,6 @@ impl DarwinSdk {
         let bundle = directory.join("darwin.artifactbundle");
         std::fs::create_dir_all(&bundle)?;
         let path = |p: &Path| p.to_string_lossy().into_owned();
-        let bin = self.toolset_bin();
 
         let info = json!({
             "schemaVersion": "1.0",
@@ -202,18 +292,43 @@ impl DarwinSdk {
                 "darwin": { "type": "swiftSDK", "version": "1", "variants": [{ "path": "." }] }
             }
         });
-        let sdk = json!({
-            "schemaVersion": "4.0",
-            "targetTriples": {
-                triple: {
-                    "sdkRootPath": path(&self.sdk_dir),
-                    "swiftResourcesPath": path(&self.swift_resources()),
-                    "includeSearchPaths": [],
-                    "librarySearchPaths": [],
-                    "toolsetPaths": ["toolset.json"]
-                }
+        let target = |sdk: &Self, toolset: &str| {
+            json!({
+                "sdkRootPath": path(&sdk.sdk_dir),
+                "swiftResourcesPath": path(&sdk.swift_resources()),
+                "includeSearchPaths": [],
+                "librarySearchPaths": [],
+                "toolsetPaths": [toolset]
+            })
+        };
+        let mut triples = serde_json::Map::new();
+        triples.insert(triple.to_owned(), target(self, "toolset.json"));
+        let mut files = vec![("toolset.json", self.toolset(archiver))];
+        // One that can't be read stops the build of a watch app, not that of the others.
+        if let Ok(Some(watch)) = self.watch() {
+            for triple in WATCH_TRIPLES {
+                triples.insert(triple.to_owned(), target(&watch, "toolset-watchos.json"));
             }
-        });
+            files.push(("toolset-watchos.json", watch.toolset(archiver)));
+        }
+        files.push(("info.json", info));
+        files.push((
+            "swift-sdk.json",
+            json!({ "schemaVersion": "4.0", "targetTriples": triples }),
+        ));
+        for (name, value) in files {
+            write_if_changed(
+                &bundle.join(name),
+                serde_json::to_string_pretty(&value)?.as_bytes(),
+            )?;
+        }
+        Ok(directory.to_owned())
+    }
+
+    /// The tools and flags SwiftPM builds with for this platform.
+    fn toolset(&self, archiver: Option<&Path>) -> serde_json::Value {
+        let path = |p: &Path| p.to_string_lossy().into_owned();
+        let bin = self.toolset_bin();
         let exe = std::env::consts::EXE_SUFFIX;
         let mut options = self.swift_flags();
         options.extend([
@@ -228,23 +343,12 @@ impl DarwinSdk {
             "-Xclang-linker".into(),
             path(&self.sdk_dir),
         ]);
-        let toolset = json!({
+        json!({
             "schemaVersion": "1.0",
             "rootPath": path(&bin),
             "swiftCompiler": { "extraCLIOptions": options },
             "librarian": { "path": archiver.map_or_else(|| "llvm-lib".to_owned(), path) }
-        });
-        for (name, value) in [
-            ("info.json", info),
-            ("swift-sdk.json", sdk),
-            ("toolset.json", toolset),
-        ] {
-            write_if_changed(
-                &bundle.join(name),
-                serde_json::to_string_pretty(&value)?.as_bytes(),
-            )?;
-        }
-        Ok(directory.to_owned())
+        })
     }
 }
 
@@ -311,6 +415,106 @@ pub(crate) mod tests {
         info.insert("AdditionalInfo".into(), additional.into());
         write(platform.join("Info.plist"), info.into());
         DarwinSdk::load(bundle).unwrap()
+    }
+
+    /// Adds watchOS to a [`fake_sdk`], with the values of Xcode 27.3.
+    pub fn add_fake_watch(sdk: &DarwinSdk) -> DarwinSdk {
+        let platform = sdk.developer_dir.join("Platforms/WatchOS.platform");
+        let root = platform.join("Developer/SDKs/WatchOS.sdk");
+        std::fs::create_dir_all(root.join("System/Library/CoreServices")).unwrap();
+        let write = |path: PathBuf, xml: &str| {
+            std::fs::write(path, format!("<plist version=\"1.0\">{xml}</plist>")).unwrap();
+        };
+        write(
+            root.join("SDKSettings.plist"),
+            "<dict><key>CanonicalName</key><string>watchos27.3</string>
+            <key>Version</key><string>27.3</string>
+            <key>SupportedTargets</key><dict><key>watchos</key><dict>
+            <key>MinimumDeploymentTarget</key><string>9.0</string>
+            <key>DeviceFamilies</key><array><dict><key>Identifier</key><string>4</string></dict></array>
+            </dict></dict></dict>",
+        );
+        write(
+            root.join("System/Library/CoreServices/SystemVersion.plist"),
+            "<dict><key>ProductBuildVersion</key><string>24S70</string></dict>",
+        );
+        write(
+            platform.join("Info.plist"),
+            "<dict><key>AdditionalInfo</key><dict>
+            <key>CFBundleSupportedPlatforms</key><array><string>WatchOS</string></array>
+            <key>DTPlatformName</key><string>watchos</string>
+            <key>DTSDKName</key><string>$(SDK_NAME)</string>
+            <key>MinimumOSVersion</key><string>$($(DEPLOYMENT_TARGET_SETTING_NAME))</string>
+            </dict></dict>",
+        );
+        sdk.watch().unwrap().unwrap()
+    }
+
+    #[test]
+    fn finds_the_watchos_sdk_beside_the_ios_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let sdk = fake_sdk(dir.path());
+        assert!(sdk.watch().unwrap().is_none());
+        let error = sdk.required_watch().unwrap_err().to_string();
+        assert!(error.contains("compote sdk install"), "{error}");
+        let watch = add_fake_watch(&sdk);
+        assert_eq!(watch.canonical_name, "watchos27.3");
+        assert_eq!(watch.version.as_deref(), Some("27.3"));
+        assert_eq!(watch.sdk_build, "24S70");
+        assert_eq!(watch.device_families, vec![4]);
+        assert_eq!(watch.minimum_deployment_target.as_deref(), Some("9.0"));
+        assert!(watch.sdk_dir.ends_with("WatchOS.sdk"));
+        std::fs::remove_file(watch.sdk_dir.join("SDKSettings.plist")).unwrap();
+        assert!(sdk.watch().is_err());
+    }
+
+    #[test]
+    fn the_swift_sdk_declares_the_watch_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let sdk = fake_sdk(dir.path());
+        let out = dir.path().join("sdks");
+        let bundle = out.join("darwin.artifactbundle");
+        let read = |name: &str| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(bundle.join(name)).unwrap()).unwrap()
+        };
+        let declared = || -> Vec<String> {
+            let sdk = read("swift-sdk.json");
+            let triples = sdk["targetTriples"].as_object().unwrap();
+            triples.keys().cloned().collect()
+        };
+        sdk.write_swift_sdk(&out, "arm64-apple-ios", None).unwrap();
+        assert_eq!(declared(), ["arm64-apple-ios"]);
+
+        let watch = add_fake_watch(&sdk);
+        sdk.write_swift_sdk(&out, "arm64-apple-ios", None).unwrap();
+        let mut triples = declared();
+        triples.sort();
+        assert_eq!(
+            triples,
+            [
+                "arm64-apple-ios",
+                "arm64-apple-watchos",
+                "arm64_32-apple-watchos"
+            ]
+        );
+        let targets = &read("swift-sdk.json")["targetTriples"];
+        let ends_with = |value: &serde_json::Value, end: &str| {
+            assert!(value.as_str().unwrap().ends_with(end), "{value}");
+        };
+        ends_with(&targets["arm64-apple-ios"]["sdkRootPath"], "iPhoneOS.sdk");
+        for triple in ["arm64_32-apple-watchos", "arm64-apple-watchos"] {
+            ends_with(&targets[triple]["sdkRootPath"], "WatchOS.sdk");
+            // Its own -isysroot, which gives the binary's SDK version.
+            let toolset = targets[triple]["toolsetPaths"][0].as_str().unwrap();
+            let options = read(toolset)["swiftCompiler"]["extraCLIOptions"].clone();
+            let sysroot = watch.sdk_dir.to_string_lossy().into_owned();
+            assert!(options.as_array().unwrap().contains(&sysroot.into()));
+        }
+
+        // A watchOS SDK that can't be read is no concern of an iOS app.
+        std::fs::remove_file(watch.sdk_dir.join("SDKSettings.plist")).unwrap();
+        sdk.write_swift_sdk(&out, "arm64-apple-ios", None).unwrap();
+        assert_eq!(declared(), ["arm64-apple-ios"]);
     }
 
     #[test]

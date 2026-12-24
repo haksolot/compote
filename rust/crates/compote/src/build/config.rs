@@ -30,6 +30,7 @@ pub struct Config {
     pub icon_path: Option<String>,
     pub resources: Option<Vec<String>>,
     pub extensions: Option<Vec<Extension>>,
+    pub watch: Option<Watch>,
     /// Read by the LSP configuration, not ported yet.
     #[allow(dead_code)]
     pub skip_lsp: Option<bool>,
@@ -65,6 +66,25 @@ pub struct Extension {
     pub info_path: String,
     pub resources: Option<Vec<String>>,
     pub entitlements_path: Option<String>,
+}
+
+/// The Apple Watch app that the iOS app carries (SPEC-70e5).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Watch {
+    pub product: String,
+    pub info_path: Option<String>,
+    #[serde(rename = "bundleID")]
+    pub bundle_id: Option<String>,
+    pub display_name: Option<String>,
+    pub icon_path: Option<String>,
+    pub resources: Option<Vec<String>>,
+    pub entitlements_path: Option<String>,
+    /// Minimum watchOS version.
+    pub deployment_target: Option<String>,
+    /// The iOS app is a generated container that never launches.
+    #[serde(default)]
+    pub watch_only: bool,
 }
 
 /// A property list value written in YAML: string, boolean, number, list or dictionary.
@@ -139,6 +159,30 @@ fn has_png_extension(path: &str) -> bool {
     Path::new(path).extension().and_then(|e| e.to_str()) == Some("png")
 }
 
+impl Watch {
+    fn validate(&self) -> Result<()> {
+        if self.product.is_empty() {
+            bail!("compote.yml: watch.product is empty.");
+        }
+        if self.icon_path.is_some() {
+            bail!(
+                "compote.yml: watch.iconPath is not supported yet: compote only makes the icons of iOS apps. Remove it to build the watch app without an icon."
+            );
+        }
+        if let Some(target) = &self.deployment_target {
+            let numbers: Vec<&str> = target.split('.').collect();
+            let is_number =
+                |n: &&str| (1..=3).contains(&n.len()) && n.chars().all(|c| c.is_ascii_digit());
+            if numbers.len() > 3 || !numbers.iter().all(is_number) {
+                bail!(
+                    "compote.yml: watch.deploymentTarget should be a watchOS version such as '10.0'. Got '{target}'."
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Config {
     pub fn parse(yaml: &str) -> Result<Self> {
         let config: Config = serde_yaml::from_str(yaml).context("compote.yml")?;
@@ -176,6 +220,9 @@ impl Config {
                     "compote.yml: environments.{name}.bundleIDSuffix requires a top-level bundleID."
                 );
             }
+        }
+        if let Some(watch) = &self.watch {
+            watch.validate()?;
         }
         if let Some(default) = &self.default_environment
             && !self
@@ -233,6 +280,16 @@ impl Config {
             resolved.bundle_id = Some(id.clone());
         } else if let (Some(suffix), Some(id)) = (&env.bundle_id_suffix, &self.bundle_id) {
             resolved.bundle_id = Some(format!("{id}{suffix}"));
+            // The suffix goes to the app's part of the watch app's ID, which must start with
+            // the app's: com.example.app.watch becomes com.example.app.dev.watch.
+            if let Some(watch) = &mut resolved.watch
+                && let Some(own) = watch
+                    .bundle_id
+                    .as_deref()
+                    .and_then(|w| w.strip_prefix(id.as_str())?.strip_prefix('.'))
+            {
+                watch.bundle_id = Some(format!("{id}{suffix}.{own}"));
+            }
         }
         resolved.display_name = env
             .display_name
@@ -410,6 +467,69 @@ defaultEnvironment: dev
             err("version: 1\nproject: foo/bar\n"),
             "compote.yml: project must point to Package.swift, an .xcworkspace, or an .xcodeproj."
         );
+    }
+
+    const WATCH: &str = "version: 1\nbundleID: com.example.w\nwatch:\n  product: WWatch\n";
+
+    #[test]
+    fn watch_parses() {
+        let watch = Config::parse(WATCH).unwrap().watch.unwrap();
+        assert_eq!(watch.product, "WWatch");
+        assert!(!watch.watch_only);
+        assert!(watch.bundle_id.is_none() && watch.deployment_target.is_none());
+
+        let yaml = format!(
+            "{WATCH}  infoPath: W.plist\n  bundleID: com.example.w.x\n  displayName: W\n  \
+             resources: [a]\n  entitlementsPath: W.entitlements\n  deploymentTarget: '10.0'\n  \
+             watchOnly: true\n"
+        );
+        let watch = Config::parse(&yaml).unwrap().watch.unwrap();
+        assert_eq!(watch.info_path.as_deref(), Some("W.plist"));
+        assert_eq!(watch.bundle_id.as_deref(), Some("com.example.w.x"));
+        assert_eq!(watch.display_name.as_deref(), Some("W"));
+        assert_eq!(watch.resources.unwrap(), ["a"]);
+        assert_eq!(watch.entitlements_path.as_deref(), Some("W.entitlements"));
+        assert_eq!(watch.deployment_target.as_deref(), Some("10.0"));
+        assert!(watch.watch_only);
+        // Without quotes too, although it is a number in YAML.
+        let watch = Config::parse(&format!("{WATCH}  deploymentTarget: 10.0\n"));
+        let watch = watch.unwrap().watch.unwrap();
+        assert_eq!(watch.deployment_target.as_deref(), Some("10.0"));
+    }
+
+    #[test]
+    fn watch_errors_name_the_key() {
+        let base = "version: 1\nbundleID: com.example.w\n";
+        for (yaml, key) in [
+            (format!("{WATCH}  infoPlist: x\n"), "infoPlist"),
+            (format!("{base}watch:\n  infoPath: x\n"), "product"),
+            (format!("{base}watch:\n  product: ''\n"), "watch.product"),
+            (format!("{WATCH}  iconPath: i.png\n"), "watch.iconPath"),
+            (
+                format!("{WATCH}  deploymentTarget: ten\n"),
+                "watch.deploymentTarget",
+            ),
+        ] {
+            let error = format!("{:#}", Config::parse(&yaml).unwrap_err());
+            assert!(error.contains(key), "{yaml}: {error}");
+            assert!(error.contains("watch"), "{yaml}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_suffix_of_an_environment_applies_to_the_watch_app() {
+        let id = |watch: &str| {
+            let yaml = format!(
+                "{WATCH}  bundleID: {watch}\nenvironments:\n  dev:\n    bundleIDSuffix: .dev\n"
+            );
+            let config = Config::parse(&yaml).unwrap();
+            let (resolved, _) = config.resolving_environment(Some("dev")).unwrap();
+            assert_eq!(resolved.bundle_id.as_deref(), Some("com.example.w.dev"));
+            resolved.watch.unwrap().bundle_id.unwrap()
+        };
+        assert_eq!(id("com.example.w.x"), "com.example.w.dev.x");
+        // Not the app's to begin with: refused later, as it is.
+        assert_eq!(id("com.example.wx"), "com.example.wx");
     }
 
     #[test]

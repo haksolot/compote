@@ -24,6 +24,8 @@ use compote_device::{
     LaunchEnd, Link, consent::Consent, devices::Device, no_events, text::printable,
 };
 
+use compote_device::watches::Watch;
+
 use crate::doctor::Style;
 
 // MARK: - Options
@@ -148,6 +150,17 @@ impl Target {
             self.udid
         )
     }
+}
+
+/// The Apple Watches paired with the device, for an app with a watch app only.
+pub async fn watches(link: &mut Link, watch_app: bool) -> Result<Option<Vec<Watch>>> {
+    if !watch_app {
+        return Ok(None);
+    }
+    let watches = link.watches().await;
+    let watches =
+        watches.context("Could not tell which Apple Watches are paired with the device")?;
+    Ok(Some(watches))
 }
 
 /// How long `devices` looks for Wi-Fi devices over mDNS, as compote-device's default.

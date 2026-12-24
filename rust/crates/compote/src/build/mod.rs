@@ -11,6 +11,7 @@ pub mod infoplist;
 pub mod sdk;
 pub mod shaders;
 pub mod swiftpm;
+mod watch;
 
 use std::path::{Path, PathBuf};
 
@@ -44,16 +45,22 @@ pub struct BuildResult {
     pub bundle_id: String,
 }
 
-/// A bundle to assemble: the app or one of its extensions.
+/// A bundle to assemble: the app, one of its extensions or its watch app.
 struct BundlePlan {
     kind: BundleKind,
     product: swiftpm::LibraryProduct,
+    /// The container of a watch-only app: nothing of the package is in it.
+    is_stub: bool,
     bundle_id: String,
     info_path: Option<String>,
     resources: Vec<String>,
     icon_path: Option<String>,
     entitlements_path: Option<String>,
     extra_info: plist::Dictionary,
+    /// Info.plist keys of compote's, which the project's win over.
+    generated_info: plist::Dictionary,
+    /// The executable, when it is not the one SwiftPM leaves for the target.
+    executable: Option<PathBuf>,
 }
 
 impl BundlePlan {
@@ -61,6 +68,15 @@ impl BundlePlan {
         match self.kind {
             BundleKind::App => format!("{}-App", self.product.name),
             BundleKind::Extension => format!("{}-Extension", self.product.name),
+            BundleKind::Watch => format!("{}-Watch", self.product.name),
+        }
+    }
+
+    fn wrapper_target(&self) -> WrapperTarget {
+        WrapperTarget {
+            name: self.target_name(),
+            product: (!self.is_stub).then(|| self.product.name.clone()),
+            is_extension: self.kind == BundleKind::Extension,
         }
     }
 
@@ -71,6 +87,9 @@ impl BundlePlan {
         for path in &self.resources {
             let path = std::path::absolute(root.join(path))?;
             if is_catalog(&path) {
+                if self.kind == BundleKind::Watch {
+                    return Err(watch::no_catalog(&path));
+                }
                 out.push(Catalog::load(&path)?);
             }
         }
@@ -87,6 +106,9 @@ impl BundlePlan {
                 continue;
             }
             for path in catalogs_in(&directory)? {
+                if self.kind == BundleKind::Watch {
+                    return Err(watch::no_catalog(&path));
+                }
                 let mut catalog = Catalog::load(&path)?;
                 catalog.images.clear();
                 let has_icons = out.iter().any(|c: &Catalog| !c.icons.is_empty());
@@ -238,10 +260,15 @@ impl Project {
         let id = config
             .id_specifier()
             .context("compote.yml: Must specify either orgID or bundleID")?;
-        let app_product = package.library_product(config.product.as_deref())?.clone();
+        let watch_only = config.watch.as_ref().filter(|w| w.watch_only);
+        let app_product = match watch_only {
+            Some(watch) => watch::container(config.product.as_deref().unwrap_or(&watch.product)),
+            None => package.library_product(config.product.as_deref())?.clone(),
+        };
         let app_bundle_id = id.form_bundle_id(&app_product.name);
         let mut plans = vec![BundlePlan {
             kind: BundleKind::App,
+            is_stub: watch_only.is_some(),
             bundle_id: app_bundle_id.clone(),
             product: app_product,
             info_path: config.info_path.clone(),
@@ -249,11 +276,17 @@ impl Project {
             icon_path: config.icon_path.clone(),
             entitlements_path: config.entitlements_path.clone(),
             extra_info: config.extra_info(),
+            generated_info: match watch_only {
+                Some(_) => watch::container_info(),
+                None => plist::Dictionary::new(),
+            },
+            executable: None,
         }];
         for ext in config.extensions.iter().flatten() {
             let product = package.library_product(Some(&ext.product))?.clone();
             plans.push(BundlePlan {
                 kind: BundleKind::Extension,
+                is_stub: false,
                 bundle_id: ext
                     .bundle_id
                     .clone()
@@ -264,7 +297,13 @@ impl Project {
                 icon_path: None,
                 entitlements_path: ext.entitlements_path.clone(),
                 extra_info: plist::Dictionary::new(),
+                generated_info: plist::Dictionary::new(),
+                executable: None,
             });
+        }
+        if let Some(watch) = &config.watch {
+            let plan = watch::plan(self, watch, &plans[0], package)?;
+            plans.push(plan);
         }
         // Each becomes a file name in the app, and the app's is removed before a build.
         for plan in &plans {
@@ -307,11 +346,24 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
 
     let swift = crate::toolchain::resolve();
     let package = PackageDescription::load(&swift, &project.manifest_dir)?;
-    let plans = project.plans(&package)?;
+    let mut plans = project.plans(&package)?;
     let deployment_target = package
         .ios_deployment_target
         .clone()
+        // A watch-only package has no iOS version to declare.
+        .or_else(|| {
+            sdk.minimum_deployment_target
+                .clone()
+                .filter(|_| plans[0].is_stub)
+        })
         .unwrap_or_else(|| swiftpm::DEFAULT_IOS_DEPLOYMENT_TARGET.to_owned());
+    let watch_plan = plans.pop_if(|plan| plan.kind == BundleKind::Watch);
+    let watch_build = match (&watch_plan, &project.config.watch) {
+        (Some(plan), Some(config)) => Some(watch::Build::prepare(
+            &project, config, plan, &package, &sdk,
+        )?),
+        _ => None,
+    };
 
     // Before SwiftPM's build, which takes minutes, when they can't be compiled.
     let mut shaders = Vec::new();
@@ -331,23 +383,20 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     let output_dir = project.root.join("compote");
     let tmp = output_dir.join(".compote-tmp");
     let stage = tmp.join("stage");
-    for name in ["stage", "swift-sdks", "pack", "metal"] {
-        let swiftpm = tmp.join("pack/.build");
+    for name in ["stage", "swift-sdks", "pack", "metal", watch::DIRECTORY] {
+        let swiftpm = tmp.join(name).join(".build");
         guard::output(&project.root, &tmp.join(name), Some(&swiftpm))?;
     }
     let swift_sdks = sdk.write_swift_sdk(&tmp.join("swift-sdks"), triple, None)?;
     let wrapper_dir = tmp.join("pack");
-    let targets: Vec<WrapperTarget> = plans
-        .iter()
-        .map(|p| WrapperTarget {
-            name: p.target_name(),
-            product: p.product.name.clone(),
-            is_extension: p.kind == BundleKind::Extension,
-        })
-        .collect();
+    let targets: Vec<WrapperTarget> = plans.iter().map(BundlePlan::wrapper_target).collect();
+    let ios = match plans[0].is_stub {
+        true => Some(deployment_target.as_str()),
+        false => package.ios_deployment_target.as_deref(),
+    };
     let manifest = swiftpm::wrapper_manifest(
         &project.manifest_dir,
-        package.ios_deployment_target.as_deref(),
+        ios.map(|version| ("iOS", version)),
         &targets,
     )?;
     swiftpm::write_wrapper(&wrapper_dir, &manifest, &targets)?;
@@ -363,6 +412,13 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     };
     swift_build.run()?;
     let bin = swift_build.bin_path()?;
+    let watch_bin = match (&watch_build, watch_plan) {
+        (Some(build), Some(mut plan)) => {
+            let bin = build.run(&swift, &project, &mut plan, &tmp, &swift_sdks, options)?;
+            Some((plan, bin))
+        }
+        _ => None,
+    };
 
     // Assemble in a staging directory, then move the finished app into place.
     guard::remove_directory(&tmp, &stage)?;
@@ -396,6 +452,21 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
         )?;
         signing.push((dir, plan.entitlements_path.clone()));
     }
+    if let (Some((plan, bin)), Some(build)) = (&watch_bin, &watch_build) {
+        let dir = watch::directory(&app_dir, &plan.product.name);
+        assemble(
+            &project,
+            &package,
+            &build.sdk,
+            plan,
+            &dir,
+            bin,
+            &build.deployment_target,
+            "",
+            None,
+        )?;
+        signing.push((dir, plan.entitlements_path.clone()));
+    }
     assemble(
         &project,
         &package,
@@ -408,7 +479,7 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
         shaders.as_ref(),
     )?;
     signing.push((app_dir.clone(), app_plan.entitlements_path.clone()));
-    // Extensions first, then the app that seals them, as Swift Build orders its CodeSign tasks.
+    // Extensions and the watch app first, then the app that seals them, as Swift Build orders its CodeSign tasks.
     for (dir, entitlements) in &signing {
         let entitlements = entitlements.as_ref().map(|p| project.root.join(p));
         sign_ad_hoc(dir, entitlements.as_deref())?;
@@ -429,11 +500,22 @@ pub fn generate_xcode_project(directory: &Path) -> Result<PathBuf> {
     if project.xcode.is_some() {
         bail!("generate-xcode-project requires a SwiftPM-based project");
     }
+    if project.config.watch.is_some() {
+        bail!(
+            "generate-xcode-project does not write Apple Watch apps yet (`watch` in compote.yml)"
+        );
+    }
     let swift = crate::toolchain::resolve();
     let package = PackageDescription::load(&swift, &project.manifest_dir)?;
     let mut bundles = Vec::new();
     for plan in project.plans(&package)? {
-        let mut info = plan.base_info(&project.root)?.unwrap_or_default();
+        let base = plan.base_info(&project.root)?;
+        // Those of the packages are known once built only.
+        let catalogs = plan.catalogs(&project.root, Path::new(""), &[])?;
+        let app_icon = plan.catalog_icon(base.as_ref(), &catalogs);
+        let accent_color =
+            assets::has_color(&catalogs, ACCENT_COLOR).then(|| ACCENT_COLOR.to_owned());
+        let mut info = base.unwrap_or_default();
         for (key, value) in plan.extra_info {
             info.insert(key, value);
         }
@@ -448,6 +530,8 @@ pub fn generate_xcode_project(directory: &Path) -> Result<PathBuf> {
             info,
             resources: plan.resources.into_iter().chain(plan.icon_path).collect(),
             entitlements: plan.entitlements_path,
+            app_icon,
+            accent_color,
         });
     }
     let deployment_target = package
@@ -501,6 +585,7 @@ fn assemble(
             bundle_id: &plan.bundle_id,
             base,
             extra: plan.extra_info.clone(),
+            generated: plan.generated_info.clone(),
             icon_file,
             deployment_target,
             arch,
@@ -511,7 +596,10 @@ fn assemble(
     compiled.merge_info(&mut info.plist);
 
     // Executable.
-    let built = bin.join(plan.target_name());
+    let built = plan
+        .executable
+        .clone()
+        .unwrap_or_else(|| bin.join(plan.target_name()));
     guard::plain_name("CFBundleExecutable", &info.executable)?;
     let executable = dir.join(&info.executable);
     std::fs::copy(&built, &executable)
@@ -520,7 +608,7 @@ fn assemble(
 
     // Info.plist, in Swift Build's output format for iOS, and PkgInfo for apps.
     plist::Value::Dictionary(info.plist.clone()).to_file_binary(dir.join("Info.plist"))?;
-    if plan.kind == BundleKind::App {
+    if plan.kind != BundleKind::Extension {
         std::fs::write(dir.join("PkgInfo"), infoplist::pkg_info(&info.plist))?;
     }
 
@@ -568,7 +656,7 @@ fn assemble(
 /// The color set Xcode's templates have for the color of an app's controls.
 const ACCENT_COLOR: &str = "AccentColor";
 
-fn is_catalog(path: &Path) -> bool {
+pub(crate) fn is_catalog(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "xcassets") && path.is_dir()
 }
 

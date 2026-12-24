@@ -329,6 +329,16 @@ impl<A: Apple, D: Devices, W: Write> Refresh<'_, A, D, W> {
                 )
                 .into());
             }
+            let for_watches = |devices: &Vec<String>| {
+                let listed = |udid: &String| devices.iter().any(|d| d.eq_ignore_ascii_case(udid));
+                !bundle.path.starts_with("Watch/") || app.watches.iter().all(listed)
+            };
+            if !profile.devices.as_ref().is_none_or(for_watches) {
+                return Err(anyhow!(
+                    "Apple's profile is no longer for its Apple Watch. Install the app once more to register it"
+                )
+                .into());
+            }
             ends = ends.min(profile.ends);
             let entitlements = match app.reused {
                 true => offer::fit(profile.entitlements, &wanted.entitlements).0,
@@ -408,7 +418,9 @@ fn name(app: &Installed) -> String {
 }
 
 fn private(app: &Installed) -> Private {
-    Private::of(&app.team, "", Some(&app.udid))
+    let watches = app.watches.iter().map(String::as_str);
+    let udids: Vec<&str> = std::iter::once(app.udid.as_str()).chain(watches).collect();
+    Private::of(&app.team, "", &udids)
 }
 
 pub fn seconds(time: SystemTime) -> i64 {

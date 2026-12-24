@@ -42,10 +42,11 @@ fails, wait a few minutes and run `compote auth` again.
 
 ### `-29004`, "possible environment mismatch"
 
-Apple refused the login before checking the password. Since December 2026 it answers this to many
-tools that log in as compote does, at times and not always; the cause isn't known. Repeated
-failures may lock your Apple ID, so wait a few hours before you run `compote auth login` again. A
-login that was saved before is kept.
+Apple refused the device identity that compote made up to log in, before checking the password.
+Since December 2026 it refuses about half of the new ones, from any tool, and doesn't change its
+answer for one. compote tries up to six by itself. If all are refused, wait a few minutes, then run
+`compote auth login` again. If compote stops at the first refusal, update it. A login that was
+saved before is kept.
 
 ### `HTTP 502 Bad Gateway` from an Anisette server
 
@@ -136,8 +137,8 @@ Unlock the iPhone and run the command again.
 A free Apple ID is enough to run your apps on your devices, within Apple's limits, which are
 the same with Xcode:
 
-- **10 new App IDs in 7 days.** An app takes one, and each of its extensions another. Past
-  that, Apple answers error 9120. compote then offers to sign the app under an App ID it made
+- **10 new App IDs in 7 days.** An app takes one, each of its extensions another, and
+  its watch app one more. Past that, Apple answers error 9120. compote then offers to sign the app under an App ID it made
   before: see [App IDs of a free account](commands.md#app-ids-of-a-free-account).
 - **3 apps on a device**, all tools together; extensions don't count. Past that, iOS refuses
   to install. Remove one with `compote uninstall <bundle ID>`, which deletes its data.

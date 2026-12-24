@@ -31,6 +31,7 @@ mod xcode;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use compote_device::watches::Watch;
 
 #[derive(Parser)]
 #[command(name = "compote", version = concat!(env!("CARGO_PKG_VERSION"), " (rust, preview)"))]
@@ -467,6 +468,9 @@ struct SignArgs {
     /// UDID of the device the app is for
     #[arg(long)]
     udid: String,
+    /// UDID of the Apple Watch the app's watch app is for. Can be repeated.
+    #[arg(long)]
+    watch_udid: Vec<String>,
     /// Name the device is registered under, the first time
     #[arg(long, default_value = "compote device")]
     device_name: String,
@@ -474,10 +478,17 @@ struct SignArgs {
 
 impl SignArgs {
     fn destination(&self) -> appid::Destination {
+        let watches = self.watch_udid.iter().map(|udid| Watch {
+            udid: udid.clone(),
+            name: None,
+            model: None,
+            version: None,
+        });
         appid::Destination {
             udid: self.udid.clone(),
             name: self.device_name.clone(),
             installed: None,
+            watches: (!self.watch_udid.is_empty()).then(|| watches.collect()),
         }
     }
 }
@@ -1072,7 +1083,7 @@ mod tests {
     fn team() -> isideload::dev::developer_session::DeveloperTeam {
         isideload::dev::developer_session::DeveloperTeam {
             name: Some("Test".into()),
-            team_id: "3F3S2CJARV".into(),
+            team_id: "TEAMID1234".into(),
             r#type: None,
             status: None,
         }
@@ -1091,7 +1102,7 @@ mod tests {
             |id, pw| {
                 sent = Some((id.to_owned(), pw.to_owned()));
                 Ok((
-                    auth::XcodeToken::new(id, "ad", "tok", 4_102_444_800_000, "3F3S2CJARV"),
+                    auth::XcodeToken::new(id, "ad", "tok", 4_102_444_800_000, "TEAMID1234"),
                     team(),
                 ))
             },

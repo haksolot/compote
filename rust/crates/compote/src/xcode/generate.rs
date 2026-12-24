@@ -24,6 +24,9 @@ pub struct Bundle {
     /// Paths of compote.yml, relative to its directory or absolute.
     pub resources: Vec<String>,
     pub entitlements: Option<String>,
+    /// The names of the app icon and the accent color in the asset catalogs of `resources`.
+    pub app_icon: Option<String>,
+    pub accent_color: Option<String>,
 }
 
 impl Bundle {
@@ -167,6 +170,20 @@ fn build_settings(bundle: &Bundle) -> Dict {
     if let Some(path) = &bundle.entitlements {
         set("CODE_SIGN_ENTITLEMENTS", from_project(path).into());
     }
+    if let Some(name) = &bundle.app_icon {
+        set("ASSETCATALOG_COMPILER_APPICON_NAME", name.as_str().into());
+        // The others as alternate icons, as `compote dev build` does.
+        set(
+            "ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS",
+            "YES".into(),
+        );
+    }
+    if let Some(name) = &bundle.accent_color {
+        set(
+            "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME",
+            name.as_str().into(),
+        );
+    }
     out
 }
 
@@ -201,7 +218,7 @@ fn project(root: &Path, deployment_target: &str, bundles: &[Bundle]) -> Dict {
             ],
         );
         let mut children = vec![source.clone(), info];
-        let mut copies = Vec::new();
+        let (mut copies, mut catalogs) = (Vec::new(), Vec::new());
         let mut seen = Vec::new();
         for path in &bundle.resources {
             let place = super::project::normalize(&root.join(path));
@@ -222,18 +239,26 @@ fn project(root: &Path, deployment_target: &str, bundles: &[Bundle]) -> Dict {
                 ("path", reference.as_str().into()),
                 ("sourceTree", tree.into()),
             ];
-            if place.is_dir() {
+            let is_catalog = crate::build::is_catalog(&place);
+            if is_catalog {
+                fields.push(("lastKnownFileType", "folder.assetcatalog".into()));
+            } else if place.is_dir() {
                 fields.push(("lastKnownFileType", "folder".into()));
             } else if let Some(kind) = super::filetype::detect(&reference, false) {
                 fields.push(("lastKnownFileType", kind.into()));
             }
             seen.push(place);
             let file = objects.add(&format!("{target} {path}"), "PBXFileReference", fields);
-            copies.push(objects.add(
+            let build_file = objects.add(
                 &format!("{target} {path} copy"),
                 "PBXBuildFile",
                 vec![("fileRef", file.as_str().into())],
-            ));
+            );
+            if is_catalog {
+                catalogs.push(build_file);
+            } else {
+                copies.push(build_file);
+            }
             children.push(file);
         }
         groups.push(objects.add(
@@ -302,6 +327,10 @@ fn project(root: &Path, deployment_target: &str, bundles: &[Bundle]) -> Dict {
         if !copies.is_empty() {
             let more = copy("Copy Root Resources", "7");
             phase("resources", "PBXCopyFilesBuildPhase", copies, more);
+        }
+        // The phase that compiles them.
+        if !catalogs.is_empty() {
+            phase("catalogs", "PBXResourcesBuildPhase", catalogs, vec![]);
         }
         let extensions = || bundles.iter().filter(|b| b.is_extension);
         let is_app = !bundle.is_extension;

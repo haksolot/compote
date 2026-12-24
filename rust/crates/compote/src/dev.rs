@@ -21,7 +21,7 @@ use compote_device::{
     no_events,
 };
 
-use crate::appid::{Destination, Refused, cli::AppIdArgs};
+use crate::appid::{self, Destination, Refused, cli::AppIdArgs};
 use crate::build::{self, BuildOptions};
 use crate::device::{self, AppRunner, ConnectionArgs, RunEnd, Target};
 use crate::devsign::{self, Signer};
@@ -82,6 +82,7 @@ pub fn run(args: RunArgs) -> Result<bool> {
         consent: None,
         link: None,
         signer: None,
+        container: false,
     };
     if session.args.watch {
         return device::run(move || async move { session.watch(root, options).await });
@@ -105,6 +106,11 @@ pub async fn install(
     app_ids: AppIdArgs,
     config: &Path,
 ) -> Result<(Link, Consent, String)> {
+    if devsign::is_watch_container(&app) {
+        return Err(anyhow!(
+            "This app is for the Apple Watch alone, and compote only debugs apps of the iPhone."
+        ));
+    }
     let mut session = Session {
         crash_directory: PathBuf::new(),
         config: config.to_owned(),
@@ -125,6 +131,7 @@ pub async fn install(
         consent: None,
         link: None,
         signer: None,
+        container: false,
     };
     let bundle_id = session.deploy(app).await?;
     let consent = session.consent()?;
@@ -148,6 +155,8 @@ struct Session {
     link: Option<Link>,
     /// The certificate and profiles, got from Apple at the first install.
     signer: Option<Arc<Signer>>,
+    /// The app only carries a watch app: there is nothing to launch on the device.
+    container: bool,
 }
 
 /// What a watch loop waits on.
@@ -191,7 +200,8 @@ impl Session {
         }
         // Launching will mount the disk image: ask before the app is signed and installed.
         let consent = self.consent()?;
-        if !self.args.no_launch && !consent.given() {
+        self.container = devsign::is_watch_container(&app);
+        if !self.args.no_launch && !self.container && !consent.given() {
             self.link().await?.ask_to_mount(&consent).await?;
         }
         let target = self.target()?.clone();
@@ -201,10 +211,13 @@ impl Session {
             _ => {
                 let app = app.clone();
                 let app_ids = self.args.app_ids.clone();
+                let watch = appid::has_watch(&appid::bundles(&app)?);
+                let link = self.link().await?;
                 let destination = Destination {
                     udid: target.udid,
                     name: target.name,
-                    installed: Some(self.link().await?.apps().await?),
+                    installed: Some(link.apps().await?),
+                    watches: device::watches(link, watch).await?,
                 };
                 let signer = off_runtime(move || {
                     devsign::prepare(&app, Some(destination), &app_ids).map(Arc::new)
@@ -227,6 +240,7 @@ impl Session {
             off_runtime(move || signer.installed(&app)).await;
         }
         eprintln!("\rInstalled.          ");
+        signer.say_watch();
         Ok(bundle_id)
     }
 
@@ -234,6 +248,10 @@ impl Session {
     /// `--no-launch`, and otherwise returns its console, to follow.
     async fn launch(&mut self, bundle_id: &str) -> Result<Option<Console>> {
         if self.args.no_launch {
+            return Ok(None);
+        }
+        if self.container {
+            println!("This app is for the Apple Watch alone: open it there.");
             return Ok(None);
         }
         let console = !self.args.disable_console;

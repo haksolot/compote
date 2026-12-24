@@ -116,7 +116,7 @@ mod tests {
         let headers = device_headers_at([0; 16], system, UNIX_EPOCH);
         assert_eq!(
             headers["X-MMe-Client-Info"],
-            "<MacBookPro13,3> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+            "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
         );
         assert_eq!(
             system.akd_user_agent(),

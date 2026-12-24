@@ -163,7 +163,7 @@ mod tests {
     use super::*;
 
     /// What Swift's JSONEncoder writes for `AuthToken.xcode(...)`.
-    const SWIFT_JSON: &str = r#"{"xcode":{"_0":{"appleID":"a@b.c","adsid":"000123-05-abc","token":"tok","expiry":788918400,"teamID":"3F3S2CJARV","anisetteProviderID":"local-rust"}}}"#;
+    const SWIFT_JSON: &str = r#"{"xcode":{"_0":{"appleID":"a@b.c","adsid":"000123-05-abc","token":"tok","expiry":788918400,"teamID":"TEAMID1234","anisetteProviderID":"local-rust"}}}"#;
 
     #[test]
     fn reads_the_swift_encoding() {
@@ -171,7 +171,7 @@ mod tests {
         let AuthToken::Xcode(Unlabeled { value }) = token else {
             panic!("not xcode")
         };
-        assert_eq!(value.team_id, "3F3S2CJARV");
+        assert_eq!(value.team_id, "TEAMID1234");
         // 2026-01-01T00:00:00Z
         assert_eq!(value.expiry_unix(), 1_767_225_600.0);
     }

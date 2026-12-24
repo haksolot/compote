@@ -37,6 +37,19 @@ pub struct SystemInfo {
     pub cf_network_version: String,
     pub auth_kit_version: String,
     pub akd_version: String,
+    /// The virtual Mac's hardware model, independent of the host.
+    #[serde(default = "default_model")]
+    pub model: String,
+}
+
+/// A Mac that runs the pinned macOS: Apple refuses a login (-29004) from one that can't.
+pub const MODEL: &str = "MacBookPro17,1";
+
+/// The model of the identities made before [`MODEL`] was a Mac with Apple silicon.
+pub const FORMER_MODEL: &str = "MacBookPro13,3";
+
+fn default_model() -> String {
+    MODEL.to_owned()
 }
 
 impl SystemInfo {
@@ -45,16 +58,11 @@ impl SystemInfo {
         &Configuration::get().system
     }
 
-    /// The virtual Mac's hardware model, independent of the host.
-    pub fn model(&self) -> &'static str {
-        "MacBookPro13,3"
-    }
-
     /// The `X-MMe-Client-Info` header value.
     pub fn client_info(&self) -> String {
         format!(
             "<{}> <Mac OS X;{};{}> <com.apple.AuthKit/{} (com.apple.akd/{})>",
-            self.model(),
+            self.model,
             self.product_version,
             self.build_version,
             self.auth_kit_version,
@@ -72,7 +80,7 @@ impl SystemInfo {
 
     pub(crate) fn sysctl_value(&self, name: &str) -> Option<&str> {
         match name {
-            "hw.model" => Some(self.model()),
+            "hw.model" => Some(&self.model),
             "kern.osversion" => Some(&self.build_version),
             "kern.osrelease" => Some(&self.darwin_version),
             "kern.osproductversion" => Some(&self.product_version),
@@ -126,6 +134,7 @@ pub(crate) struct Segment {
     pub length: usize,
 }
 
+#[derive(Clone)]
 pub(crate) struct Image {
     pub name: &'static str,
     pub segments: Vec<Segment>,
@@ -209,6 +218,7 @@ fn base_of(name: &str, image: &MachO) -> Result<u64> {
     })
 }
 
+#[derive(Clone)]
 pub(crate) struct Profile {
     pub system: SystemInfo,
     pub images: Vec<Image>,

@@ -9,3 +9,7 @@ Public, generated test material, never used for real signing.
 - `executable`: an arm64 iOS Mach-O executable built from `executable.c` with
   clang (`-target arm64-apple-ios15.0`) and ld64.lld from the Darwin SDK.
   Tests only parse and sign it, never run it, so they work on any host.
+- `executable-arm64_32`: the same source for watches, without a library:
+  `clang -target arm64_32-apple-watchos10.0 -Os -c executable.c`, then
+  `ld64.lld -arch arm64_32 -platform_version watchos 10.0 27.3 -e _main -undefined dynamic_lookup`
+  with compote's ld64.lld.

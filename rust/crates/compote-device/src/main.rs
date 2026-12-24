@@ -26,7 +26,6 @@ use compote_device::{
 };
 use idevice::{
     IdeviceService, RsdService,
-    companion_proxy::CompanionProxy,
     core_device_proxy::CoreDeviceProxy,
     crashreportcopymobile::CrashReportCopyMobileClient,
     installation_proxy::InstallationProxyClient,
@@ -338,8 +337,7 @@ async fn run(cli: Cli) -> Result<()> {
             println!("{}", serde_json::to_string(&reports)?);
         }
         Command::Watches => {
-            let list = read_watches!(CompanionProxy::connect(provider));
-            print_watches(&list)?;
+            print_watches(&watches::paired(provider).await?)?;
         }
         Command::MirrorDevice => {
             ask(provider, &consent, Act::Mirror).await?;
@@ -476,8 +474,7 @@ async fn run_wifi(
             .await?;
         }
         Command::Watches => {
-            let list = read_watches!(CompanionProxy::connect_rsd(&mut handle, &mut handshake));
-            print_watches(&list)?;
+            print_watches(&watches::paired_rsd(&mut handle, &mut handshake).await?)?;
         }
         Command::MirrorDevice => {
             ask_rsd(&mut handle, &mut handshake, &consent, Act::Mirror).await?;
@@ -539,44 +536,6 @@ fn refuse_watch(watch: Option<&str>) -> Result<()> {
 }
 
 // MARK: - Paired watches
-
-/// How long one registry read may take: some keys never get an answer.
-const WATCH_VALUE_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// The watches paired with the iPhone. `$connect` opens a companion proxy connection; it
-/// is evaluated once per request, since the service drops the connection after each value.
-/// A macro rather than a function: the connection borrows the tunnel mutably.
-macro_rules! read_watches {
-    ($connect:expr) => {{
-        let udids = $connect
-            .await
-            .context("connecting to the companion proxy")?
-            .get_device_registry()
-            .await
-            .context("reading the paired watches")?;
-        let mut list = Vec::new();
-        for udid in udids {
-            let mut values = std::collections::HashMap::new();
-            for key in watches::KEYS {
-                let mut proxy = $connect
-                    .await
-                    .context("connecting to the companion proxy")?;
-                match tokio::time::timeout(WATCH_VALUE_TIMEOUT, proxy.get_value(udid.clone(), key))
-                    .await
-                {
-                    Ok(Ok(value)) => {
-                        values.insert(key.to_string(), value);
-                    }
-                    Ok(Err(error)) => eprintln!("warning: {udid}: can't read {key}: {error}"),
-                    Err(_) => eprintln!("warning: {udid}: no answer for {key}"),
-                }
-            }
-            list.push(watches::from_values(&udid, &values));
-        }
-        list
-    }};
-}
-use read_watches;
 
 fn print_watches(list: &[watches::Watch]) -> Result<()> {
     if list.is_empty() {

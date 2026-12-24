@@ -2,17 +2,75 @@
 //! iPhone's companion proxy service.
 
 use std::collections::HashMap;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use idevice::{
+    IdeviceService, RsdService, companion_proxy::CompanionProxy, provider::IdeviceProvider,
+    rsd::RsdHandshake, tcp::handle::AdapterHandle,
+};
+
+/// How long one registry read may take: some keys never get an answer.
+const VALUE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The registry keys `watches` reads for each watch. Each read needs a connection of its
 /// own: the service drops the connection after one GetValueFromRegistry.
-pub const KEYS: [&str; 3] = [NAME, MODEL, VERSION];
+const KEYS: [&str; 3] = [NAME, MODEL, VERSION];
 
 const NAME: &str = "DeviceName";
 const MODEL: &str = "ProductType";
 const VERSION: &str = "ProductVersion";
 
+/// The watches paired with the iPhone. `$connect` opens a companion proxy connection; it
+/// is evaluated once per request, since the service drops the connection after each value.
+/// A macro rather than a function: the connection borrows the tunnel mutably.
+macro_rules! read_watches {
+    ($connect:expr) => {{
+        let udids = $connect
+            .await
+            .context("connecting to the companion proxy")?
+            .get_device_registry()
+            .await
+            .context("reading the paired watches")?;
+        let mut list = Vec::new();
+        for udid in udids {
+            let mut values = HashMap::new();
+            for key in KEYS {
+                let mut proxy = $connect
+                    .await
+                    .context("connecting to the companion proxy")?;
+                match tokio::time::timeout(VALUE_TIMEOUT, proxy.get_value(udid.clone(), key)).await
+                {
+                    Ok(Ok(value)) => {
+                        values.insert(key.to_string(), value);
+                    }
+                    Ok(Err(error)) => {
+                        eprintln!("warning: can't read {key} of an Apple Watch: {error}");
+                    }
+                    Err(_) => eprintln!("warning: no answer for {key} of an Apple Watch"),
+                }
+            }
+            list.push(from_values(&udid, &values));
+        }
+        Ok(list)
+    }};
+}
+
+/// The watches paired with the iPhone on USB.
+pub async fn paired(provider: &dyn IdeviceProvider) -> Result<Vec<Watch>> {
+    read_watches!(CompanionProxy::connect(provider))
+}
+
+/// [`paired`], through the CoreDevice tunnel opened over Wi-Fi.
+pub async fn paired_rsd(
+    handle: &mut AdapterHandle,
+    handshake: &mut RsdHandshake,
+) -> Result<Vec<Watch>> {
+    read_watches!(CompanionProxy::connect_rsd(handle, handshake))
+}
+
 /// One paired watch. A value the watch didn't give is left out.
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Watch {
     pub udid: String,
     #[serde(skip_serializing_if = "Option::is_none")]

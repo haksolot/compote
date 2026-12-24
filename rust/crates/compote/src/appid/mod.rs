@@ -1,4 +1,4 @@
-//! The App IDs an app is signed under, one per bundle (the app and each of its extensions).
+//! The App IDs an app is signed under, one per bundle (the app, each of its extensions and its watch app).
 //!
 //! A free Apple account may make 10 App IDs in 7 days and have 3 apps on a device. The whole
 //! need of the app is worked out before the first App ID is registered, so that an app with an
@@ -16,7 +16,7 @@ use std::io::{IsTerminal, Write};
 use std::path::Path;
 
 use anyhow::Result;
-use compote_device::apps::App;
+use compote_device::{apps::App, text::printable, watches::Watch};
 use isideload::dev::developer_session::{AppId, ListAppIdsResponse};
 
 use crate::auth;
@@ -27,6 +27,10 @@ use store::Choices;
 pub trait Apple {
     async fn list(&mut self) -> Result<ListAppIdsResponse>;
     async fn add(&mut self, name: &str, identifier: &str) -> Result<Added>;
+    /// The UDIDs of the team's registered devices.
+    async fn devices(&mut self) -> Result<Vec<String>>;
+    /// Registers a device, if it is not already.
+    async fn register(&mut self, udid: &str, name: &str) -> Result<()>;
 }
 
 /// Apple's answer to a new App ID.
@@ -87,6 +91,18 @@ pub struct Bundle {
     pub entitlements: plist::Dictionary,
 }
 
+impl Bundle {
+    /// Whether it goes on the watch: the watch app, or an extension in it.
+    pub fn for_watch(&self) -> bool {
+        self.path.starts_with("Watch/")
+    }
+}
+
+/// Whether one of the bundles is for the watch.
+pub fn has_watch(bundles: &[Bundle]) -> bool {
+    bundles.iter().any(Bundle::for_watch)
+}
+
 /// The bundles of `app` that need an App ID, the app first.
 pub fn bundles(app: &Path) -> Result<Vec<Bundle>> {
     let mut paths = vec![String::new()];
@@ -120,6 +136,26 @@ pub struct Destination {
     pub name: String,
     /// The apps on it, when compote has reached it.
     pub installed: Option<Vec<App>>,
+    /// The Apple Watches its watch app is for, those paired with the device. `None` when they
+    /// are not known: looked for only when the app has a watch app.
+    pub watches: Option<Vec<Watch>>,
+}
+
+impl Destination {
+    pub fn watches(&self) -> &[Watch] {
+        self.watches.as_deref().unwrap_or_default()
+    }
+
+    /// The UDIDs of the device and its watches.
+    pub fn udids(&self) -> Vec<&str> {
+        let watches = self.watches().iter().map(|watch| watch.udid.as_str());
+        std::iter::once(self.udid.as_str()).chain(watches).collect()
+    }
+}
+
+/// The name a watch is shown and registered under.
+pub fn watch_name(watch: &Watch) -> &str {
+    watch.name.as_deref().unwrap_or("Apple Watch")
 }
 
 /// An identifier as users know it, without compote's `XTL-<team>.`: messages end up in issues,
@@ -169,6 +205,114 @@ fn missing(account: &ListAppIdsResponse, names: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Registers the devices the app is signed for. With a watch app, says first all that signing
+/// would register: a watch app takes an App ID of its own, and a watch a place among the
+/// account's devices.
+pub async fn register_devices(
+    apple: &mut impl Apple,
+    person: &mut impl Person,
+    choices: &Choices,
+    request: &Request<'_>,
+) -> Result<()> {
+    if has_watch(request.bundles) {
+        let account = apple.list().await?;
+        let devices = apple.devices().await?;
+        let names = match request.args.app_id.as_deref() {
+            None => usual(&account, choices, request),
+            Some(OWN) => request.own(),
+            Some(wanted) => named(wanted, &account, request)?,
+        };
+        let mut lines = watch_lines(&account, &devices, request);
+        lines.extend(app_id_lines(&account, &names));
+        lines.push(quota(&account));
+        person.say(&lines.join("\n"));
+    }
+    let Some(device) = request.destination else {
+        return Ok(());
+    };
+    person.say(&format!("Registering the device {}...", device.name));
+    apple.register(&device.udid, &device.name).await?;
+    for watch in device.watches() {
+        let name = watch_name(watch);
+        person.say(&format!(
+            "Registering the Apple Watch {}...",
+            printable(name)
+        ));
+        apple.register(&watch.udid, name).await?;
+    }
+    Ok(())
+}
+
+/// What a watch app needs of the account beside its App ID, with the devices it has.
+pub fn watch_lines(
+    account: &ListAppIdsResponse,
+    devices: &[String],
+    request: &Request<'_>,
+) -> Vec<String> {
+    let mut lines =
+        vec!["This app has an Apple Watch app. Signing it needs, in your account:".into()];
+    let state = |udid: &str| match devices.iter().any(|d| d.eq_ignore_ascii_case(udid)) {
+        true => "registered already",
+        false => "would be registered",
+    };
+    match request.destination {
+        Some(device) => {
+            lines.push(format!(
+                "  the device {}: {}",
+                printable(&device.name),
+                state(&device.udid)
+            ));
+            for watch in device.watches() {
+                lines.push(format!(
+                    "  the Apple Watch {}: {}",
+                    printable(watch_name(watch)),
+                    state(&watch.udid)
+                ));
+            }
+            if device.watches().is_empty() {
+                lines.push(
+                    "  no Apple Watch: none is paired with this device, so the watch app will go nowhere".into(),
+                );
+            }
+        }
+        None => lines.push(
+            "  the device and its Apple Watch: only those registered already will take the app"
+                .into(),
+        ),
+    }
+    if limits::free(account) {
+        lines.push(limits::FREE_WATCH_APPS.into());
+    }
+    lines
+}
+
+/// The App IDs `names`, and which would be new.
+fn app_id_lines(account: &ListAppIdsResponse, names: &[String]) -> Vec<String> {
+    let state = |name: &String| match find(account, name) {
+        Some(_) => "registered already",
+        None => "would be new",
+    };
+    names
+        .iter()
+        .map(|name| format!("  {}: {}", short(name), state(name)))
+        .collect()
+}
+
+/// How many App IDs the account has, and how many more it can make.
+fn quota(account: &ListAppIdsResponse) -> String {
+    match (account.available_quantity, account.max_quantity) {
+        (Some(left), Some(max)) => format!(
+            "The account has {} App IDs. By Apple's count it can make {} more, of {max}.",
+            account.app_ids.len(),
+            left.max(0)
+        ),
+        _ => format!(
+            "The account has {} App IDs. Apple doesn't say how many more it can make.",
+            account.app_ids.len()
+        ),
+    }
+}
+
 /// The App IDs an app is signed under.
 #[derive(Debug)]
 pub struct Placement {
@@ -214,7 +358,7 @@ pub async fn place(
     if let Some(limit) = register(apple, person, request, &mut account, &names).await? {
         if chosen.is_some() {
             return Err(Refused(format!(
-                "{limit}\n{} has no App ID under it for each extension of this app. See {PLAN}.",
+                "{limit}\n{} has no App ID under it for each extension and watch app of this app. See {PLAN}.",
                 short(&names[0])
             ))
             .into());
@@ -310,17 +454,17 @@ fn confirm_replacing(
 pub struct Private(Vec<(String, &'static str)>);
 
 impl Private {
-    pub fn new(token: &auth::XcodeToken, udid: Option<&str>) -> Self {
-        Self::of(&token.team_id, &token.apple_id, udid)
+    pub fn new(token: &auth::XcodeToken, udids: &[&str]) -> Self {
+        Self::of(&token.team_id, &token.apple_id, udids)
     }
 
-    pub fn of(team: &str, apple_id: &str, udid: Option<&str>) -> Self {
+    pub fn of(team: &str, apple_id: &str, udids: &[&str]) -> Self {
         let mut hidden = vec![
             (auth::registered_identifier("", team), ""),
             (team.to_owned(), "<team>"),
             (apple_id.to_owned(), "<Apple ID>"),
         ];
-        hidden.extend(udid.map(|udid| (udid.to_owned(), "<udid>")));
+        hidden.extend(udids.iter().map(|udid| ((*udid).to_owned(), "<udid>")));
         hidden.retain(|(secret, _)| !secret.is_empty());
         Self(hidden)
     }
@@ -422,24 +566,8 @@ pub fn plan(account: &ListAppIdsResponse, choices: &Choices, request: &Request<'
     if own != request.own() {
         lines[0].push_str(" You chose them; compote app-id forget goes back to its own.");
     }
-    for name in &own {
-        let state = match missing.contains(name) {
-            true => "would be new",
-            false => "registered already",
-        };
-        lines.push(format!("  {}: {state}", short(name)));
-    }
-    lines.push(match (account.available_quantity, account.max_quantity) {
-        (Some(left), Some(max)) => format!(
-            "The account has {} App IDs. By Apple's count it can make {} more, of {max}.",
-            account.app_ids.len(),
-            left.max(0)
-        ),
-        _ => format!(
-            "The account has {} App IDs. Apple doesn't say how many more it can make.",
-            account.app_ids.len()
-        ),
-    });
+    lines.extend(app_id_lines(account, &own));
+    lines.push(quota(account));
     if let Some(full) = limits::device_full(account, request, &own[0]) {
         lines.push(full);
     }

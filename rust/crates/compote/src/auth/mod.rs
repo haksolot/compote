@@ -5,6 +5,7 @@
 //! from compote-anisette, on this machine (see [`anisette_server`]).
 
 pub mod anisette_server;
+mod identity;
 pub mod token;
 
 use std::collections::BTreeMap;
@@ -14,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
-use compote_anisette::Anisette;
+use compote_anisette::{Anisette, SystemInfo};
 use isideload::SideloadError;
 use isideload::anisette::remote_v3::RemoteV3AnisetteProvider;
 use isideload::anisette::{AnisetteClientInfo, AnisetteDataGenerator};
@@ -31,6 +32,7 @@ use isideload::sideload::cert_identity::CertificateIdentity;
 use isideload::util::storage::SideloadingStorage;
 use rootcause::Report;
 
+use self::identity::Identity;
 use crate::appid::{self, Added, Apple, limits::APP_ID_LIMIT};
 
 pub use token::XcodeToken;
@@ -129,14 +131,15 @@ impl SideloadingStorage for FileStorage {
     }
 }
 
-/// Local Anisette, served to isideload, with its provisioning state kept in `config`.
+/// Local Anisette for one identity, served to isideload.
 struct LocalAnisette {
+    system: SystemInfo,
     client_info: AnisetteClientInfo,
     url: String,
 }
 
 impl LocalAnisette {
-    fn start() -> Result<Self> {
+    fn start(identity: &Identity) -> Result<Self> {
         let anisette = match Anisette::load() {
             Ok(anisette) => anisette,
             Err(_) => {
@@ -159,23 +162,30 @@ impl LocalAnisette {
                 Anisette::load().context("Could not load local Anisette")?
             }
         };
-        let system = anisette.system();
+        let anisette = anisette.with_model(&identity.model());
+        let system = anisette.system().clone();
         let client_info = AnisetteClientInfo {
             client_info: system.client_info(),
             user_agent: system.akd_user_agent(),
         };
         let url = anisette_server::start(anisette)?;
-        Ok(Self { client_info, url })
+        Ok(Self {
+            system,
+            client_info,
+            url,
+        })
     }
 
-    fn provider(&self, config: &Path) -> Result<RemoteV3AnisetteProvider> {
-        Ok(RemoteV3AnisetteProvider::new(
-            &self.url,
-            Box::new(FileStorage::new(config)),
-            "0".to_string(),
+    fn provider(&self, identity: &Identity) -> Result<RemoteV3AnisetteProvider> {
+        Ok(
+            RemoteV3AnisetteProvider::new(
+                &self.url,
+                Box::new(identity.storage()?),
+                "0".to_string(),
+            )
+            .map_err(report)?
+            .set_client_info_override(Some(self.client_info.clone())),
         )
-        .map_err(report)?
-        .set_client_info_override(Some(self.client_info.clone())))
     }
 }
 
@@ -183,14 +193,15 @@ impl LocalAnisette {
 /// one-time password and machine ID of the provisioned identity (provisioned first if needed),
 /// with the device headers compote-anisette describes the Mac with.
 pub async fn anisette_headers(config: &Path) -> Result<BTreeMap<String, String>> {
-    let anisette = LocalAnisette::start()?;
+    let identity = Identity::saved(config);
+    let anisette = LocalAnisette::start(&identity)?;
     let grandslam = Arc::new(
         GrandSlam::new(anisette.client_info.clone(), false, None)
             .await
             .map_err(report)?,
     );
     let mut generator = AnisetteDataGenerator::new(Arc::new(tokio::sync::RwLock::new(
-        anisette.provider(config)?,
+        anisette.provider(&identity)?,
     )));
     let data = generator
         .get_anisette_data(grandslam)
@@ -204,7 +215,7 @@ pub async fn anisette_headers(config: &Path) -> Result<BTreeMap<String, String>>
         .context("The Anisette data has no device ID")?;
     merge_device_headers(
         &mut headers,
-        compote_anisette::device_headers(identifier, compote_anisette::SystemInfo::current()),
+        compote_anisette::device_headers(identifier, &anisette.system),
     );
     Ok(headers)
 }
@@ -236,9 +247,7 @@ fn parse_uuid(text: &str) -> Option<[u8; 16]> {
 /// the next login provisions a new device and asks for two-factor authentication again, as
 /// Swift's `auth logout --reset-2fa`. `false` when there was none.
 pub fn forget_device(config: &Path) -> Result<bool> {
-    FileStorage::new(config)
-        .delete(isideload::anisette::remote_v3::ANISETTE_STATE_KEY)
-        .map_err(report)
+    Identity::saved(config).forget()
 }
 
 pub fn runtime() -> Result<tokio::runtime::Runtime> {
@@ -264,11 +273,23 @@ fn is_transient(error: &str) -> bool {
 /// Apple's code for "This action could not be completed due to possible environment mismatch."
 const ENVIRONMENT_MISMATCH: i64 = -29004;
 
-const MISMATCH_HELP: &str = "Apple refused the login before checking the password (-29004, \
-\"possible environment mismatch\"). This is not about your password. Since December 2026 Apple \
-answers this to many tools like compote, at times and not always. Don't try again right away, as \
-repeated failures may lock your Apple ID: wait a few hours, then run `compote auth login` again. \
-A login that was saved before is kept.";
+const MISMATCH_HELP: &str = "Apple refused the login (-29004, \"possible environment \
+mismatch\"). This is not about your password. Since December 2026 Apple refuses many of the \
+device identities that tools like compote make up. Wait a few minutes, then run \
+`compote auth login` again. A login that was saved before is kept.";
+
+/// How many identities one login may show Apple. It refuses about half of the new ones.
+const IDENTITIES: usize = 6;
+
+/// Whether Apple refused the identity alone: at the first request, before anything made from
+/// the password is sent. Later, a new identity would only ask for another two-factor code.
+fn identity_refused(error: &Report, challenged: bool) -> bool {
+    !challenged
+        && mismatch(error)
+        && error
+            .to_string()
+            .contains("GrandSlam error during initial login request")
+}
 
 fn mismatch(error: &Report) -> bool {
     error.iter_reports().any(|node| {
@@ -283,7 +304,7 @@ fn mismatch(error: &Report) -> bool {
 ///
 /// `two_factor` answers Apple's two-factor challenge. A transient server error before the
 /// challenge is retried, up to 5 attempts; after it, retrying would send a new code, so it
-/// is reported instead.
+/// is reported instead. An identity that Apple refuses is replaced, [`IDENTITIES`] in all.
 pub async fn login<F, Fut>(
     config: &Path,
     apple_id: &str,
@@ -295,7 +316,12 @@ where
     F: Fn(TwoFactorCallbackParams) -> Fut + Send + Sync + Clone + 'static,
     Fut: Future<Output = Result<TwoFactorCallbackResponse, Report>> + Send + 'static,
 {
-    let anisette = LocalAnisette::start()?;
+    let mut identity = Identity::saved(config);
+    if !identity.exists() {
+        identity = Identity::new(config)?;
+    }
+    let mut anisette = LocalAnisette::start(&identity)?;
+    let mut identities = 1;
     let mut attempt = 0;
     let mut account = loop {
         attempt += 1;
@@ -309,7 +335,7 @@ where
             }
         };
         let mut account = AppleAccount::builder(apple_id)
-            .anisette_provider(anisette.provider(config)?)
+            .anisette_provider(anisette.provider(&identity)?)
             .build()
             .await
             .map_err(report)?;
@@ -320,6 +346,18 @@ where
                 if attempt < 5 && !challenged.load(Ordering::SeqCst) && is_transient(&text) {
                     eprintln!("Apple's login service is unavailable, retrying ({attempt}/5)...");
                     tokio::time::sleep(std::time::Duration::from_secs(attempt * 2)).await;
+                    continue;
+                }
+                if identities < IDENTITIES
+                    && identity_refused(&error, challenged.load(Ordering::SeqCst))
+                {
+                    identities += 1;
+                    eprintln!(
+                        "Apple refused compote's device identity, trying a new one ({identities}/{IDENTITIES})..."
+                    );
+                    identity = Identity::new(config)?;
+                    anisette = LocalAnisette::start(&identity)?;
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                     continue;
                 }
                 return Err(match mismatch(&error) {
@@ -354,6 +392,7 @@ where
         app_token.expiry,
         &team.team_id,
     );
+    identity.keep(config)?;
     Ok((token, team))
 }
 
@@ -370,14 +409,15 @@ impl Developer {
         if token.is_expired() {
             bail!("Your login has expired. Log in again with `compote auth login`.");
         }
-        let anisette = LocalAnisette::start()?;
+        let identity = Identity::saved(config);
+        let anisette = LocalAnisette::start(&identity)?;
         let grandslam = Arc::new(
             GrandSlam::new(anisette.client_info.clone(), false, None)
                 .await
                 .map_err(report)?,
         );
         let generator = AnisetteDataGenerator::new(Arc::new(tokio::sync::RwLock::new(
-            anisette.provider(config)?,
+            anisette.provider(&identity)?,
         )));
         let app_token = AppToken {
             token: token.token.clone(),
@@ -399,14 +439,6 @@ impl Developer {
             apple_id: token.apple_id.clone(),
             config: config.to_owned(),
         })
-    }
-
-    /// Registers the device for development, if it is not already.
-    pub async fn register_device(&mut self, udid: &str, name: &str) -> Result<()> {
-        self.session
-            .ensure_device_registered(&self.team, name, udid, DeveloperDeviceType::Ios)
-            .await
-            .map_err(report)
     }
 
     /// The development certificate and its key: the one this machine made before if Apple
@@ -442,7 +474,25 @@ impl Developer {
     }
 }
 
+/// Everything is asked for iOS, for a watch too: Apple took a watch as a device of the iOS
+/// platform, and signs watch apps with iOS profiles (TASK-2cfa).
 impl Apple for Developer {
+    async fn devices(&mut self) -> Result<Vec<String>> {
+        let devices = self
+            .session
+            .list_devices(&self.team, DeveloperDeviceType::Ios)
+            .await
+            .map_err(report)?;
+        Ok(devices.into_iter().map(|d| d.device_number).collect())
+    }
+
+    async fn register(&mut self, udid: &str, name: &str) -> Result<()> {
+        self.session
+            .ensure_device_registered(&self.team, name, udid, DeveloperDeviceType::Ios)
+            .await
+            .map_err(report)
+    }
+
     async fn list(&mut self) -> Result<ListAppIdsResponse> {
         self.session
             .list_app_ids(&self.team, DeveloperDeviceType::Ios)
@@ -521,28 +571,44 @@ mod tests {
     #[test]
     fn registered_identifier_matches_swift() {
         assert_eq!(
-            registered_identifier("dev.haksolot.Hello", "3F3S2CJARV"),
-            "XTL-3F3S2CJARV.dev.haksolot.Hello"
+            registered_identifier("dev.haksolot.Hello", "TEAMID1234"),
+            "XTL-TEAMID1234.dev.haksolot.Hello"
         );
         assert_eq!(
-            registered_identifier("XTL-3F3S2CJARV.dev.haksolot.Hello", "3F3S2CJARV"),
-            "XTL-3F3S2CJARV.dev.haksolot.Hello"
+            registered_identifier("XTL-TEAMID1234.dev.haksolot.Hello", "TEAMID1234"),
+            "XTL-TEAMID1234.dev.haksolot.Hello"
         );
     }
 
     #[test]
     fn an_environment_mismatch_is_told_from_a_wrong_password() {
         use rootcause::prelude::ResultExt;
-        let error = |code, message: &str| {
+        let error_at = |stage: &'static str, code, message: &str| {
             let refused = SideloadError::AuthWithMessage(code, message.into());
             let result: Result<(), Report> = Err(Report::new_sendsync(refused).into_dynamic());
             let error = result
-                .context("GrandSlam error during initial login request")
+                .context(stage)
                 .context("Failed to log in to Apple ID");
             error.unwrap_err().into_dynamic()
         };
+        let first = "GrandSlam error during initial login request";
+        let error = |code, message: &str| error_at(first, code, message);
         assert!(mismatch(&error(-29004, "possible environment mismatch")));
         assert!(!mismatch(&error(-20101, "incorrect password (-29004)")));
+
+        // Only the first request's refusal is worth a new identity, and not once a code is asked.
+        assert!(identity_refused(&error(-29004, "mismatch"), false));
+        assert!(!identity_refused(&error(-29004, "mismatch"), true));
+        assert!(!identity_refused(
+            &error(-20101, "incorrect password"),
+            false
+        ));
+        let proof = error_at(
+            "GrandSlam error during proof login request",
+            -29004,
+            "mismatch",
+        );
+        assert!(mismatch(&proof) && !identity_refused(&proof, false));
     }
 
     #[test]
@@ -607,7 +673,7 @@ mod tests {
         ]);
         merge_device_headers(
             &mut headers,
-            compote_anisette::device_headers([0; 16], compote_anisette::SystemInfo::current()),
+            compote_anisette::device_headers([0; 16], SystemInfo::current()),
         );
         assert_eq!(
             headers.keys().collect::<Vec<_>>(),
