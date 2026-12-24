@@ -1,5 +1,5 @@
 # The image build-release.sh runs in for Linux: Ubuntu 22.04, whose glibc 2.35 is the oldest the
-# archive supports, with Rust and what the C libraries compote compiles in need. No Swift.
+# archive supports, with Rust and what the C libraries of its programs need. No Swift.
 #
 #   docker build -t compote-release -f scripts/release.Dockerfile scripts
 FROM ubuntu:22.04

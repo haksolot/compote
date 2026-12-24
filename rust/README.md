@@ -20,7 +20,8 @@ cargo test --locked
 cargo run -p compote -- --help
 ```
 
-`cargo build -p compote` builds a compote that works, but for logging in to Apple: that also takes
+`cargo build -p compote` builds a compote that works, but for what goes through your Apple account,
+logging in and signing: that also takes
 `cargo build -p compote-adi`, in the same profile, which puts `compote-adi` beside it. Without it,
 compote and `compote doctor` say so, and compote's own tests pass. The tests of what runs Apple's code
 are in `compote-adi`; they are skipped without Apple's files in the cache, as on CI.

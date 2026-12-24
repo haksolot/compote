@@ -34,8 +34,9 @@ make_archive() {
     mkdir -p "$stage" "$SITE/download/v$version"
     printf '#!/bin/sh\necho "compote v%s"\n' "$version" >"$stage/compote"
     printf '#!/bin/sh\necho "compote-device %s"\n' "$arch" >"$stage/compote-device"
+    printf '#!/bin/sh\necho "compote-adi %s"\n' "$arch" >"$stage/compote-adi"
     echo "$arch" >"$stage/ARCH"
-    chmod +x "$stage/compote" "$stage/compote-device"
+    chmod +x "$stage"/compote*
     tar -C "$WORK/stage" -czf "$SITE/download/v$version/$name.tar.gz" "$name"
 }
 
@@ -182,7 +183,7 @@ look latest
 expect_installed "installs the latest release" 0.2.0 x86_64
 if [ -L "$home/.local/bin/compote" ] \
     && [ "$(readlink "$home/.local/bin/compote")" = "$home/.local/lib/compote/compote" ] \
-    && [ -x "$home/.local/lib/compote/compote-device" ]; then
+    && [ -x "$home/.local/lib/compote/compote-device" ] && [ -x "$home/.local/lib/compote/compote-adi" ]; then
     pass "lays it out like install.sh: ~/.local/lib/compote, linked from ~/.local/bin"
 else
     fail "layout under ~/.local"
@@ -248,7 +249,7 @@ echo login >"$home/.config/compote/data/XTLAuthToken"
 [ -e "$home/.local/lib/compote/lib/libswiftCore.so" ] || fail "the fake 0.1.0 has no Swift library"
 run upgrade
 if [ "$status" -eq 0 ] && [ "$(installed_version)" = "compote v0.2.0" ] && [ "$(ls -A "$home/.local/lib")" = compote ] \
-    && [ "$(ls -A "$home/.local/lib/compote" | tr '\n' ' ')" = "ARCH compote compote-device " ]; then
+    && [ "$(ls -A "$home/.local/lib/compote" | tr '\n' ' ')" = "ARCH compote compote-adi compote-device " ]; then
     pass "an upgrade over 0.1.0 leaves no file of the Swift one"
 else
     fail "upgrade: exit $status, installed '$(installed_version)'"

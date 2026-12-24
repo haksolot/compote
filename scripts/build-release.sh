@@ -9,17 +9,23 @@
 #
 # Writes dist/compote-<version>-<os>-<arch>.tar.gz, or .zip on Windows, whose folder holds:
 #
-#   compote                    the program; it needs nothing beside it but, for doctor's device
-#   compote-device             checks, this one
+#   compote                    the program
+#   compote-device             looks at the iPhone for `compote doctor`
+#   compote-adi                runs Apple's ADI code for logins; a program of its own, under the GPL
 #   LICENSE                    compote's own licence
-#   THIRD-PARTY-LICENSES.txt   those of the libraries compiled into both
+#   THIRD-PARTY-LICENSES.txt   those of the libraries compiled into the first two
+#   COMPOTE-ADI-LICENSE.txt    that of the third one, and where its complete source is
+#
+# compote-adi is built from the archive of its source, dist/compote-adi-<version>-source.tar.gz,
+# which has to be published with the others: the GPL asks for it (docs/releasing.md).
 #
 # Left out: compote-mirror, which needs an FFmpeg that is not carried yet (TASK-2c45), and
 # compote-awdl (TASK-4b1e).
 #
 # Environment:
-#   COMPOTE_JOBS       parallel compile jobs (default: cargo's)
-#   CARGO_TARGET_DIR   where to build (default: rust/target/release-<os>-<arch>)
+#   COMPOTE_JOBS         parallel compile jobs (default: cargo's)
+#   CARGO_TARGET_DIR     where to build (default: rust/target/release-<os>-<arch>)
+#   COMPOTE_ADI_SOURCE   the source archive, when scripts/adi-source.py has already made it
 set -euo pipefail
 
 TAG="${1:?usage: build-release.sh <tag, e.g. v0.2.0>}"
@@ -56,7 +62,8 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$(native "$REPO_ROOT/rust/target/re
 export COMPOTE_BUILD_VERSION="$TAG"
 export CARGO_PROFILE_RELEASE_STRIP=symbols
 # No path of the computer that builds in the programs.
-flags=(--remap-path-prefix "$(native "$REPO_ROOT")=compote" --remap-path-prefix "$(native "${CARGO_HOME:-$HOME/.cargo}")=cargo"
+adi="$CARGO_TARGET_DIR/adi-source"
+flags=(--remap-path-prefix "$(native "$REPO_ROOT")=compote" --remap-path-prefix "$adi=compote-adi" --remap-path-prefix "$(native "${CARGO_HOME:-$HOME/.cargo}")=cargo"
     --remap-path-prefix "$(rustc --print sysroot)=rust")
 if [ "$os" = windows ]; then
     # Microsoft's C runtime inside: vcruntime140.dll is not part of Windows.
@@ -64,7 +71,7 @@ if [ "$os" = windows ]; then
     target=$arch-pc-windows-msvc
 else
     # A bare Ubuntu has neither: liblzma goes inside, and so does GCC's libatomic, which
-    # compote-anisette/build.rs links statically when the compiler has it.
+    # compote-adi/build.rs links statically when the compiler has it.
     [ -f "$(cc -print-file-name=libatomic.a)" ] || { echo "error: the C compiler has no libatomic.a" >&2; exit 1; }
     export LZMA_API_STATIC=1
     target=$arch-unknown-linux-gnu
@@ -78,19 +85,37 @@ export MSYS2_ENV_CONV_EXCL=CARGO_ENCODED_RUSTFLAGS
 cargo build --manifest-path "$(native "$REPO_ROOT/rust/Cargo.toml")" --release --locked \
     ${COMPOTE_JOBS:+-j "$COMPOTE_JOBS"} -p compote -p compote-device
 
+"$python" -I "$(native "$REPO_ROOT/scripts/licences.py")" check
+source="${COMPOTE_ADI_SOURCE:-}"
+if [ -z "$source" ]; then
+    source="$DIST/compote-adi-$VERSION-source.tar.gz"
+    "$python" -I "$(native "$REPO_ROOT/scripts/adi-source.py")" "$TAG" "$(native "$DIST")"
+fi
+rm -rf "$adi"
+mkdir -p "$adi"
+tar -xzf - -C "$adi" --strip-components=1 <"$source"
+# From its folder, where cargo reads that the libraries are in vendor/.
+(cd "$adi" && cargo build --release --frozen ${COMPOTE_JOBS:+-j "$COMPOTE_JOBS"})
+
 rm -rf "$STAGE" "$DIST/$NAME".{tar.gz,zip}
 mkdir -p "$STAGE"
 built="$CARGO_TARGET_DIR/release"
-cp "$built/compote$exe" "$built/compote-device$exe" "$REPO_ROOT/LICENSE" "$STAGE/"
-"$python" -I "$(native "$REPO_ROOT/scripts/licences.py")" "$target" "$TAG" "$(native "$STAGE/THIRD-PARTY-LICENSES.txt")"
+cp "$built/compote$exe" "$built/compote-device$exe" "$built/compote-adi$exe" "$REPO_ROOT/LICENSE" "$STAGE/"
+"$python" -I "$(native "$REPO_ROOT/scripts/licences.py")" write "$target" "$TAG" "$(native "$STAGE")"
 
 # Nothing but what every system has may be loaded beside the programs.
-"$python" -I "$(native "$REPO_ROOT/scripts/check-libraries.py")" "$(native "$STAGE/compote$exe")" "$(native "$STAGE/compote-device$exe")"
+"$python" -I "$(native "$REPO_ROOT/scripts/check-libraries.py")" "$(native "$STAGE/compote$exe")" \
+    "$(native "$STAGE/compote-device$exe")" "$(native "$STAGE/compote-adi$exe")"
 printed="$("$STAGE/compote$exe" --version | tr -d '\r')"
 [ "$printed" = "compote $TAG" ] || { echo "error: compote --version printed '$printed', expected 'compote $TAG'" >&2; exit 1; }
+# compote starts the one beside it, and says which it is. A configuration of its own: doctor reads it.
+empty="$(mktemp -d)"
+report="$(APPDATA="$(native "$empty")" XDG_CONFIG_HOME="$empty" COMPOTE_ADI='' "$STAGE/compote$exe" doctor --no-devices || true)"
+rm -rf "$empty"
+[[ "$report" == *"compote-adi $TAG found"* ]] || { echo "error: compote can't use compote-adi: $report" >&2; exit 1; }
 
 # C code keeps the paths of its sources, which the flags above don't reach.
-if grep -aqiE "[/\\\\]$(basename "$HOME")[/\\\\]\.cargo[/\\\\]" "$STAGE/compote$exe" "$STAGE/compote-device$exe"; then
+if grep -aqiE "[/\\\\]$(basename "$HOME")[/\\\\]\.cargo[/\\\\]" "$STAGE/"compote{,-device,-adi}"$exe"; then
     echo "warning: the programs hold paths with the name of your account: try them, don't publish them" >&2
 fi
 

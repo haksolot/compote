@@ -30,14 +30,15 @@ try {
 
     Write-Host 'Building compote (release). The first build takes several minutes.'
     $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'rust\target' }
-    cargo build --manifest-path (Join-Path $root 'rust\Cargo.toml') --target-dir $target -p compote -p compote-device --release --locked
+    cargo build --manifest-path (Join-Path $root 'rust\Cargo.toml') --target-dir $target -p compote -p compote-device -p compote-adi --release --locked
     if ($LASTEXITCODE -ne 0) {
         throw 'The build failed. It needs the C++ tools and CMake of Visual Studio 2022, and LIBCLANG_PATH set to the folder of libclang.dll.'
     }
 
     [void] (New-Item -ItemType Directory -Path $stage)
-    foreach ($file in 'compote.exe', 'compote-device.exe') { Copy-Item -LiteralPath (Join-Path $target "release\$file") -Destination $stage }
+    foreach ($file in 'compote.exe', 'compote-device.exe', 'compote-adi.exe') { Copy-Item -LiteralPath (Join-Path $target "release\$file") -Destination $stage }
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $root 'rust\crates\compote-adi\COPYING') -Destination (Join-Path $stage 'COMPOTE-ADI-LICENSE.txt')
     $env:COMPOTE_FROM = $stage
     & $get
 } finally {

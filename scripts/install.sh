@@ -23,7 +23,7 @@ case "$(uname -s)" in
 esac
 command -v cargo >/dev/null || fail "Rust not found: install it from https://rustup.rs"
 for tool in cmake c++; do
-    command -v "$tool" >/dev/null || fail "$tool not found: the C libraries compote compiles in need cmake, a C++ compiler and libclang"
+    command -v "$tool" >/dev/null || fail "$tool not found: the C libraries of compote's programs need cmake, a C++ compiler and libclang"
 done
 
 # The version compote prints: the tag of HEAD, else its commit, with -dirty for uncommitted
@@ -37,10 +37,11 @@ fi
 
 echo "Building compote (release). The first build takes several minutes."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/rust/target}"
-cargo build --manifest-path "$REPO_ROOT/rust/Cargo.toml" -p compote -p compote-device --release --locked \
+cargo build --manifest-path "$REPO_ROOT/rust/Cargo.toml" -p compote -p compote-device -p compote-adi --release --locked \
     || fail "The build failed. It needs a C++ compiler, cmake and libclang (on Debian and Ubuntu: g++ cmake libclang-dev)."
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-cp "$CARGO_TARGET_DIR/release/compote" "$CARGO_TARGET_DIR/release/compote-device" "$REPO_ROOT/LICENSE" "$stage/"
+cp "$CARGO_TARGET_DIR/release/"compote{,-device,-adi} "$REPO_ROOT/LICENSE" "$stage/"
+cp "$REPO_ROOT/rust/crates/compote-adi/COPYING" "$stage/COMPOTE-ADI-LICENSE.txt"
 COMPOTE_FROM="$stage" sh "$REPO_ROOT/scripts/get.sh"

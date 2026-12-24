@@ -2,7 +2,7 @@ name: Release
 
 # Pushing a v* tag builds compote for Linux x86_64 and aarch64 and for Windows x86_64, runs each
 # archive on a system that didn't build it, and publishes them, with their SHA-256 sums, as a
-# GitHub Release.
+# GitHub Release, with the source of compote-adi (docs/releasing.md).
 on:
   push:
     tags: ["v*"]
@@ -11,8 +11,30 @@ permissions:
   contents: read
 
 jobs:
+  # The complete source of compote-adi, from which the jobs below build it.
+  source:
+    name: Source of compote-adi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the licences and pack the source
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.95.0
+          python3 -I scripts/licences.py check
+          python3 -I scripts/adi-source.py "$GITHUB_REF_NAME" dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compote-adi-source
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
   linux:
     name: Linux (${{ matrix.arch }})
+    needs: source
     strategy:
       fail-fast: false
       matrix:
@@ -26,6 +48,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: compote-adi-source
+          path: source
+
       - name: Build the build image
         run: docker build -t compote-release -f scripts/release.Dockerfile scripts
 
@@ -33,6 +60,7 @@ jobs:
       - name: Build and package
         run: |
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/tmp/cargo \
+            -e COMPOTE_ADI_SOURCE="/src/$(ls source/*.tar.gz)" \
             -v "$PWD:/src" -w /src compote-release \
             ./scripts/build-release.sh "$GITHUB_REF_NAME"
 
@@ -50,8 +78,10 @@ jobs:
             "$HOME/.local/lib/compote/compote-device" --help >/dev/null
             # Exit status 1 means problems found, expected here (no Swift, no login); a missing
             # library or a crash exits otherwise.
-            status=0; "$compote" doctor --no-devices || status=$?
+            status=0; "$compote" doctor --no-devices >report || status=$?
+            cat report
             [ "$status" -le 1 ]
+            grep -F "compote-adi $0 found" report
           ' "$GITHUB_REF_NAME"
 
       - uses: actions/upload-artifact@v7
@@ -62,10 +92,16 @@ jobs:
 
   windows:
     name: Windows (x86_64)
+    needs: source
     runs-on: windows-2025
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: compote-adi-source
+          path: source
 
       # Rust, libclang, Python and Visual Studio come with the image. The script fails when a
       # program loads a DLL that isn't part of Windows.
@@ -73,7 +109,8 @@ jobs:
         shell: bash
         run: |
           rustup toolchain install 1.95.0 --profile minimal
-          RUSTUP_TOOLCHAIN=1.95.0 ./scripts/build-release.sh "$GITHUB_REF_NAME"
+          export RUSTUP_TOOLCHAIN=1.95.0 COMPOTE_ADI_SOURCE="$(ls source/*.tar.gz)"
+          ./scripts/build-release.sh "$GITHUB_REF_NAME"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -111,13 +148,15 @@ jobs:
           & "$env:LOCALAPPDATA\Programs\compote\compote-device.exe" --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "compote-device exited with $LASTEXITCODE" }
           # 1 means problems found, expected here (no Swift, no login).
-          compote doctor --no-devices
+          $report = compote doctor --no-devices | Out-String
+          $report
           if ($LASTEXITCODE -notin 0, 1) { throw "compote doctor exited with $LASTEXITCODE" }
+          if (-not $report.Contains("compote-adi $env:GITHUB_REF_NAME found")) { throw 'compote does not find compote-adi' }
           exit 0
 
   release:
     name: Publish
-    needs: [linux, windows, windows-check]
+    needs: [source, linux, windows, windows-check]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -133,7 +172,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          [ "$(ls compote-*.tar.gz compote-*.zip | wc -l)" -eq 3 ]
+          [ "$(ls compote-*.tar.gz compote-*.zip | wc -l)" -eq 4 ]
+          [ -f "compote-adi-${GITHUB_REF_NAME#v}-source.tar.gz" ]
           sha256sum compote-*.tar.gz compote-*.zip > SHA256SUMS
           cat SHA256SUMS
           gh release create "$GITHUB_REF_NAME" compote-*.tar.gz compote-*.zip SHA256SUMS \

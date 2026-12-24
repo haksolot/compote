@@ -130,10 +130,14 @@ Most sideloading tools fetch these headers from a public server run by a third
 party. That server sees your IP address and when you log in, and it is often unavailable.
 
 compote generates the headers on your machine instead. It runs Apple's own ADI code from
-macOS inside an ARM64 emulator, [Unicorn](https://www.unicorn-engine.org/), which is part of the
-`compote` program. The method is that of
+macOS inside an ARM64 emulator, [Unicorn](https://www.unicorn-engine.org/). The method is that of
 [swift-anisette](https://github.com/KishanBagaria/swift-anisette). Your credentials are
 never part of Anisette: they go directly to Apple, protected by the SRP protocol.
+
+The emulator is in a program of its own, `compote-adi`, because Unicorn's licence, the GPL version 2,
+is not compote's. compote starts it when it needs headers, and gives it Apple's code and your
+device identity through its standard input: it opens no file and no connection, and it ends with
+compote. [Its protocol](../rust/crates/compote-adi-protocol/README.md) is documented.
 
 ### What is downloaded, once
 

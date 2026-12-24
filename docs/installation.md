@@ -79,8 +79,10 @@ projects, SDK and devices paired for Wi-Fi are used as they are. What changes:
 Each [release](https://github.com/haksolot/compote/releases) has an archive for Windows x86_64, one
 for Linux x86_64 and one for Linux aarch64 (arm64), and their `SHA256SUMS`. The Linux ones run on
 any distribution with glibc 2.35 or later, such as Ubuntu 22.04. An archive holds `compote`,
-`compote-device`, which `compote doctor` uses to look at the iPhone, and the licences. Unpack it
-where you like, and keep the two programs together.
+`compote-adi`, which it needs to log in to Apple and to sign, `compote-device`, which
+`compote doctor` uses to look at the iPhone, and the licences. Unpack it where you like, and keep the
+three programs together. `compote-adi-<version>-source.tar.gz` is the source of `compote-adi`, which
+its licence, the GPL version 2, asks for: you don't need it.
 
 The programs are not signed: Windows may show a SmartScreen warning for an archive downloaded with a
 browser.

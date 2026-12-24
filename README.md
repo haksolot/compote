@@ -117,8 +117,8 @@ order, `ank find --status open` what remains, and `ank tui` browses everything.
 - [xtool](https://github.com/xtool-org/xtool) by Kabir Oberai and contributors. Its full
   git history is kept under `swift/`.
 - [swift-anisette](https://github.com/KishanBagaria/swift-anisette) by Kishan Bagaria, ported to
-  Rust in `rust/crates/compote-anisette`, and [Unicorn](https://www.unicorn-engine.org/), which it
-  runs on.
+  Rust in `rust/crates/compote-anisette` and `rust/crates/compote-adi`, and
+  [Unicorn](https://www.unicorn-engine.org/), which the second one runs on.
 - [idevice](https://github.com/jkcoxson/idevice) by Jackson Coxson, to install and launch apps,
   stream the system log, pair for Wi-Fi and read crash reports.
 - [isideload](https://github.com/nab138/isideload) and
@@ -131,6 +131,7 @@ Xcode are trademarks of Apple Inc.
 
 ## License
 
-compote's code is under the [MIT licence](LICENSE). The programs in the releases contain Unicorn,
-which is under the GPL version 2, so they are distributed under its terms; each archive has the
-licences of all the libraries in `THIRD-PARTY-LICENSES.txt`.
+compote is under the [MIT licence](LICENSE). `compote-adi`, the separate program that runs Apple's
+login code, contains Unicorn and is under the [GPL version 2](rust/crates/compote-adi/COPYING), like
+it; its complete source is published with each release. Each archive has the licences of all the
+libraries.
