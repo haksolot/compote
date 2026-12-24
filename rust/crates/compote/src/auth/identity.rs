@@ -1,6 +1,6 @@
 //! The "pseudo-device" compote is for Apple: the Anisette identity in `<config>/isideload`,
 //! and the Mac model it was made for, which it keeps for as long as it is used. Apple refuses
-//! some models (-29004): a login never goes on with an identity of another model than today's.
+//! many new identities (-29004), each one for good: a login then goes on with another.
 
 use std::path::{Path, PathBuf};
 
@@ -35,7 +35,7 @@ impl Identity {
         Ok(identity)
     }
 
-    fn exists(&self) -> bool {
+    pub fn exists(&self) -> bool {
         self.directory.join(STATE).is_file()
     }
 
@@ -45,11 +45,6 @@ impl Identity {
             Err(_) if self.exists() => FORMER_MODEL.to_owned(),
             Err(_) => MODEL.to_owned(),
         }
-    }
-
-    /// Whether a login can go on with it, without a two-factor code.
-    pub fn fits_a_login(&self) -> bool {
-        self.exists() && self.model() == MODEL
     }
 
     /// Where isideload keeps it. The model is written first: a state alone is of the former one.
@@ -105,12 +100,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let saved = Identity::saved(dir.path());
         assert_eq!(saved.model(), MODEL);
-        assert!(!saved.fits_a_login());
+        assert!(!saved.exists());
 
         // One of a compote that wrote no model.
         write_private(&saved.directory.join(STATE), b"former").unwrap();
         assert_eq!(saved.model(), FORMER_MODEL);
-        assert!(!saved.fits_a_login());
         saved.storage().unwrap();
         assert_eq!(saved.model(), FORMER_MODEL);
 
@@ -118,7 +112,7 @@ mod tests {
         assert!(!saved.forget().unwrap());
         provision(&saved, b"new");
         assert_eq!(saved.model(), MODEL);
-        assert!(saved.fits_a_login());
+        assert!(saved.exists());
     }
 
     #[test]

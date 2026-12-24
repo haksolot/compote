@@ -3,7 +3,7 @@ import Testing
 
 struct ProvisioningIdentifiersTests {
     // identityID as stored by the auth token: the prefix is its first dash-separated group, uppercased.
-    let identityID = "3f3s2cjarv-1234-5678"
+    let identityID = "teamid1234-1234-5678"
 
     @Test func prefixesAPlainBundleID() {
         #expect(

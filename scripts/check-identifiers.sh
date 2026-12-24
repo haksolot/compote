@@ -34,7 +34,7 @@ TEAMS='
 7bb9bf2a674d37ea313d9dc7a2b03e4fd8d19888619086d6821b6542742e50f0
 '
 
-TEAM='[0-9A-Z]{10}'
+TEAM='[0-9A-Za-z]{10}'
 UDID='[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}'
 FILES=(':/' ':(top,exclude,glob)rust/crates/*/vendor/**')
 
@@ -70,16 +70,19 @@ while IFS=$'\t' read -r place text; do
   done
 done < <(grep -E "$UDID" <<<"$lines" || true)
 
-# Each distinct one is hashed once: few of them have both letters and digits.
-teams=$(grep -oE "(^|[^0-9A-Za-z])$TEAM([^0-9A-Za-z]|$)" <<<"$lines" | grep -oE "$TEAM" | grep '[0-9]' | grep '[A-Z]' | sort -u || true)
-for team in $teams; do
-  grep -qxF "$(printf %s "$team" | sha256sum | cut -d' ' -f1)" <<<"$TEAMS" || continue
-  while IFS=$'\t' read -r place _; do
-    [[ $# -eq 0 && $place == .ank/* ]] && continue
-    echo "$place: the team ID of a real developer account" >&2
-    found=1
-  done < <(grep -F "$team" <<<"$lines")
-done
+# In capitals or not. Each distinct one is hashed once, if it has both letters and digits.
+while IFS= read -r place; do
+  [[ $# -eq 0 && $place == .ank/* ]] && continue
+  echo "$place: the team ID of a real developer account" >&2
+  found=1
+done < <(TEAMS="$TEAMS" perl -MDigest::SHA=sha256_hex -ne '
+  BEGIN { %team = map { $_ => 1 } split " ", $ENV{TEAMS} }
+  ($place, $text) = split /\t/, $_, 2;
+  while (($text // "") =~ /(?<![0-9A-Za-z])(?=[A-Za-z]*[0-9])(?=[0-9]*[A-Za-z])([0-9A-Za-z]{10})(?![0-9A-Za-z])/g) {
+    $id = uc $1;
+    $real{$id} //= $team{sha256_hex($id)} // 0;
+    if ($real{$id}) { print "$place\n"; last }
+  }' <<<"$lines")
 
 if [ $found = 1 ]; then
   echo "Use 00008030-001A2B3C4D5E802E and TEAMID1234 instead. If a commit not pushed yet holds one, rewrite that commit." >&2
