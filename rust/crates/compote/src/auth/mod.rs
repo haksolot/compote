@@ -5,6 +5,7 @@
 //! from compote-anisette, on this machine (see [`anisette_server`]).
 
 pub mod anisette_server;
+mod identity;
 pub mod token;
 
 use std::collections::BTreeMap;
@@ -14,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
-use compote_anisette::Anisette;
+use compote_anisette::{Anisette, SystemInfo};
 use isideload::SideloadError;
 use isideload::anisette::remote_v3::RemoteV3AnisetteProvider;
 use isideload::anisette::{AnisetteClientInfo, AnisetteDataGenerator};
@@ -31,6 +32,7 @@ use isideload::sideload::cert_identity::CertificateIdentity;
 use isideload::util::storage::SideloadingStorage;
 use rootcause::Report;
 
+use self::identity::Identity;
 use crate::appid::{self, Added, Apple, limits::APP_ID_LIMIT};
 
 pub use token::XcodeToken;
@@ -129,14 +131,15 @@ impl SideloadingStorage for FileStorage {
     }
 }
 
-/// Local Anisette, served to isideload, with its provisioning state kept in `config`.
+/// Local Anisette for one identity, served to isideload.
 struct LocalAnisette {
+    system: SystemInfo,
     client_info: AnisetteClientInfo,
     url: String,
 }
 
 impl LocalAnisette {
-    fn start() -> Result<Self> {
+    fn start(identity: &Identity) -> Result<Self> {
         let anisette = match Anisette::load() {
             Ok(anisette) => anisette,
             Err(_) => {
@@ -159,23 +162,30 @@ impl LocalAnisette {
                 Anisette::load().context("Could not load local Anisette")?
             }
         };
-        let system = anisette.system();
+        let anisette = anisette.with_model(&identity.model());
+        let system = anisette.system().clone();
         let client_info = AnisetteClientInfo {
             client_info: system.client_info(),
             user_agent: system.akd_user_agent(),
         };
         let url = anisette_server::start(anisette)?;
-        Ok(Self { client_info, url })
+        Ok(Self {
+            system,
+            client_info,
+            url,
+        })
     }
 
-    fn provider(&self, config: &Path) -> Result<RemoteV3AnisetteProvider> {
-        Ok(RemoteV3AnisetteProvider::new(
-            &self.url,
-            Box::new(FileStorage::new(config)),
-            "0".to_string(),
+    fn provider(&self, identity: &Identity) -> Result<RemoteV3AnisetteProvider> {
+        Ok(
+            RemoteV3AnisetteProvider::new(
+                &self.url,
+                Box::new(identity.storage()?),
+                "0".to_string(),
+            )
+            .map_err(report)?
+            .set_client_info_override(Some(self.client_info.clone())),
         )
-        .map_err(report)?
-        .set_client_info_override(Some(self.client_info.clone())))
     }
 }
 
@@ -183,14 +193,15 @@ impl LocalAnisette {
 /// one-time password and machine ID of the provisioned identity (provisioned first if needed),
 /// with the device headers compote-anisette describes the Mac with.
 pub async fn anisette_headers(config: &Path) -> Result<BTreeMap<String, String>> {
-    let anisette = LocalAnisette::start()?;
+    let identity = Identity::saved(config);
+    let anisette = LocalAnisette::start(&identity)?;
     let grandslam = Arc::new(
         GrandSlam::new(anisette.client_info.clone(), false, None)
             .await
             .map_err(report)?,
     );
     let mut generator = AnisetteDataGenerator::new(Arc::new(tokio::sync::RwLock::new(
-        anisette.provider(config)?,
+        anisette.provider(&identity)?,
     )));
     let data = generator
         .get_anisette_data(grandslam)
@@ -204,7 +215,7 @@ pub async fn anisette_headers(config: &Path) -> Result<BTreeMap<String, String>>
         .context("The Anisette data has no device ID")?;
     merge_device_headers(
         &mut headers,
-        compote_anisette::device_headers(identifier, compote_anisette::SystemInfo::current()),
+        compote_anisette::device_headers(identifier, &anisette.system),
     );
     Ok(headers)
 }
@@ -236,9 +247,7 @@ fn parse_uuid(text: &str) -> Option<[u8; 16]> {
 /// the next login provisions a new device and asks for two-factor authentication again, as
 /// Swift's `auth logout --reset-2fa`. `false` when there was none.
 pub fn forget_device(config: &Path) -> Result<bool> {
-    FileStorage::new(config)
-        .delete(isideload::anisette::remote_v3::ANISETTE_STATE_KEY)
-        .map_err(report)
+    Identity::saved(config).forget()
 }
 
 pub fn runtime() -> Result<tokio::runtime::Runtime> {
@@ -295,7 +304,12 @@ where
     F: Fn(TwoFactorCallbackParams) -> Fut + Send + Sync + Clone + 'static,
     Fut: Future<Output = Result<TwoFactorCallbackResponse, Report>> + Send + 'static,
 {
-    let anisette = LocalAnisette::start()?;
+    let mut identity = Identity::saved(config);
+    let mut may_renew = identity.fits_a_login();
+    if !may_renew {
+        identity = Identity::new(config)?;
+    }
+    let anisette = LocalAnisette::start(&identity)?;
     let mut attempt = 0;
     let mut account = loop {
         attempt += 1;
@@ -309,7 +323,7 @@ where
             }
         };
         let mut account = AppleAccount::builder(apple_id)
-            .anisette_provider(anisette.provider(config)?)
+            .anisette_provider(anisette.provider(&identity)?)
             .build()
             .await
             .map_err(report)?;
@@ -320,6 +334,13 @@ where
                 if attempt < 5 && !challenged.load(Ordering::SeqCst) && is_transient(&text) {
                     eprintln!("Apple's login service is unavailable, retrying ({attempt}/5)...");
                     tokio::time::sleep(std::time::Duration::from_secs(attempt * 2)).await;
+                    continue;
+                }
+                // Apple may refuse the identity alone, before it looks at the password.
+                if may_renew && mismatch(&error) {
+                    eprintln!("Apple refuses the device compote was: logging in as a new one.");
+                    may_renew = false;
+                    identity = Identity::new(config)?;
                     continue;
                 }
                 return Err(match mismatch(&error) {
@@ -354,6 +375,7 @@ where
         app_token.expiry,
         &team.team_id,
     );
+    identity.keep(config)?;
     Ok((token, team))
 }
 
@@ -370,14 +392,15 @@ impl Developer {
         if token.is_expired() {
             bail!("Your login has expired. Log in again with `compote auth login`.");
         }
-        let anisette = LocalAnisette::start()?;
+        let identity = Identity::saved(config);
+        let anisette = LocalAnisette::start(&identity)?;
         let grandslam = Arc::new(
             GrandSlam::new(anisette.client_info.clone(), false, None)
                 .await
                 .map_err(report)?,
         );
         let generator = AnisetteDataGenerator::new(Arc::new(tokio::sync::RwLock::new(
-            anisette.provider(config)?,
+            anisette.provider(&identity)?,
         )));
         let app_token = AppToken {
             token: token.token.clone(),
@@ -617,7 +640,7 @@ mod tests {
         ]);
         merge_device_headers(
             &mut headers,
-            compote_anisette::device_headers([0; 16], compote_anisette::SystemInfo::current()),
+            compote_anisette::device_headers([0; 16], SystemInfo::current()),
         );
         assert_eq!(
             headers.keys().collect::<Vec<_>>(),

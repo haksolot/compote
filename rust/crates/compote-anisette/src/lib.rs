@@ -42,7 +42,7 @@ pub use assets::{
 pub use error::{Error, Result};
 pub use headers::{Headers, device_headers, format_uuid};
 pub use install::{InstallReport, install_assets};
-pub use profile::{PinnedAsset, SystemInfo};
+pub use profile::{FORMER_MODEL, MODEL, PinnedAsset, SystemInfo};
 
 use profile::Profile;
 use runtime::AdiRuntime;
@@ -79,6 +79,16 @@ impl Anisette {
         Ok(Self {
             profile: Arc::new(Profile::load(&assets)?),
         })
+    }
+
+    /// The same virtual Mac as another `model`: what Apple gave an identity goes with the model
+    /// it was made for.
+    pub fn with_model(self, model: &str) -> Self {
+        let mut profile = Arc::unwrap_or_clone(self.profile);
+        profile.system.model = model.to_owned();
+        Self {
+            profile: Arc::new(profile),
+        }
     }
 
     /// Where the pinned build's assets live under `anisette_directory`.
