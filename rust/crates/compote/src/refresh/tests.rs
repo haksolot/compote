@@ -196,6 +196,7 @@ impl World {
             executable: Some(name.into()),
             team: TEAM.into(),
             bundles,
+            watches: Vec::new(),
             reused: false,
             ends,
             copy: None,
@@ -460,6 +461,35 @@ fn a_missing_app_id_is_not_registered() {
     );
     assert!(!world.calls().contains(&"profile dev.a.Hello".to_owned()));
     assert_eq!(world.ends(PHONE, "dev.a.Other"), Some(NOW + 7 * DAY));
+}
+
+/// The watch app needs a profile for the watch, which the others do not.
+#[test]
+fn the_profile_of_a_watch_app_must_be_for_the_watch() {
+    const WATCH: &str = "the-UDID-of-the-watch";
+    for (listed, expected) in [(false, Outcome::Incomplete), (true, Outcome::Done)] {
+        let mut world = World::new();
+        let mut app = world.install(PHONE, "dev.you.Hello", &[], NOW + HOUR);
+        let copy = world.store().copy(&app).unwrap();
+        let source = world.dir.path().join("again.app");
+        crate::sdk::extract::copy_tree(&copy, &source).unwrap();
+        let identifier = id("dev.you.Hello.watchkitapp");
+        write_info(&source.join("Watch/W.app"), &identifier, "W");
+        world.apple().ids.push(made("dev.you.Hello.watchkitapp"));
+        app.bundles.push(SignedBundle {
+            path: "Watch/W.app".into(),
+            identifier,
+        });
+        app.watches = vec![WATCH.into()];
+        world.store().remember(app, &source).unwrap();
+        if listed {
+            world.apple().devices.push(WATCH.into());
+        }
+        let (outcome, text) = world.run(&[]);
+        assert_eq!(outcome, expected, "{text}");
+        assert_eq!(text.contains("no longer for its Apple Watch"), !listed);
+        assert_eq!(world.calls().contains(&"sign".to_owned()), listed);
+    }
 }
 
 #[test]

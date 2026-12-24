@@ -26,6 +26,9 @@ pub struct Installed {
     pub team: String,
     /// The app first, then its extensions.
     pub bundles: Vec<SignedBundle>,
+    /// The UDIDs of the Apple Watches its watch app is signed for.
+    #[serde(default)]
+    pub watches: Vec<String>,
     /// Whether the App IDs were made for another app.
     pub reused: bool,
     /// When the first of its profiles ends, in seconds since 1970.

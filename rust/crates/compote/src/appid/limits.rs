@@ -14,6 +14,14 @@ const FREE_APPS: usize = 3;
 /// App IDs a free account may make in 7 days.
 const FREE_APP_IDS: u64 = 10;
 
+/// What is known of watch apps signed by a free account (TASK-2cfa, on watchOS 10.6.2).
+pub const FREE_WATCH_APPS: &str = "This account looks like a free one. watchOS 10.6.2 refused a watch app signed by a free account when it came through the iPhone (MIInstallerErrorDomain 111): expect the app on the iPhone, and maybe not on the watch.";
+
+/// Whether the account is a free one: only its count of App IDs tells.
+pub fn free(account: &ListAppIdsResponse) -> bool {
+    account.max_quantity.is_some_and(|max| max <= FREE_APP_IDS)
+}
+
 /// Whether Apple's count says there is room for some of the `needed` new App IDs and not for
 /// all. With no room at all, or no count, Apple's answer to the first one tells, and registers
 /// nothing if it is a refusal.
@@ -90,16 +98,14 @@ fn signed_here<'a>(installed: &'a [App], team: &str, except: &str) -> Vec<&'a st
 }
 
 /// Says that the device already has the apps a free account may have on it, when installing
-/// `target` would add one. Only Apple's count of App IDs tells a free account.
+/// `target` would add one. A watch app doesn't count.
 pub fn device_full(
     account: &ListAppIdsResponse,
     request: &Request<'_>,
     target: &str,
 ) -> Option<String> {
     let installed = request.installed()?;
-    if account.max_quantity.is_none_or(|max| max > FREE_APP_IDS)
-        || installed.iter().any(|app| app.bundle_id == target)
-    {
+    if !free(account) || installed.iter().any(|app| app.bundle_id == target) {
         return None;
     }
     let ours = signed_here(installed, request.team, target);

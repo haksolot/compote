@@ -9,6 +9,7 @@ pub struct FakeApple {
     pub account: ListAppIdsResponse,
     pub room: usize,
     pub added: Vec<String>,
+    pub devices: Vec<String>,
 }
 
 impl Apple for FakeApple {
@@ -25,6 +26,15 @@ impl Apple for FakeApple {
         let mut id = made(short(identifier));
         id.name = name.to_owned();
         Ok(Added::Made(id))
+    }
+
+    async fn devices(&mut self) -> Result<Vec<String>> {
+        Ok(self.devices.clone())
+    }
+
+    async fn register(&mut self, udid: &str, name: &str) -> Result<()> {
+        self.devices.push(format!("{udid} {name}"));
+        Ok(())
     }
 }
 
@@ -79,6 +89,7 @@ pub fn apple(ids: &[&str], quota: Option<(u64, i64)>, room: usize) -> FakeApple 
         },
         room,
         added: Vec::new(),
+        devices: Vec::new(),
     }
 }
 
@@ -108,7 +119,158 @@ pub fn phone(ids: &[&str]) -> Destination {
                 })
                 .collect(),
         ),
+        watches: None,
     }
+}
+
+/// An app with a watch app, and a phone with a watch.
+fn with_watch() -> (Vec<Bundle>, Destination) {
+    let mut bundles = app(&["dev.you.Hello", "dev.you.Hello.watchkitapp"]);
+    bundles[1].path = "Watch/HelloWatch.app".into();
+    let watch = Watch {
+        udid: WATCH.into(),
+        name: Some("My Watch".into()),
+        model: None,
+        version: None,
+    };
+    let phone = Destination {
+        watches: Some(vec![watch]),
+        ..phone(&[])
+    };
+    (bundles, phone)
+}
+
+const WATCH: &str = "the-UDID-of-the-watch";
+
+/// What is said before the first registration, and what is registered.
+async fn registering(
+    apple: &mut FakeApple,
+    request: &Request<'_>,
+) -> Result<(String, Vec<String>)> {
+    let dir = tempfile::tempdir()?;
+    let mut person = FakePerson::default();
+    let choices = Choices::load(dir.path())?;
+    apple.devices.clear();
+    register_devices(apple, &mut person, &choices, request).await?;
+    assert!(apple.added.is_empty());
+    Ok((person.seen, apple.devices.clone()))
+}
+
+#[tokio::test]
+async fn the_watch_is_registered_once_it_was_said() {
+    let (bundles, phone) = with_watch();
+    let request = request(&bundles, Some(&phone));
+    let mut apple = apple(&["dev.you.Hello"], Some((10, 4)), 5);
+    let (said, devices) = registering(&mut apple, &request).await.unwrap();
+    assert_eq!(
+        devices,
+        [
+            format!("{} iPhone", phone.udid),
+            format!("{WATCH} My Watch")
+        ]
+    );
+    let (before, _) = said.split_once("Registering").unwrap();
+    for line in [
+        "the device iPhone: would be registered",
+        "the Apple Watch My Watch: would be registered",
+        "  dev.you.Hello: registered already",
+        "  dev.you.Hello.watchkitapp: would be new",
+        "it can make 4 more, of 10",
+        // A free account, as its count says.
+        "MIInstallerErrorDomain 111",
+    ] {
+        assert!(before.contains(line), "{line}: {before}");
+    }
+    for secret in [TEAM, WATCH, &phone.udid] {
+        assert!(!said.contains(secret), "{said}");
+    }
+
+    let known = [phone.udid.clone(), WATCH.to_lowercase()];
+    let paid = ListAppIdsResponse {
+        max_quantity: None,
+        ..apple.account.clone()
+    };
+    let lines = watch_lines(&paid, &known, &request).join(
+        "
+",
+    );
+    assert!(!lines.contains("would be registered"), "{lines}");
+    assert!(!lines.contains("free"), "{lines}");
+}
+
+#[tokio::test]
+async fn an_app_without_a_watch_app_registers_the_device_alone() {
+    let (bundles, phone) = with_watch();
+    let alone = Destination {
+        watches: None,
+        ..phone
+    };
+    let request = request(&bundles[..1], Some(&alone));
+    let mut apple = apple(&[], None, 5);
+    let (said, devices) = registering(&mut apple, &request).await.unwrap();
+    assert_eq!(devices, [format!("{} iPhone", alone.udid)]);
+    assert_eq!(
+        said,
+        "Registering the device iPhone...
+"
+    );
+}
+
+/// An `.ipa` may hold a watch app, and the iPhone have no watch.
+#[tokio::test]
+async fn no_watch_is_said_and_refuses_nothing() {
+    let (bundles, phone) = with_watch();
+    let without = Destination {
+        watches: Some(Vec::new()),
+        ..phone
+    };
+    let request = request(&bundles, Some(&without));
+    let mut apple = apple(&[], None, 5);
+    let (said, devices) = registering(&mut apple, &request).await.unwrap();
+    assert_eq!(devices.len(), 1);
+    assert!(said.contains("none is paired with this device"), "{said}");
+}
+
+/// At the limit of the account, an App ID with another one under it takes the app and its
+/// watch app; one that can't be used stops before a device is registered.
+#[tokio::test]
+async fn a_watch_app_reuses_app_ids() {
+    let (bundles, phone) = with_watch();
+    let mut apple = apple(
+        &["dev.Old", "dev.Old.Widget", "dev.Alone"],
+        Some((10, 0)),
+        0,
+    );
+    let request = request(&bundles, Some(&phone));
+    let text = plan(
+        &apple.account,
+        &Choices::load(Path::new("none")).unwrap(),
+        &request,
+    );
+    assert!(
+        text.contains("its watch app dev.you.Hello.watchkitapp as dev.Old.Widget"),
+        "{text}"
+    );
+    assert!(!text.contains("[2]"), "{text}");
+
+    let args = under("dev.Old");
+    let reusing = Request {
+        args: &args,
+        ..request
+    };
+    let (said, _) = registering(&mut apple, &reusing).await.unwrap();
+    assert!(!said.contains("would be new"), "{said}");
+    let mut person = FakePerson::default();
+    let placement = place_new(&mut apple, &mut person, &reusing).await.unwrap();
+    assert_eq!(names(&placement), ["dev.Old", "dev.Old.Widget"]);
+
+    let args = under("dev.Missing");
+    let missing = Request {
+        args: &args,
+        ..reusing
+    };
+    registering(&mut apple, &missing).await.unwrap_err();
+    assert!(apple.devices.is_empty());
 }
 
 fn request<'a>(bundles: &'a [Bundle], destination: Option<&'a Destination>) -> Request<'a> {
@@ -563,6 +725,7 @@ async fn an_app_on_the_device_is_replaced_only_on_a_yes() {
             bundle_id: old.clone(),
             executable: None,
         }]),
+        watches: None,
     };
     let elsewhere = Request {
         args: &args,
@@ -600,12 +763,16 @@ async fn an_app_on_the_device_is_replaced_only_on_a_yes() {
 
 #[test]
 fn errors_don_t_show_the_account_nor_the_device() {
-    let private = Private::of(TEAM, "you@example.com", Some("00008030-001A2B3C4D5E802E"));
-    let error = anyhow::anyhow!("team ABCDE12345, you@example.com")
+    let private = Private::of(
+        TEAM,
+        "you@example.com",
+        &["00008030-001A2B3C4D5E802E", WATCH],
+    );
+    let error = anyhow::anyhow!("team ABCDE12345, you@example.com, {WATCH}")
         .context("XTL-ABCDE12345.dev.you.Hello on 00008030-001A2B3C4D5E802E");
     assert_eq!(
         private.hide(error).to_string(),
-        "dev.you.Hello on <udid>: team <team>, <Apple ID>"
+        "dev.you.Hello on <udid>: team <team>, <Apple ID>, <udid>"
     );
     assert!(private.hide(Refused("no".into()).into()).is::<Refused>());
 }

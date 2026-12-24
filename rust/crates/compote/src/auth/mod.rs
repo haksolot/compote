@@ -424,14 +424,6 @@ impl Developer {
         })
     }
 
-    /// Registers the device for development, if it is not already.
-    pub async fn register_device(&mut self, udid: &str, name: &str) -> Result<()> {
-        self.session
-            .ensure_device_registered(&self.team, name, udid, DeveloperDeviceType::Ios)
-            .await
-            .map_err(report)
-    }
-
     /// The development certificate and its key: the one this machine made before if Apple
     /// still has it, else a new one. At the team's certificate limit, `revoke` picks which
     /// certificates to revoke (their serial numbers), or `None` to stop.
@@ -465,7 +457,25 @@ impl Developer {
     }
 }
 
+/// Everything is asked for iOS, for a watch too: Apple took a watch as a device of the iOS
+/// platform, and signs watch apps with iOS profiles (TASK-2cfa).
 impl Apple for Developer {
+    async fn devices(&mut self) -> Result<Vec<String>> {
+        let devices = self
+            .session
+            .list_devices(&self.team, DeveloperDeviceType::Ios)
+            .await
+            .map_err(report)?;
+        Ok(devices.into_iter().map(|d| d.device_number).collect())
+    }
+
+    async fn register(&mut self, udid: &str, name: &str) -> Result<()> {
+        self.session
+            .ensure_device_registered(&self.team, name, udid, DeveloperDeviceType::Ios)
+            .await
+            .map_err(report)
+    }
+
     async fn list(&mut self) -> Result<ListAppIdsResponse> {
         self.session
             .list_app_ids(&self.team, DeveloperDeviceType::Ios)

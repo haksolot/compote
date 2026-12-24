@@ -9,7 +9,7 @@ use clap::{Args, Subcommand};
 use compote_device::store::WifiStatus;
 
 use super::{ConnectionArgs, connect, run, select, target};
-use crate::appid::{Destination, cli::AppIdArgs};
+use crate::appid::{self, Destination, cli::AppIdArgs};
 use crate::devsign;
 
 // MARK: - install
@@ -54,14 +54,20 @@ pub fn install(args: InstallArgs) -> Result<bool> {
 
     let staging = Staging::new()?;
     let app = staging.app_from(&source)?;
-    let installed = {
+    let watch = appid::has_watch(&appid::bundles(&app)?);
+    let (installed, watches) = {
         let (device, config) = (device.clone(), config.clone());
-        run(move || async move { connect(&device, &config).await?.apps().await })?
+        run(move || async move {
+            let mut link = connect(&device, &config).await?;
+            let installed = link.apps().await?;
+            anyhow::Ok((installed, super::watches(&mut link, watch).await?))
+        })?
     };
     let destination = Destination {
         udid: device.udid.clone(),
         name: device.name.clone(),
         installed: Some(installed),
+        watches,
     };
     let signer = devsign::sign(&app, destination, &args.app_ids)?;
 
@@ -76,6 +82,7 @@ pub fn install(args: InstallArgs) -> Result<bool> {
         Ok(()) => {
             signer.installed(&app);
             println!("\nSuccessfully installed!");
+            signer.say_watch();
             if args.keep_ipa {
                 super::fetch::keep(&app, args.symbols.as_deref(), device, config)
                     .context("The app is installed, but its .ipa was not kept on the device")?;

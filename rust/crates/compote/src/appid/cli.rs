@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
-use super::{Apple, Destination, Private, Request, bundles, plan, short, store::Choices};
+use super::{
+    Apple, Destination, Private, Request, bundles, has_watch, plan, short, store::Choices,
+    watch_lines,
+};
 use crate::auth::{self, Developer};
 use crate::device::{self, ConnectionArgs};
 
@@ -30,7 +33,7 @@ pub enum AppIdCommand {
     /// Say which App IDs signing an app would use, changing nothing
     ///
     /// Reads the App IDs of your account and the apps on the device. Says which App IDs the
-    /// app and its extensions need, which would be new, and which of those that compote made
+    /// app, its extensions and its watch app need, which would be new, and which of those that compote made
     /// before could be used instead. Nothing is registered, signed or installed.
     Plan(PlanArgs),
     /// List the apps you chose another App ID for
@@ -100,28 +103,41 @@ fn print_plan(args: PlanArgs) -> Result<()> {
         true => None,
         false => {
             let config = compote_device::default_config_dir()?;
+            let watch = has_watch(&bundles);
             Some(device::run(move || async move {
                 let target = device::target(&args.connection, &config).await?;
-                let installed = device::connect(&target, &config).await?.apps().await?;
+                let mut link = device::connect(&target, &config).await?;
+                let installed = link.apps().await?;
+                let watches = device::watches(&mut link, watch).await?;
                 Ok(Destination {
                     udid: target.udid,
                     name: target.name,
                     installed: Some(installed),
+                    watches,
                 })
             })?)
         }
     };
-    let private = Private::new(&token, destination.as_ref().map(|d| d.udid.as_str()));
+    let udids = destination.as_ref().map(Destination::udids);
+    let private = Private::new(&token, &udids.unwrap_or_default());
     let text = auth::runtime()?.block_on(async {
         let mut developer = Developer::restore(&config, &token).await?;
         let account = developer.list().await?;
+        let devices = match has_watch(&bundles) {
+            true => Some(developer.devices().await?),
+            false => None,
+        };
         let request = Request {
             team: &developer.team.team_id,
             bundles: &bundles,
             destination: destination.as_ref(),
             args: &AppIdArgs::default(),
         };
-        anyhow::Ok(plan(&account, &choices, &request))
+        let mut lines = devices.map_or_else(Vec::new, |devices| {
+            watch_lines(&account, &devices, &request)
+        });
+        lines.push(plan(&account, &choices, &request));
+        anyhow::Ok(lines.join("\n"))
     });
     let text = text.map_err(|error| private.hide(error))?;
     println!("{text}");
