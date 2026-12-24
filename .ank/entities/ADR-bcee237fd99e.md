@@ -5,7 +5,7 @@ slug: a-watch-app-ships-inside-an-ios-app-and-reaches
 title: A watch app ships inside an iOS app and reaches the watch through the paired iPhone
 created: 2026-12-19T10:25:42Z
 author: haksolot@omarchy
-status: accepted
+status: superseded
 scope:
   - rust/crates/compote/**
   - rust/crates/compote-device/**
@@ -17,7 +17,7 @@ verified:
   - by: haksolot@omarchy
     at: 2026-12-19T10:29:30Z
 schema: 4
-version: 2
+version: 3
 ---
 
 ## Context
