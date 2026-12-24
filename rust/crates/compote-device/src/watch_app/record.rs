@@ -1,16 +1,16 @@
-//! The probe's own identity for the watch, in one file that only the user can read. It is never
-//! given to usbmuxd, and the iPhone's record is never read for it.
+//! compote's own identity for one watch, with its other credentials: a file in the watch's
+//! folder that only the user can read. It is never given to usbmuxd, and the iPhone's record
+//! is never read for it.
 
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
     str::FromStr,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, anyhow, bail};
-use compote_device::idevice::pairing_file::PairingFile;
+use anyhow::{Context, Result, anyhow};
+use idevice::pairing_file::PairingFile;
 use plist::{Dictionary, Value};
 use rsa::{
     RsaPrivateKey, RsaPublicKey,
@@ -27,35 +27,42 @@ use x509_cert::{
     time::{Time, Validity},
 };
 
-const FILE: &str = "watch-probe-record.plist";
+use crate::store;
 
-#[derive(Debug)]
+pub type Key = RsaPrivateKey;
+
+/// Holds a private key: it has no Debug, so that it can't end up in a message.
 pub struct Record {
-    path: PathBuf,
+    config: PathBuf,
+    udid: String,
     fields: Dictionary,
 }
 
-pub fn new_key() -> Result<RsaPrivateKey> {
+pub fn new_key() -> Result<Key> {
     Ok(RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048)?)
 }
 
 impl Record {
-    pub fn exists(directory: &Path) -> bool {
-        directory.join(FILE).exists()
-    }
-
-    pub fn load(directory: &Path) -> Result<Self> {
-        let path = directory.join(FILE);
-        let fields = plist::from_file(&path)
-            .with_context(|| format!("reading {}: run `pair` first", path.display()))?;
-        Ok(Record { path, fields })
+    /// The record of the watch `udid`, if compote has one.
+    pub fn load(config: &Path, udid: &str) -> Result<Option<Self>> {
+        let path = store::watch_pairing_path(config, udid);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let fields =
+            plist::from_file(&path).with_context(|| format!("reading {}", path.display()))?;
+        Ok(Some(Record {
+            config: config.to_owned(),
+            udid: udid.to_owned(),
+            fields,
+        }))
     }
 
     /// A new identity made with `key` for the watch `udid`, not saved yet.
     pub fn new(
-        directory: &Path,
+        config: &Path,
         udid: &str,
-        key: &RsaPrivateKey,
+        key: &Key,
         device_key: &[u8],
         wifi: &str,
     ) -> Result<Self> {
@@ -80,24 +87,13 @@ impl Record {
             ("RootPrivateKey", Value::Data(private)),
         ];
         Ok(Record {
-            path: directory.join(FILE),
+            config: config.to_owned(),
+            udid: udid.to_owned(),
             fields: fields
                 .into_iter()
                 .map(|(key, value)| (key.to_string(), value))
                 .collect(),
         })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Fails unless the record was made for the watch `udid`.
-    pub fn check_watch(&self, udid: &str) -> Result<()> {
-        if self.fields.get("UDID").and_then(|u| u.as_string()) != Some(udid) {
-            bail!("{} was made for another watch", self.path.display());
-        }
-        Ok(())
     }
 
     /// The fields `keys`, for a request.
@@ -117,33 +113,16 @@ impl Record {
         Ok(PairingFile::from_bytes(&bytes)?)
     }
 
-    /// Writes the file whole, readable by the user alone.
     pub fn save(&self) -> Result<()> {
-        let directory = self.path.parent().context("no directory")?;
-        fs::create_dir_all(directory)?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        plist::to_writer_xml(&mut file, &self.fields)?;
-        file.flush()?;
-        file.persist(&self.path)
-            .with_context(|| format!("saving {}", self.path.display()))?;
-        Ok(())
+        let mut bytes = Vec::new();
+        plist::to_writer_xml(&mut bytes, &self.fields)?;
+        store::save_watch_pairing(&self.config, &self.udid, &bytes).map(drop)
     }
 
     pub fn delete(&self) -> Result<()> {
-        fs::remove_file(&self.path).with_context(|| format!("deleting {}", self.path.display()))
+        let path = store::watch_pairing_path(&self.config, &self.udid);
+        fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))
     }
-}
-
-/// Fails inside a git repository: the record is a private key, and this repository is public.
-pub fn refuse_repository(directory: &Path) -> Result<()> {
-    let directory = std::path::absolute(directory)?;
-    if directory.ancestors().any(|d| d.join(".git").exists()) {
-        bail!(
-            "{} is inside a git repository: choose another directory",
-            directory.display()
-        );
-    }
-    Ok(())
 }
 
 /// The certificate lockdown expects for `public`, signed by `key`: idevice 0.1.68's `make_cert`

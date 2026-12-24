@@ -26,6 +26,7 @@ pub mod text;
 pub mod timing;
 pub mod usb;
 mod usb_stall;
+pub mod watch_app;
 pub mod watches;
 pub mod wifi;
 
@@ -334,6 +335,7 @@ pub async fn usb_device(config: &Path, udid: Option<&str>) -> Result<usb::Attach
     };
     device.provider.ensure_paired().await?;
     mirror::leftover::end_over_usb(config, &device.udid, &device.provider).await;
+    watch_app::end_leftovers(&Link::Usb(device.provider.clone()), config, &device.udid).await;
     Ok(device)
 }
 

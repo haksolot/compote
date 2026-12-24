@@ -11,19 +11,23 @@ use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Error, Result, anyhow};
 use clap::Args;
 use compote_device::{
     Link,
     consent::{Consent, NotAllowed},
     no_events,
+    watch_app::Interrupted,
 };
 
 use crate::appid::{self, Destination, Refused, cli::AppIdArgs};
 use crate::build::{self, BuildOptions};
-use crate::device::{self, AppRunner, ConnectionArgs, RunEnd, Target};
+use crate::device::{self, AppRunner, ConnectionArgs, RunEnd, Target, watch::TrustArgs};
 use crate::devsign::{self, Signer};
 use crate::watch;
 
@@ -35,6 +39,8 @@ pub struct RunArgs {
     xcode: crate::XcodeArgs,
     #[command(flatten)]
     app_ids: AppIdArgs,
+    #[command(flatten)]
+    trust: TrustArgs,
     /// Build with configuration
     #[arg(short, long, value_enum, default_value = "debug")]
     configuration: crate::Configuration,
@@ -64,7 +70,8 @@ pub struct RunArgs {
     simulator: bool,
 }
 
-/// Returns false when the app crashed (without `--watch`).
+/// Returns false when the app crashed (without `--watch`). Fails at the end when the watch app
+/// could not be installed, though the iOS app was launched.
 pub fn run(args: RunArgs) -> Result<bool> {
     if args.simulator {
         return Err(anyhow!(
@@ -83,27 +90,28 @@ pub fn run(args: RunArgs) -> Result<bool> {
     };
     let root = build::Project::discover(Path::new("."), options.environment.as_deref())?.root;
     let root = std::path::absolute(&root)?;
-    let mut session = Session {
-        crash_directory: root.join("compote").join("crashes"),
-        config,
-        args,
-        target: None,
-        consent: None,
-        link: None,
-        signer: None,
-        container: false,
-    };
+    let mut session = Session::new(config, args);
+    session.crash_directory = root.join("compote").join("crashes");
     if session.args.watch {
-        return device::run(move || async move { session.watch(root, options).await });
+        return device::run(move || async move {
+            let done = session.watch(root, options).await?;
+            session.end(done)
+        });
     }
 
     let app = build::build(Path::new("."), &options)?.app;
     device::run(move || async move {
         let bundle_id = session.deploy(app).await?;
-        match session.launch(&bundle_id).await? {
-            Some(console) => Ok(console.await? != RunEnd::Crashed),
-            None => Ok(true),
-        }
+        // Once the watch was used, Ctrl-C no longer ends the program by itself.
+        let launched = tokio::select! {
+            launched = session.launch(&bundle_id) => launched?,
+            () = compote_device::watch_app::interrupted() => return Err(anyhow!("interrupted")),
+        };
+        let done = match launched {
+            Some(console) => console.await? != RunEnd::Crashed,
+            None => true,
+        };
+        session.end(done)
     })
 }
 
@@ -120,29 +128,23 @@ pub async fn install(
             "This app is for the Apple Watch alone, and compote only debugs apps of the iPhone."
         ));
     }
-    let mut session = Session {
-        crash_directory: PathBuf::new(),
-        config: config.to_owned(),
-        args: RunArgs {
-            connection: connection.clone(),
-            xcode: crate::XcodeArgs::default(),
-            app_ids,
-            configuration: crate::Configuration::Debug,
-            verbose: false,
-            environment: None,
-            disable_console: true,
-            enable_console: false,
-            no_launch: false,
-            frameworks: false,
-            watch: false,
-            simulator: false,
-        },
-        target: None,
-        consent: None,
-        link: None,
-        signer: None,
-        container: false,
+    let args = RunArgs {
+        connection: connection.clone(),
+        xcode: crate::XcodeArgs::default(),
+        app_ids,
+        trust: TrustArgs::default(),
+        configuration: crate::Configuration::Debug,
+        verbose: false,
+        environment: None,
+        disable_console: true,
+        enable_console: false,
+        no_launch: false,
+        frameworks: false,
+        watch: false,
+        simulator: false,
     };
+    let mut session = Session::new(config.to_owned(), args);
+    session.to_watch = false;
     let bundle_id = session.deploy(app).await?;
     let consent = session.consent()?;
     session.link().await?;
@@ -167,6 +169,23 @@ struct Session {
     signer: Option<Arc<Signer>>,
     /// The app only carries a watch app: there is nothing to launch on the device.
     container: bool,
+    /// Whether to put the watch app of a free account on the watch: not to debug the iOS app.
+    to_watch: bool,
+    /// Set while the watch is used: it must be left properly, even on Ctrl-C.
+    at_watch: Arc<AtomicBool>,
+    /// Why the last install left the watch app out, said again at the end: the app's console
+    /// comes after it.
+    watch_error: Option<Error>,
+}
+
+/// What the end of the watch's install changes: its failure is kept for the end, and the iOS
+/// app is launched all the same. Fails when compote wasn't allowed to go on, or was asked to end.
+fn after_watch(installed: Result<()>) -> Result<Option<Error>> {
+    match installed {
+        Ok(()) => Ok(None),
+        Err(error) if error.is::<NotAllowed>() || error.is::<Interrupted>() => Err(error),
+        Err(error) => Ok(Some(error)),
+    }
 }
 
 /// What a watch loop waits on.
@@ -179,6 +198,22 @@ enum Event {
 }
 
 impl Session {
+    fn new(config: PathBuf, args: RunArgs) -> Self {
+        Session {
+            config,
+            args,
+            crash_directory: PathBuf::new(),
+            target: None,
+            consent: None,
+            link: None,
+            signer: None,
+            container: false,
+            to_watch: true,
+            at_watch: Arc::default(),
+            watch_error: None,
+        }
+    }
+
     async fn link(&mut self) -> Result<&mut Link> {
         let target = self.target()?.clone();
         if self.link.is_none() {
@@ -200,8 +235,10 @@ impl Session {
     }
 
     /// Signs the built `app` for the device (chosen the first time) and installs it.
-    /// Returns the bundle ID it is installed under.
+    /// Returns the bundle ID it is installed under. A watch app that could not be installed is
+    /// said, and left in `watch_error`.
     async fn deploy(&mut self, app: PathBuf) -> Result<String> {
+        self.watch_error = None;
         if self.target.is_none() {
             let target = device::target(&self.args.connection, &self.config).await?;
             println!("Installing to device: {}", target.describe());
@@ -251,6 +288,27 @@ impl Session {
         }
         eprintln!("\rInstalled.          ");
         signer.say_watch();
+        if self.to_watch
+            && let Some((watch_app, watch)) = signer.for_watch(&app)
+        {
+            let (udid, trust) = (self.target()?.udid.clone(), self.args.trust.clone());
+            let config = self.config.clone();
+            let link = self.link().await?.clone();
+            self.at_watch.store(true, Ordering::Relaxed);
+            let installed =
+                device::watch::install(&link, &config, &udid, &watch_app, watch, &trust).await;
+            self.at_watch.store(false, Ordering::Relaxed);
+            self.watch_error = after_watch(installed)?.map(|error| signer.hide(error));
+            match &self.watch_error {
+                Some(error) => {
+                    eprintln!("\nError: {}", compote_device::describe_error(error));
+                }
+                None => {
+                    let (signer, app) = (signer.clone(), app.clone());
+                    off_runtime(move || signer.installed_on_watch(&app)).await;
+                }
+            }
+        }
         Ok(bundle_id)
     }
 
@@ -286,6 +344,14 @@ impl Session {
         Ok(Some(Box::pin(async move {
             runner.follow(&mut link, &apps).await
         })))
+    }
+
+    /// Ends the command: with the watch's error, when the last install left one.
+    fn end(&mut self, done: bool) -> Result<bool> {
+        match self.watch_error.take() {
+            Some(error) => Err(error),
+            None => Ok(done),
+        }
     }
 
     async fn deploy_and_launch(&mut self, app: PathBuf) -> Result<Option<Console>> {
@@ -363,10 +429,19 @@ impl Session {
             // Installing replaces the running app: stop following it.
             console = None;
             let event = {
-                let deploy = self.deploy_and_launch(app);
+                let at_watch = self.at_watch.clone();
+                let mut deploy = std::pin::pin!(self.deploy_and_launch(app));
                 tokio::select! {
-                    deployed = deploy => Event::Deployed(deployed),
-                    _ = tokio::signal::ctrl_c() => Event::Interrupted,
+                    // First: what is done on the watch hears Ctrl-C too, and fails.
+                    biased;
+                    _ = tokio::signal::ctrl_c() => {
+                        // It ends once the iPhone let go of the watch.
+                        if at_watch.load(Ordering::Relaxed) {
+                            let _ = deploy.await;
+                        }
+                        Event::Interrupted
+                    }
+                    deployed = &mut deploy => Event::Deployed(deployed),
                 }
             };
             match event {
@@ -476,5 +551,34 @@ mod tests {
         })
         .await;
         assert_eq!(answer, 42);
+    }
+
+    #[test]
+    fn a_watch_that_fails_does_not_keep_the_app_from_its_launch() {
+        assert!(after_watch(Ok(())).unwrap().is_none());
+        let kept = after_watch(Err(anyhow!("locked").context("not installed on the watch")));
+        assert_eq!(
+            format!("{:#}", kept.unwrap().unwrap()),
+            "not installed on the watch: locked"
+        );
+        // Nobody to ask, and Ctrl-C: at once.
+        for error in [
+            NotAllowed::new("no terminal".into()).into(),
+            Interrupted.into(),
+        ] {
+            let error: Error = error;
+            assert!(after_watch(Err(error.context("the watch app"))).is_err());
+        }
+    }
+
+    #[test]
+    fn the_watch_s_error_ends_the_command() {
+        let args = Cli::try_parse_from(["t"]).unwrap().args;
+        let mut session = Session::new(PathBuf::new(), args);
+        assert!(!session.end(false).unwrap());
+        session.watch_error = Some(anyhow!("locked"));
+        // Whether the iOS app ended well or not.
+        assert_eq!(session.end(true).unwrap_err().to_string(), "locked");
+        assert!(session.end(true).unwrap());
     }
 }

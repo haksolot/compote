@@ -212,7 +212,7 @@ In its config folder, `~/.config/compote` on Linux and macOS, `%APPDATA%\compote
 | `data/` | Login token, Anisette provisioning state, team data. Readable only by you. |
 | `darwin.xtoolsdk/` | The iOS and watchOS SDKs (~2 GB, or ~7 GB with `--full`). |
 | `installs.json`, `installed/` | The apps compote installed, on which devices and until when they are signed, with a copy of each for [`compote refresh`](commands.md#refreshing-apps). Removed when you uninstall the app. |
-| `devices/<udid>/` | The device's Remote Pairing record, saved by `compote wifi enable`, the address it last answered at over Wi-Fi, and an empty file `used` once you agreed to [work with the device](commands.md#devices-compote-doesnt-know). Readable only by you. |
+| `devices/<udid>/` | The device's Remote Pairing record, saved by `compote wifi enable`, the address it last answered at over Wi-Fi, and an empty file `used` once you agreed to [work with the device](commands.md#devices-compote-doesnt-know). For an Apple Watch, the [trust record](commands.md#a-watch-app-with-a-free-account) with which compote installs apps on it; for its iPhone, `watch-forwards`, the ports to close if compote was cut short. Readable only by you. |
 
 In its cache, `~/.cache/compote` on Linux, `%LOCALAPPDATA%\sh.compote` on Windows and
 `~/Library/Caches/sh.compote` on macOS: Swift, Anisette's files, the developer disk image, the
