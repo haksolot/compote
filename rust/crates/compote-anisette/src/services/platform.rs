@@ -11,6 +11,10 @@ const SC_PHYS_PAGES: i32 = 200;
 
 pub(crate) fn random_bytes(count: usize) -> Result<Vec<u8>> {
     let mut data = vec![0; count];
+    #[cfg(test)]
+    if crate::recorded::random(&mut data) {
+        return Ok(data);
+    }
     getrandom::fill(&mut data).map_err(|e| Error::new(format!("No system randomness: {e}")))?;
     Ok(data)
 }
@@ -230,6 +234,8 @@ impl Services {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
+        #[cfg(test)]
+        let now = crate::recorded::time().unwrap_or(now);
         let seconds = now.as_secs();
         let microseconds = now.subsec_micros().min(999_999);
         let address = self.argument(0)?;

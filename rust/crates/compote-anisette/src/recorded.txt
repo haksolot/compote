@@ -1,0 +1,30 @@
+one-time password, no state, MacBookPro17,1
+  Some(-45061) Apple ADI returned error -45061: this identity is not provisioned; provision it, then request the OTP again
+  1484 calls, SHA-256 120b4fe7dae726aac95a8586f6b95e2b8c4d458e9cc3bac3bfeefa185f9c7dda
+one-time password, no state, MacBookPro13,3
+  Some(-45061) Apple ADI returned error -45061: this identity is not provisioned; provision it, then request the OTP again
+  1484 calls, SHA-256 120b4fe7dae726aac95a8586f6b95e2b8c4d458e9cc3bac3bfeefa185f9c7dda
+one-time password, a state of four bytes, MacBookPro17,1
+  Some(-45061) Apple ADI returned error -45061: this identity is not provisioned; provision it, then request the OTP again
+  1508 calls, SHA-256 a8302266aa080da47bfbd5e983de7eeaed6a71aed30ad149c156225b099c077c
+one-time password, a state of four bytes, MacBookPro13,3
+  Some(-45061) Apple ADI returned error -45061: this identity is not provisioned; provision it, then request the OTP again
+  1508 calls, SHA-256 a8302266aa080da47bfbd5e983de7eeaed6a71aed30ad149c156225b099c077c
+one-time password, a state of 256 bytes, MacBookPro17,1
+  Some(-45061) Apple ADI returned error -45061: this identity is not provisioned; provision it, then request the OTP again
+  1506 calls, SHA-256 d4ccadc9b8e3d930235c53a10a58d82fed34ebc59bed8f4976d522bd165b1911
+one-time password, a state of 256 bytes, MacBookPro13,3
+  Some(-45061) Apple ADI returned error -45061: this identity is not provisioned; provision it, then request the OTP again
+  1506 calls, SHA-256 d4ccadc9b8e3d930235c53a10a58d82fed34ebc59bed8f4976d522bd165b1911
+provisioning, a challenge of 1 bytes
+  Some(-45032) Apple ADI returned error -45032
+  1491 calls, SHA-256 c1472d3c7b3a7c15e341a9e634db28323935b69bd218e5e9b9b6b898c2c94e61
+provisioning, a challenge of 64 bytes
+  Some(-45031) Apple ADI returned error -45031
+  1491 calls, SHA-256 b3b529f2a9c7ec6ad233512837dc15010ce850b0503e45638bbacb228e6ae6b2
+provisioning, a challenge of 256 bytes
+  Some(-45031) Apple ADI returned error -45031
+  1491 calls, SHA-256 eb04e5c4d3c046482f31307275649b736fb8607f802330972b4e19cc5d6fd4f0
+provisioning, a challenge of 1024 bytes
+  Some(-45031) Apple ADI returned error -45031
+  1491 calls, SHA-256 f742b1a4c89469b4e57de6a1543c6379b3213bf476a8adca952f97a528ae1344

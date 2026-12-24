@@ -28,6 +28,8 @@ mod install;
 mod machine;
 mod macho;
 mod profile;
+#[cfg(test)]
+mod recorded;
 mod runtime;
 mod services;
 

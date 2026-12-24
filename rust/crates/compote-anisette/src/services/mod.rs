@@ -262,7 +262,12 @@ impl Services {
             .get(&address)
             .cloned()
             .ok_or_else(|| Error::new("Unknown guest service"))?;
-        self.dispatch(&handler)
+        #[cfg(test)]
+        crate::recorded::call(&handler, &self.engine);
+        let outcome = self.dispatch(&handler);
+        #[cfg(test)]
+        crate::recorded::call("", &self.engine);
+        outcome
     }
 
     pub fn dispatch(&mut self, name: &str) -> Result<Option<Callout>> {
