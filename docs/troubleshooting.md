@@ -42,10 +42,10 @@ fails, wait a few minutes and run `compote auth` again.
 
 ### `-29004`, "possible environment mismatch"
 
-Apple refused the Mac that compote says it is, before checking the password. Since December 2026
-it refuses some Mac models, those that can't run the macOS they claim among them. compote used to
-be one: update it, then run `compote auth login` again. If a current compote is refused too, wait
-a few hours before the next try, as repeated failures may lock your Apple ID. A login that was
+Apple refused the device identity that compote made up to log in, before checking the password.
+Since December 2026 it refuses about half of the new ones, from any tool, and doesn't change its
+answer for one. compote tries up to six by itself. If all are refused, wait a few minutes, then run
+`compote auth login` again. If compote stops at the first refusal, update it. A login that was
 saved before is kept.
 
 ### `HTTP 502 Bad Gateway` from an Anisette server
