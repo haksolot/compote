@@ -174,8 +174,8 @@ fn signs_a_watch_app_before_its_app() {
     let older = watch.join("PlugIns/Older.appex");
     fs::create_dir_all(&older).unwrap();
     let mut universal = UniversalBinaryBuilder::default();
-    universal.add_binary(WATCH_EXECUTABLE.to_vec()).unwrap();
-    universal.add_binary(EXECUTABLE.to_vec()).unwrap();
+    universal.add_binary(WATCH_EXECUTABLE).unwrap();
+    universal.add_binary(EXECUTABLE).unwrap();
     let mut executable = Vec::new();
     universal.write(&mut executable).unwrap();
     fs::write(watch.join("Clock"), &executable).unwrap();
