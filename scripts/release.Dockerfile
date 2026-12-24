@@ -6,7 +6,7 @@ FROM ubuntu:22.04
 
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates curl g++ cmake ninja-build libclang-dev python3 \
+        ca-certificates curl g++ cmake ninja-build pkg-config libclang-dev python3 \
     && rm -rf /var/lib/apt/lists/*
 
 # rustup checks the toolchain it downloads against the hashes of Rust's release.
