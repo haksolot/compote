@@ -1099,6 +1099,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "compote-adi"
+version = "0.0.1"
+dependencies = [
+ "aes 0.8.4",
+ "compote-adi-protocol",
+ "compote-anisette",
+ "getrandom 0.3.4",
+ "sha2 0.10.9",
+ "unicorn-engine",
+ "unicorn-engine-sys",
+]
+
+[[package]]
+name = "compote-adi-protocol"
+version = "0.0.1"
+
+[[package]]
 name = "compote-airdrop"
 version = "0.0.1"
 dependencies = [
@@ -1127,6 +1144,7 @@ version = "0.0.1"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
+ "compote-adi-protocol",
  "ctr 0.9.2",
  "getrandom 0.3.4",
  "hkdf",
@@ -1146,8 +1164,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tungstenite 0.30.0",
- "unicorn-engine",
- "unicorn-engine-sys",
  "ureq",
  "webpki-root-certs",
 ]

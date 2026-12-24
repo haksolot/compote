@@ -207,3 +207,25 @@ impl Engine {
         let _ = self.handle().emu_stop();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Apple's code isn't there on CI: this shows that Unicorn can write and run code on each
+    /// system, which macOS on Apple silicon only allows in its own way.
+    #[test]
+    fn it_runs_arm64_code() {
+        let engine = Engine::new().unwrap();
+        engine.map(0x1000, 0x1000).unwrap();
+        // mov x0, #6; mov x1, #7; mul x0, x0, x1
+        for (index, code) in [0xd280_00c0, 0xd280_00e1, 0x9b01_7c00]
+            .into_iter()
+            .enumerate()
+        {
+            engine.write_u32(0x1000 + 4 * index as u64, code).unwrap();
+        }
+        engine.start(0x1000, 0x100c, 1_000_000).unwrap();
+        assert_eq!(engine.reg(X0).unwrap(), 42);
+    }
+}

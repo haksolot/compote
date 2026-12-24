@@ -44,7 +44,7 @@ downloaded and stored.
 
 ## Quick start
 
-You need Windows 11 or Linux (x86_64 or arm64), an Apple ID, and `Xcode.xip` downloaded from
+You need Windows 11, Linux (x86_64 or arm64) or a Mac with Apple silicon, an Apple ID, and `Xcode.xip` downloaded from
 <https://developer.apple.com/download/all/?q=Xcode>.
 
 On Windows, in PowerShell:
@@ -53,13 +53,13 @@ On Windows, in PowerShell:
 irm https://raw.githubusercontent.com/haksolot/compote/main/scripts/get.ps1 | iex
 ```
 
-On Linux:
+On Linux and macOS:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/haksolot/compote/main/scripts/get.sh | sh
 ```
 
-Then, on both:
+Then, on each:
 
 ```bash
 compote setup      # Swift, access to the iPhone, your Apple ID, the iOS SDK
@@ -103,7 +103,8 @@ What was tried on a real iPhone, with iOS 27.3:
   over Wi-Fi.
 - **Linux**: logging in, and, in WSL2, installing and launching over USB. The rest is built and
   tested there without a device.
-- **macOS**: built and tested without a device. There is no archive: build it from source.
+- **macOS**, on Apple silicon: built and tested without a device. Nobody has tried it on a Mac with
+  an iPhone yet. On a Mac with an Intel processor, build it from source.
 
 Not there yet: completion for iOS APIs in editors, the iOS simulator on macOS, signing with an App
 Store Connect API key, and storyboards, xibs and Core Data models of Xcode projects.
@@ -117,8 +118,8 @@ order, `ank find --status open` what remains, and `ank tui` browses everything.
 - [xtool](https://github.com/xtool-org/xtool) by Kabir Oberai and contributors. Its full
   git history is kept under `swift/`.
 - [swift-anisette](https://github.com/KishanBagaria/swift-anisette) by Kishan Bagaria, ported to
-  Rust in `rust/crates/compote-anisette`, and [Unicorn](https://www.unicorn-engine.org/), which it
-  runs on.
+  Rust in `rust/crates/compote-anisette` and `rust/crates/compote-adi`, and
+  [Unicorn](https://www.unicorn-engine.org/), which the second one runs on.
 - [idevice](https://github.com/jkcoxson/idevice) by Jackson Coxson, to install and launch apps,
   stream the system log, pair for Wi-Fi and read crash reports.
 - [isideload](https://github.com/nab138/isideload) and
@@ -131,6 +132,7 @@ Xcode are trademarks of Apple Inc.
 
 ## License
 
-compote's code is under the [MIT licence](LICENSE). The programs in the releases contain Unicorn,
-which is under the GPL version 2, so they are distributed under its terms; each archive has the
-licences of all the libraries in `THIRD-PARTY-LICENSES.txt`.
+compote is under the [MIT licence](LICENSE). `compote-adi`, the separate program that runs Apple's
+login code, contains Unicorn and is under the [GPL version 2](rust/crates/compote-adi/COPYING), like
+it; its complete source is published with each release. Each archive has the licences of all the
+libraries.

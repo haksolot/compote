@@ -10,17 +10,16 @@ mod xpc;
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use crate::engine::{Engine, Reg, X0};
 use crate::error::{Error, Result, guest_add, guest_align, require};
-use crate::profile::Profile;
+use crate::mac::Mac;
 
 pub(crate) use kernel::IoConnect;
-pub(crate) use platform::random_bytes;
 
 /// Where service stubs and their data live in every guest machine.
-pub(crate) const SERVICES_BASE: u64 = 0x7ff8_8000_0000;
+pub(crate) use compote_adi_protocol::SERVICES_BASE;
 pub(crate) const FAKE_HANDLE: u64 = u64::MAX;
 pub(crate) const STATE_PATH: &str = "/var/db/fpsd/adi/adi.pb";
 
@@ -53,7 +52,7 @@ pub(crate) enum Callout {
 
 pub(crate) struct Services {
     pub engine: Engine,
-    pub profile: Arc<Profile>,
+    pub mac: Rc<Mac>,
     pub pause_run_loop: bool,
     pub paused_at_run_loop: bool,
     pub fault: Option<Error>,
@@ -88,12 +87,12 @@ pub(crate) struct Services {
 }
 
 impl Services {
-    pub fn new(engine: Engine, profile: Arc<Profile>, pause_run_loop: bool) -> Result<Self> {
+    pub fn new(engine: Engine, mac: Rc<Mac>, pause_run_loop: bool) -> Result<Self> {
         engine.map(SERVICES_BASE, 1 << 20)?;
-        let symbols = profile.imports.clone();
+        let symbols = mac.tables.imports.clone().into_iter().collect();
         let mut services = Services {
             engine,
-            profile,
+            mac,
             pause_run_loop,
             paused_at_run_loop: false,
             fault: None,
@@ -262,7 +261,12 @@ impl Services {
             .get(&address)
             .cloned()
             .ok_or_else(|| Error::new("Unknown guest service"))?;
-        self.dispatch(&handler)
+        let host = self.mac.host.clone();
+        let register = |index| self.engine.reg(Reg::X(index)).unwrap_or_default();
+        host.calling(&handler, &register);
+        let outcome = self.dispatch(&handler);
+        host.called(&|index| self.engine.reg(Reg::X(index)).unwrap_or_default());
+        outcome
     }
 
     pub fn dispatch(&mut self, name: &str) -> Result<Option<Callout>> {

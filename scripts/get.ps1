@@ -55,8 +55,8 @@ function Install-Compote {
     # but doesn't delete it: opening it to write tells whether it runs.
     function Move-Installed($to) {
         try {
-            foreach ($file in 'compote.exe', 'compote-device.exe') {
-                [IO.File]::Open((Join-Path $folder $file), 'Open', 'ReadWrite', 'None').Close()
+            foreach ($file in Get-ChildItem -LiteralPath $folder -Filter 'compote*.exe') {
+                [IO.File]::Open($file.FullName, 'Open', 'ReadWrite', 'None').Close()
             }
             [IO.Directory]::Move($folder, $to)
         }

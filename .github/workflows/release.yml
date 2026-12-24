@@ -1,18 +1,60 @@
 name: Release
 
-# Pushing a v* tag builds compote for Linux x86_64 and aarch64 and for Windows x86_64, runs each
-# archive on a system that didn't build it, and publishes them, with their SHA-256 sums, as a
-# GitHub Release.
+# Pushing a v* tag builds compote for Linux x86_64 and aarch64, Windows x86_64 and macOS on Apple
+# silicon, runs each archive on a system that didn't build it, and publishes them, with their
+# SHA-256 sums and the source of compote-adi, as a GitHub Release (docs/releasing.md).
+#
+# Started by hand, it does all of it but publishing: the archives stay with the run for 30 days.
+#
+# Nothing is published until every job has succeeded. When one fails, or no runner was free for it,
+# "Re-run failed jobs" goes on from what the others have built.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version the archives get. Nothing is published.
+        default: v0.0.0-try
+        required: true
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+
 jobs:
+  # The complete source of compote-adi, from which the jobs below build it.
+  source:
+    name: Source of compote-adi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the licences and pack the source
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.95.0
+          python3 -I scripts/licences.py check
+          python3 -I scripts/adi-source.py "$TAG" dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compote-adi-source
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
   linux:
     name: Linux (${{ matrix.arch }})
+    needs: source
     strategy:
       fail-fast: false
       matrix:
@@ -26,6 +68,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: compote-adi-source
+          path: source
+
       - name: Build the build image
         run: docker build -t compote-release -f scripts/release.Dockerfile scripts
 
@@ -33,8 +80,9 @@ jobs:
       - name: Build and package
         run: |
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/tmp/cargo \
+            -e COMPOTE_ADI_SOURCE="/src/$(ls source/*.tar.gz)" \
             -v "$PWD:/src" -w /src compote-release \
-            ./scripts/build-release.sh "$GITHUB_REF_NAME"
+            ./scripts/build-release.sh "$TAG"
 
       # On a bare Ubuntu 22.04, the oldest system the archive supports, without Swift or Rust,
       # installed as get.sh does.
@@ -44,28 +92,29 @@ jobs:
             mkdir /unpacked
             tar -xzf /dist/compote-*-linux-${{ matrix.arch }}.tar.gz -C /unpacked --strip-components=1
             if command -v swift || command -v cargo; then echo "not a clean system"; exit 1; fi
-            COMPOTE_FROM=/unpacked sh /scripts/get.sh
-            compote=$HOME/.local/bin/compote
-            [ "$("$compote" --version)" = "compote $0" ]
-            "$HOME/.local/lib/compote/compote-device" --help >/dev/null
-            # Exit status 1 means problems found, expected here (no Swift, no login); a missing
-            # library or a crash exits otherwise.
-            status=0; "$compote" doctor --no-devices || status=$?
-            [ "$status" -le 1 ]
-          ' "$GITHUB_REF_NAME"
+            sh /scripts/check-installed.sh /unpacked "$0"
+          ' "$TAG"
 
       - uses: actions/upload-artifact@v7
         with:
           name: compote-linux-${{ matrix.arch }}
           path: dist/*.tar.gz
           if-no-files-found: error
+          overwrite: true
+          retention-days: 30
 
   windows:
     name: Windows (x86_64)
+    needs: source
     runs-on: windows-2025
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: compote-adi-source
+          path: source
 
       # Rust, libclang, Python and Visual Studio come with the image. The script fails when a
       # program loads a DLL that isn't part of Windows.
@@ -73,13 +122,16 @@ jobs:
         shell: bash
         run: |
           rustup toolchain install 1.95.0 --profile minimal
-          RUSTUP_TOOLCHAIN=1.95.0 ./scripts/build-release.sh "$GITHUB_REF_NAME"
+          export RUSTUP_TOOLCHAIN=1.95.0 COMPOTE_ADI_SOURCE="$(ls source/*.tar.gz)"
+          ./scripts/build-release.sh "$TAG"
 
       - uses: actions/upload-artifact@v7
         with:
           name: compote-windows-x86_64
           path: dist/*.zip
           if-no-files-found: error
+          overwrite: true
+          retention-days: 30
 
   # Another runner, with nothing of the build, and only Windows' own folders in PATH.
   windows-check:
@@ -101,26 +153,85 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $name = "compote-$($env:GITHUB_REF_NAME.Substring(1))-windows-x86_64"
+          $name = "compote-$($env:TAG.Substring(1))-windows-x86_64"
           Expand-Archive "dist\$name.zip" unpacked
           $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
           $env:COMPOTE_FROM = "unpacked\$name"
           & .\scripts\get.ps1
           $printed = compote --version
-          if ($printed -ne "compote $env:GITHUB_REF_NAME") { throw "compote --version printed $printed" }
+          if ($printed -ne "compote $env:TAG") { throw "compote --version printed $printed" }
           & "$env:LOCALAPPDATA\Programs\compote\compote-device.exe" --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "compote-device exited with $LASTEXITCODE" }
           # 1 means problems found, expected here (no Swift, no login).
-          compote doctor --no-devices
+          $report = compote doctor --no-devices | Out-String
+          $report
           if ($LASTEXITCODE -notin 0, 1) { throw "compote doctor exited with $LASTEXITCODE" }
+          if (-not $report.Contains("compote-adi $env:TAG found")) { throw 'compote does not find compote-adi' }
           exit 0
 
-  release:
-    name: Publish
-    needs: [linux, windows, windows-check]
+  # GitHub has few macOS runners: it gives a job up when none is free for about 15 minutes.
+  macos:
+    name: macOS (aarch64)
+    needs: source
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: compote-adi-source
+          path: source
+
+      # The script fails when a program loads a library of Homebrew, needs a macOS newer than 11, or
+      # has no valid signature.
+      - name: Build and package
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.95.0 COMPOTE_ADI_SOURCE="$(ls source/*.tar.gz)"
+          ./scripts/build-release.sh "$TAG"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compote-macos-aarch64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  # Another runner and another macOS, with Homebrew out of the way.
+  macos-check:
+    name: Run the macOS archive on a clean system
+    needs: macos
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: compote-macos-aarch64
+          path: dist
+
+      - name: Install it and run it
+        run: |
+          sudo mv /opt/homebrew /opt/homebrew-away
+          mkdir unpacked
+          tar -xzf dist/compote-*-macos-aarch64.tar.gz -C unpacked --strip-components=1
+          for program in compote compote-device compote-adi; do
+            codesign --verify --strict --verbose=2 "unpacked/$program"
+          done
+          env -i HOME="$RUNNER_TEMP/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            sh scripts/check-installed.sh unpacked "$TAG"
+
+  # What a release would hold, put together and checked. Nothing here can write to the repository.
+  gather:
+    name: Put the release together
+    needs: [source, linux, windows, windows-check, macos, macos-check]
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+    timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -128,13 +239,52 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Check that nothing is missing
         run: |
           cd dist
-          [ "$(ls compote-*.tar.gz compote-*.zip | wc -l)" -eq 3 ]
-          sha256sum compote-*.tar.gz compote-*.zip > SHA256SUMS
+          version="${TAG#v}"
+          sha256sum "compote-$version-linux-x86_64.tar.gz" "compote-$version-linux-aarch64.tar.gz" \
+            "compote-$version-windows-x86_64.zip" "compote-$version-macos-aarch64.tar.gz" \
+            "compote-adi-$version-source.tar.gz" > SHA256SUMS
           cat SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" compote-*.tar.gz compote-*.zip SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --title "compote ${GITHUB_REF_NAME#v}" --generate-notes
+          [ "$(ls | wc -l)" -eq 6 ]
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: dist
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  publish:
+    name: Publish
+    if: github.event_name == 'push'
+    needs: gather
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist
+
+      # A draft, which only maintainers see, until every file is there: stopped half way, the job
+      # can run again. A release that is out is never changed.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          case "$(gh release view "$TAG" --json isDraft --jq .isDraft || echo none)" in
+            none) gh release create "$TAG" --draft --verify-tag --title "compote ${TAG#v}" --generate-notes ;;
+            true) echo "going on with the draft of a former attempt" ;;
+            *) echo "$TAG is already published"; exit 1 ;;
+          esac
+          gh release upload "$TAG" --clobber ./*
+          [ "$(gh release view "$TAG" --json assets --jq '.assets | length')" -eq 6 ]
+          gh release edit "$TAG" --draft=false --latest

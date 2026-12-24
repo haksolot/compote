@@ -94,7 +94,8 @@ impl Services {
                     return Ok(true);
                 }
                 let size = if descriptor == ICXS_FD {
-                    let bytes = file_bytes(&self.profile.icxs, self.icxs_offset, count as usize)?;
+                    let bytes =
+                        file_bytes(&self.mac.tables.icxs, self.icxs_offset, count as usize)?;
                     self.engine.write(address, bytes)?;
                     bytes.len()
                 } else {

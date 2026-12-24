@@ -1,10 +1,9 @@
-//! Local Anisette: Apple's ADI code, run in Unicorn, makes the `X-Apple-I-MD*` headers
-//! Apple requires on authenticated requests. A port of swift-anisette's Unicorn backend.
+//! Local Anisette: Apple's ADI code makes the `X-Apple-I-MD*` headers Apple requires on
+//! authenticated requests. A port of swift-anisette.
 //!
-//! Apple code runs only inside isolated guest machines; host files, processes and
-//! credentials are never exposed to it. The Apple binaries come from the pinned macOS
-//! restore image, extracted into compote's cache (`<cache>/anisette/<build>`) and
-//! verified against SHA-256 hashes before use.
+//! This crate downloads Apple's binaries from the pinned macOS restore image into compote's
+//! cache (`<cache>/anisette/<build>`), verifies them against SHA-256 hashes before each use and
+//! prepares them. `compote-adi`, a separate program, runs them (see [`check_program`]).
 //!
 //! ```no_run
 //! # fn main() -> compote_anisette::Result<()> {
@@ -18,22 +17,21 @@
 //! # Ok(()) }
 //! ```
 
+mod adi;
 mod apple;
 mod assets;
 mod bytes;
-mod engine;
 mod error;
 mod headers;
 mod install;
-mod machine;
 mod macho;
 mod profile;
-mod runtime;
-mod services;
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use adi::check_program;
 pub use apple::Identity;
 pub use assets::{
     cache_name, compote_cache_directory, default_anisette_directory, pinned_assets, read_assets,
@@ -44,9 +42,16 @@ pub use headers::{Headers, device_headers, format_uuid};
 pub use install::{InstallReport, install_assets};
 pub use profile::{FORMER_MODEL, MODEL, PinnedAsset, SystemInfo};
 
+use compote_adi_protocol::{Reply, Request};
+
+use adi::{Limits, Program};
 use profile::Profile;
-use runtime::AdiRuntime;
-pub(crate) use services::random_bytes as platform_random;
+
+pub(crate) fn platform_random(count: usize) -> Result<Vec<u8>> {
+    let mut data = vec![0; count];
+    getrandom::fill(&mut data).map_err(|e| Error::new(format!("No system randomness: {e}")))?;
+    Ok(data)
+}
 
 /// The verified Apple assets, prepared to run. Loading costs a few seconds:
 /// keep it and open a [`Context`] per operation.
@@ -86,6 +91,7 @@ impl Anisette {
     pub fn with_model(self, model: &str) -> Self {
         let mut profile = Arc::unwrap_or_clone(self.profile);
         profile.system.model = model.to_owned();
+        profile.mac.sysctls = profile.system.sysctls();
         Self {
             profile: Arc::new(profile),
         }
@@ -117,12 +123,40 @@ impl Anisette {
             .map(|i| sha256_hex(&i.data))
     }
 
+    /// What compote-adi is told before it opens an identity.
+    #[doc(hidden)]
+    pub fn preparation(&self) -> impl Iterator<Item = Request<'_>> {
+        std::iter::once(Request::Mac(Cow::Borrowed(&self.profile.mac))).chain(
+            self.profile
+                .images
+                .iter()
+                .map(|image| Request::Image(Cow::Borrowed(image))),
+        )
+    }
+
     /// Starts a virtual Mac for the identity `identifier`, restoring `provisioning_state`
     /// (empty for an identity not provisioned yet).
     pub fn open(&self, identifier: [u8; 16], provisioning_state: &[u8]) -> Result<Context> {
-        Ok(Context {
-            runtime: AdiRuntime::new(identifier, provisioning_state, &self.profile)?,
-        })
+        self.open_in(&adi::locate()?, identifier, provisioning_state)
+    }
+
+    /// [`Anisette::open`] with another compote-adi than the one compote finds.
+    #[doc(hidden)]
+    pub fn open_in(
+        &self,
+        program: &Path,
+        identifier: [u8; 16],
+        provisioning_state: &[u8],
+    ) -> Result<Context> {
+        let mut program = Program::start(program, Limits::default())?;
+        for request in self.preparation() {
+            program.ask(&request)?;
+        }
+        program.ask(&Request::Open {
+            identifier,
+            state: provisioning_state.into(),
+        })?;
+        Ok(Context { program })
     }
 
     /// Provisions a new identity: `exchange` sends the client challenge (`cpim`) to Apple
@@ -133,28 +167,56 @@ impl Anisette {
         server_challenge: &[u8],
         exchange: impl FnOnce(&[u8]) -> Result<(Vec<u8>, Vec<u8>)>,
     ) -> Result<Vec<u8>> {
-        let context = self.open(identifier, &[])?;
-        let (session, client_challenge) = context.runtime.start_provisioning(server_challenge)?;
-        let (ptm, tk) = exchange(&client_challenge)?;
-        context.runtime.end_provisioning(session, &ptm, &tk)
+        self.open(identifier, &[])?
+            .provision(server_challenge, exchange)
     }
 }
 
-/// A running virtual Mac. Not `Send`: keep it on the thread that opened it.
+/// A running virtual Mac, in a process of its own that ends with this value.
 pub struct Context {
-    runtime: AdiRuntime,
+    program: Program,
 }
 
 impl Context {
     /// A new one-time password, and the provisioning state to persist before the next one.
     /// Fails with [`Error::is_not_provisioned`] for an identity not provisioned yet.
-    pub fn request_otp(&self) -> Result<Otp> {
-        let (machine_id, password, provisioning_state) = self.runtime.request_otp()?;
-        Ok(Otp {
-            machine_id,
-            password,
-            provisioning_state,
-        })
+    pub fn request_otp(&mut self) -> Result<Otp> {
+        match self.program.ask(&Request::Otp)? {
+            Reply::Otp {
+                machine_id,
+                password,
+                state,
+            } => Ok(Otp {
+                machine_id,
+                password,
+                provisioning_state: state,
+            }),
+            _ => Err(adi::unexpected()),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn provision(
+        &mut self,
+        server_challenge: &[u8],
+        exchange: impl FnOnce(&[u8]) -> Result<(Vec<u8>, Vec<u8>)>,
+    ) -> Result<Vec<u8>> {
+        let start = Request::Start {
+            challenge: server_challenge.into(),
+        };
+        let Reply::Started { session, answer } = self.program.ask(&start)? else {
+            return Err(adi::unexpected());
+        };
+        let (ptm, tk) = exchange(&answer)?;
+        let end = Request::End {
+            session,
+            ptm: ptm.into(),
+            tk: tk.into(),
+        };
+        match self.program.ask(&end)? {
+            Reply::Ended { state } => Ok(state),
+            _ => Err(adi::unexpected()),
+        }
     }
 }
 

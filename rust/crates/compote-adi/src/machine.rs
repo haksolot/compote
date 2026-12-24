@@ -3,12 +3,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::engine::{Engine, LR, Reg, X0};
 use crate::error::{Error, Result, add_signed, guest_add, guest_align, require};
-use crate::profile::{Configuration, Profile};
+use crate::mac::{Mac, pages};
 use crate::services::{Callout, HEAP_BASE, HEAP_SIZE, Services};
 
 pub(crate) const RETURN_ADDRESS: u64 = 0x1_0000_0000;
@@ -47,7 +46,7 @@ fn required_images(name: &str) -> &'static [&'static str] {
 }
 
 impl Machine {
-    pub fn new(name: &str, profile: &Arc<Profile>, pause_run_loop: bool) -> Result<Rc<Machine>> {
+    pub fn new(name: &str, mac: &Rc<Mac>, pause_run_loop: bool) -> Result<Rc<Machine>> {
         let engine = Engine::new()?;
         for (address, size) in [
             (RETURN_ADDRESS, 4096),
@@ -60,16 +59,17 @@ impl Machine {
         engine.write_return_trap(RETURN_ADDRESS)?;
         let services = Rc::new(RefCell::new(Services::new(
             engine.clone(),
-            profile.clone(),
+            mac.clone(),
             pause_run_loop,
         )?));
         let callouts = Rc::new(RefCell::new(Callouts::default()));
         let required = required_images(name);
         if required.contains(&"AppleMediaServices") {
-            map_shared_cache_tables(&engine, profile)?;
+            map_shared_cache_tables(&engine, mac)?;
         }
-        for image in profile.images.iter().filter(|i| required.contains(&i.name)) {
-            for (start, end) in image.pages()? {
+        for image in required {
+            let image = mac.image(image)?;
+            for (start, end) in pages(image)? {
                 engine.map(start, end - start)?;
             }
             for segment in image.segments.iter().filter(|s| s.length > 0) {
@@ -221,9 +221,7 @@ impl Machine {
                         let pc = self.engine.reg(Reg::Pc)?;
                         let lr = self.engine.reg(LR)?;
                         return Err(Error::new(format!(
-                            "Guest failed at 0x{pc:x} (LR 0x{lr:x}): {error:?}. Retrying will not help; \
-                             the Apple build is {}",
-                            Configuration::get().build.cache_name
+                            "Guest failed at 0x{pc:x} (LR 0x{lr:x}): {error:?}. Retrying will not help"
                         )));
                     }
                     next = self.engine.reg(Reg::Pc)?;
@@ -430,12 +428,10 @@ fn atomic_op(opc: u32, old: u64, value: u64, width: u64, mask: u64) -> u64 {
 }
 
 /// Maps the stubs AppleMediaServices calls through its shared-cache tables.
-fn map_shared_cache_tables(engine: &Engine, profile: &Profile) -> Result<()> {
+fn map_shared_cache_tables(engine: &Engine, mac: &Mac) -> Result<()> {
     let mut mapped = HashSet::new();
-    for (table, functions) in [(&profile.functions, true), (&profile.slots, false)] {
-        let mut entries: Vec<_> = table.iter().collect();
-        entries.sort();
-        for (&address, &target) in entries {
+    for (table, functions) in [(&mac.tables.functions, true), (&mac.tables.slots, false)] {
+        for (&address, &target) in table {
             let last = guest_add(address, if functions { 15 } else { 7 })?;
             for page in [address & !4095, last & !4095] {
                 if mapped.insert(page) {

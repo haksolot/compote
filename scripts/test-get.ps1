@@ -57,7 +57,7 @@ function New-Release([string] $version, [string] $prints = "v$version") {
     $stage = Join-Path $work "stage\$name"
     $download = Join-Path $site "download\v$version"
     [void] (New-Item -ItemType Directory -Force -Path $stage, $download)
-    foreach ($file in 'compote.exe', 'compote-device.exe') { Copy-Item -LiteralPath $fake -Destination (Join-Path $stage $file) }
+    foreach ($file in 'compote.exe', 'compote-device.exe', 'compote-adi.exe') { Copy-Item -LiteralPath $fake -Destination (Join-Path $stage $file) }
     [IO.File]::WriteAllText((Join-Path $stage 'VERSION'), $prints)
     $zip = Join-Path $download "$name.zip"
     [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, 'Optimal', $true)

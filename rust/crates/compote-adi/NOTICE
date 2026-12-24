@@ -1,0 +1,12 @@
+compote-adi runs Apple's ADI code in Unicorn (https://www.unicorn-engine.org), which is under the
+GNU General Public License, version 2: so is this program, see COPYING. compote, which starts it
+as a separate program, is under the MIT licence and links nothing of it.
+
+The code around Unicorn is a Rust port of swift-anisette
+(https://github.com/KishanBagaria/swift-anisette, MIT, see LICENSE.swift-anisette). The guest
+service aliases in src/services/aliases.rs are adapted from ipatool
+b352566155a667d8aaeabaa7ecec4966080f92ab (MIT, see LICENSE.ipatool).
+
+The complete source of each released program, Unicorn and the other libraries included, is the
+file compote-adi-<version>-source.tar.gz of the same release:
+https://github.com/haksolot/compote/releases

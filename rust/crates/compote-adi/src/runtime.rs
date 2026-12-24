@@ -2,11 +2,10 @@
 //! `adid` daemon, the `fairplayd` daemon and the FairPlayIOKit kernel extension.
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use crate::error::{Error, Result, guest_add, require};
+use crate::mac::{Entries, Mac};
 use crate::machine::{Machine, weak};
-use crate::profile::{Entries, Profile};
 use crate::services::STATE_PATH;
 
 pub(crate) struct AdiRuntime {
@@ -35,11 +34,11 @@ fn check_status(status: u64, not_provisioned_hint: &str) -> Result<()> {
 }
 
 impl AdiRuntime {
-    pub fn new(identifier: [u8; 16], state: &[u8], profile: &Arc<Profile>) -> Result<Self> {
-        let client = Machine::new("commerce", profile, false)?;
-        let daemon = Machine::new("adid", profile, true)?;
-        let fairplay = Machine::new("fairplayd", profile, true)?;
-        let kernel = Machine::new("FairPlayIOKit", profile, false)?;
+    pub fn new(identifier: [u8; 16], state: &[u8], mac: &Rc<Mac>) -> Result<Self> {
+        let client = Machine::new("commerce", mac, false)?;
+        let daemon = Machine::new("adid", mac, true)?;
+        let fairplay = Machine::new("fairplayd", mac, true)?;
+        let kernel = Machine::new("FairPlayIOKit", mac, false)?;
         for machine in [&client, &daemon, &fairplay, &kernel] {
             machine.services.borrow_mut().host_uuid = identifier;
         }
@@ -50,7 +49,7 @@ impl AdiRuntime {
                 .files
                 .insert(STATE_PATH.to_string(), state.to_vec());
         }
-        let entries = profile.entries.clone();
+        let entries = mac.entries.clone();
 
         let fairplay_weak = weak(&fairplay);
         kernel.callouts.borrow_mut().mach_rpc = Some(Box::new(move |request, capacity| {

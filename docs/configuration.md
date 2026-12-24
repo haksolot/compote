@@ -178,6 +178,7 @@ Completion and diagnostics for iOS APIs in editors, through SourceKit-LSP, are n
 | `COMPOTE_TMPDIR` | Keeps compote's cache in `$COMPOTE_TMPDIR/sh.compote` instead of [its usual folder](how-it-works.md#what-compote-stores). `XTL_TMPDIR` works too. |
 | `COMPOTE_SWIFT` | Path to a `swift` executable to use instead of the toolchain `compote setup` installs. |
 | `COMPOTE_METAL` | Folder of Apple's Metal tools, when `compote metal-toolchain install` didn't install them. |
+| `COMPOTE_ADI` | Path to `compote-adi`, which generates the login headers, if it isn't next to `compote`. |
 | `COMPOTE_DEVICE_HELPER` | Path to `compote-device`, for `compote doctor`, if it isn't next to `compote` or in `PATH`. |
 | `COMPOTE_ACCEPT_MSVC_LICENSE` | Windows: set to `1` to confirm, without being asked, that you hold a Visual Studio licence (Community counts) and accept the licence terms of [Visual Studio Build Tools](https://go.microsoft.com/fwlink/?LinkId=2179911) and of the [Windows SDK](https://learn.microsoft.com/legal/windows-sdk/license). `compote setup` then downloads the MSVC C runtime and Windows SDK pieces Swift needs from Microsoft's servers, checked by SHA-256. Same as `compote setup --accept-msvc-license`; without either, a run without a terminal downloads nothing and you need Visual Studio Build Tools. |
 | `HTTPS_PROXY` | Proxy for compote's requests, as `http://<host>:<port>`. |

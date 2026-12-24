@@ -1,5 +1,3 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use super::{HEAP_SIZE, Services};
 use crate::engine::{LR, Reg, X0};
 use crate::error::{Error, Result, bail, guest_add};
@@ -9,17 +7,19 @@ const SC_NPROCESSORS_CONF: i32 = 57;
 const SC_NPROCESSORS_ONLN: i32 = 58;
 const SC_PHYS_PAGES: i32 = 200;
 
-pub(crate) fn random_bytes(count: usize) -> Result<Vec<u8>> {
-    let mut data = vec![0; count];
-    getrandom::fill(&mut data).map_err(|e| Error::new(format!("No system randomness: {e}")))?;
-    Ok(data)
-}
-
-fn random_u32() -> Result<u32> {
-    Ok(u32::from_le_bytes(random_bytes(4)?.try_into().unwrap()))
-}
-
 impl Services {
+    fn random_bytes(&self, count: usize) -> Result<Vec<u8>> {
+        let mut data = vec![0; count];
+        self.mac.host.random(&mut data)?;
+        Ok(data)
+    }
+
+    fn random_u32(&self) -> Result<u32> {
+        Ok(u32::from_le_bytes(
+            self.random_bytes(4)?.try_into().unwrap(),
+        ))
+    }
+
     /// The services that implement Darwin's guest ABI without host Darwin APIs.
     pub(super) fn platform_service(&mut self, name: &str) -> Result<()> {
         match name {
@@ -126,14 +126,14 @@ impl Services {
                     self.result(0)?;
                 }
             }
-            "arc4random" => self.result(u64::from(random_u32()?))?,
-            "random31" => self.result(u64::from(random_u32()? & 0x7fff_ffff))?,
+            "arc4random" => self.result(u64::from(self.random_u32()?))?,
+            "random31" => self.result(u64::from(self.random_u32()? & 0x7fff_ffff))?,
             "arc4randomUniform" => {
                 let upper = self.argument32(0)?;
                 let value = if upper < 2 {
                     0
                 } else {
-                    u64::from(random_u32()? % upper)
+                    u64::from(self.random_u32()? % upper)
                 };
                 self.result(value)?;
             }
@@ -141,7 +141,8 @@ impl Services {
                 let address = self.argument(0)?;
                 let count = self.argument(1)?;
                 crate::error::require(count <= 64 << 20, "Guest random request exceeds limit")?;
-                self.engine.write(address, &random_bytes(count as usize)?)?;
+                self.engine
+                    .write(address, &self.random_bytes(count as usize)?)?;
                 self.result(0)?;
             }
             "notifyRegisterCheck" | "notifyCheck" | "notifyGetState" => {
@@ -181,7 +182,8 @@ impl Services {
             "dlsym" => {
                 let symbol = self.string(self.argument(1)?)?;
                 let address = self
-                    .profile
+                    .mac
+                    .tables
                     .exports
                     .get(&format!("_{symbol}"))
                     .copied()
@@ -227,9 +229,7 @@ impl Services {
     }
 
     fn time_service(&mut self, name: &str) -> Result<()> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
+        let now = self.mac.host.time();
         let seconds = now.as_secs();
         let microseconds = now.subsec_micros().min(999_999);
         let address = self.argument(0)?;
@@ -278,7 +278,7 @@ impl Services {
             | "hw.optional.arm64" => 1u32.to_le_bytes().to_vec(),
             "hw.memsize" => (8u64 << 30).to_le_bytes().to_vec(),
             "hw.machine" => b"arm64\0".to_vec(),
-            other => match self.profile.system.sysctl_value(other) {
+            other => match self.mac.tables.sysctls.get(other) {
                 Some(text) => {
                     let mut bytes = text.as_bytes().to_vec();
                     bytes.push(0);
@@ -325,5 +325,50 @@ impl Services {
             .ok_or_else(|| Error::new("Missing callback completion"))?;
         self.engine.set_reg(LR, completion)?;
         self.engine.set_reg(Reg::Pc, target)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use compote_adi_protocol::Mac as Tables;
+
+    use super::*;
+    use crate::engine::Engine;
+    use crate::mac::Mac;
+
+    /// Neither of the recorded runs (tests/recorded.rs) asks for the model of the Mac.
+    #[test]
+    fn apple_s_code_is_told_the_model_compote_gives() {
+        let entries = [
+            "startProvisioning",
+            "endProvisioning",
+            "requestOTP",
+            "daemonMain",
+            "fairPlayDaemonMain",
+            "kernelStart",
+            "kernelSetup",
+            "kernelInit",
+            "kernelMessage",
+            "kernelStackProbe",
+            "kernelStackProbeValue",
+        ];
+        let tables = Tables {
+            sysctls: [("hw.model".into(), "MacBookPro17,1".into())].into(),
+            entries: entries.map(|name| (name.to_owned(), 1)).into(),
+            ..Default::default()
+        };
+        let mac = Rc::new(Mac::new(tables, vec![], Rc::new(crate::System)).unwrap());
+        let mut services = Services::new(Engine::new().unwrap(), mac, false).unwrap();
+        let name = services.add_data("name", b"hw.model\0").unwrap();
+        let output = services.add_data("output", &[0; 32]).unwrap();
+        let length = services.add_data("length", &32u64.to_le_bytes()).unwrap();
+        for (index, value) in [name, output, length].into_iter().enumerate() {
+            services.engine.set_reg(Reg::X(index as u8), value).unwrap();
+        }
+        services.platform_service("sysctlbyname").unwrap();
+        assert_eq!(services.string(output).unwrap(), "MacBookPro17,1");
+        assert_eq!(services.engine.read_u64(length).unwrap(), 15);
     }
 }
