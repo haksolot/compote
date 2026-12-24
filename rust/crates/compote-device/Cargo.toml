@@ -79,8 +79,3 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_IO",
     "Win32_System_Threading",
 ] }
-
-# A throwaway probe for the trial of TASK-9edf, with its tests.
-[[example]]
-name = "watch_probe"
-test = true
