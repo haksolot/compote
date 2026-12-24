@@ -94,6 +94,6 @@ jobs:
           sha256sum ld64.lld-*.tar.gz > SHA256SUMS
           cat SHA256SUMS
           gh release create "lld-$version" ld64.lld-*.tar.gz SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest=false --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "ld64.lld $version" \
             --notes "ld64.lld from LLVM $version, built by scripts/build-lld.sh at $GITHUB_SHA."

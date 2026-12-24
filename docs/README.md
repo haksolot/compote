@@ -9,3 +9,4 @@
 | [How it works](how-it-works.md) | Build pipeline, local Anisette, what is downloaded and stored |
 | [Troubleshooting](troubleshooting.md) | Common errors and how to fix them |
 | [Migrating from xtool](migrating-from-xtool.md) | What changes when switching from xtool |
+| [Releasing](releasing.md) | For maintainers: building the archives and trying them |

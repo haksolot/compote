@@ -1,7 +1,7 @@
-//! compote, Rust implementation (work in progress).
+//! compote: builds, signs and runs native iOS apps from Linux, Windows and macOS.
 //!
-//! The working implementation lives in `swift/`. This crate replaces it subcommand
-//! by subcommand; see ROADMAP.md (Phase 2).
+//! It replaces the Swift implementation of `swift/`, whose command lines it keeps
+//! (v0_1_0.rs).
 
 #[cfg(target_os = "linux")]
 mod airdrop;
@@ -11,12 +11,15 @@ mod build;
 mod dev;
 mod device;
 mod devsign;
+#[cfg(test)]
+mod docs;
 mod doctor;
 mod ds;
 mod ipa;
 mod metal;
 mod new;
 mod paths;
+mod pipe;
 mod refresh;
 #[cfg(target_os = "linux")]
 mod root;
@@ -25,6 +28,8 @@ mod setup;
 mod toolchain;
 #[cfg(target_os = "linux")]
 mod udev;
+#[cfg(test)]
+mod v0_1_0;
 mod watch;
 mod xcode;
 
@@ -33,9 +38,21 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use compote_device::watches::Watch;
 
+/// What `compote --version` prints after the name: the tag or the commit that
+/// scripts/build-release and scripts/install build, which they give at compile time.
+const VERSION: &str = match option_env!("COMPOTE_BUILD_VERSION") {
+    Some(version) => version,
+    None => concat!(env!("CARGO_PKG_VERSION"), " (development build)"),
+};
+
+/// `compote dev build-server`, which the projects 0.1.0 made name in `.bsp/compote.json`.
+const NO_BUILD_SERVER: &str = "This version of compote has no build server for editors yet. \
+If an editor started it, delete .bsp/compote.json in the project. `compote dev build` shows \
+the errors of the code.";
+
 #[derive(Parser)]
-#[command(name = "compote", version = concat!(env!("CARGO_PKG_VERSION"), " (rust, preview)"))]
-#[command(about = "Build, sign and run native iOS apps (Rust implementation, preview)")]
+#[command(name = "compote", version = VERSION)]
+#[command(about = "Build, sign and run native iOS apps")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -73,8 +90,11 @@ enum Command {
     /// Checking a device whose computer isn't trusted yet asks the iPhone to trust this
     /// computer.
     Doctor {
-        /// Check connected devices.
-        #[arg(long = "no-devices", action = clap::ArgAction::SetFalse)]
+        /// Don't check connected devices.
+        #[arg(long, overrides_with = "devices")]
+        no_devices: bool,
+        /// Check connected devices (the default)
+        #[arg(long, overrides_with = "no_devices", hide = true)]
         devices: bool,
         /// Seconds to wait for devices to appear.
         #[arg(long, default_value_t = 3.0)]
@@ -212,9 +232,18 @@ enum Command {
         run: dev::RunArgs,
     },
     /// Manage the Darwin SDK built from Xcode.xip
+    ///
+    /// `compote sdk <path>` is short for `compote sdk install <path>`.
+    #[command(
+        args_conflicts_with_subcommands = true,
+        subcommand_negates_reqs = true,
+        arg_required_else_help = true
+    )]
     Sdk {
         #[command(subcommand)]
-        command: SdkCommand,
+        command: Option<SdkCommand>,
+        #[command(flatten)]
+        install: Option<SdkInstallArgs>,
     },
     /// See which App IDs your apps are signed under, for free Apple accounts at their limit
     #[command(name = "app-id")]
@@ -228,9 +257,14 @@ enum Command {
         command: metal::MetalCommand,
     },
     /// Log in with your Apple ID, show the login, or log out
+    ///
+    /// `compote auth` is short for `compote auth login`.
+    #[command(args_conflicts_with_subcommands = true)]
     Auth {
         #[command(subcommand)]
         command: Option<AuthCommand>,
+        #[command(flatten)]
+        login: LoginArgs,
     },
     /// Interact with Apple Developer Services
     Ds {
@@ -315,7 +349,10 @@ struct NewArgs {
     #[arg(long = "org-id")]
     org_id: Option<String>,
     /// Do not initialize a git repository.
-    #[arg(long = "no-git", action = clap::ArgAction::SetFalse)]
+    #[arg(long, overrides_with = "git")]
+    no_git: bool,
+    /// Initialize a git repository (the default)
+    #[arg(long, overrides_with = "no_git", hide = true)]
     git: bool,
     /// Skip setup steps.
     ///
@@ -332,28 +369,7 @@ enum SdkCommand {
     /// Copies the developer files of Xcode (download Xcode.xip from
     /// https://developer.apple.com/download/all/?q=Xcode) into compote's config directory. An
     /// SDK that is already installed stays in place until the new one is complete.
-    Install {
-        /// Path to Xcode.xip, Xcode.app, or a darwin.xtoolsdk of `compote sdk build`
-        path: std::path::PathBuf,
-        /// Keep all of Xcode's developer files, so that `compote sdk update` works. It uses
-        /// about four times the disk space
-        #[arg(long)]
-        full: bool,
-        /// Install a slim SDK, with only the iOS, iOS Simulator and macOS SDKs and the Swift
-        /// libraries. This is the default
-        #[arg(long, conflicts_with = "full")]
-        slim: bool,
-        /// Report what would be installed, writing nothing
-        #[arg(long)]
-        dry_run: bool,
-        /// Directory with bin/ld64.lld (and optionally OpenAppleMacrosServer and plugins/)
-        /// to use instead of compote's
-        #[arg(long)]
-        toolset: Option<std::path::PathBuf>,
-        /// List every path left out
-        #[arg(short, long)]
-        verbose: bool,
-    },
+    Install(SdkInstallArgs),
     /// Build a slim darwin.xtoolsdk from Xcode.xip or Xcode.app, to install elsewhere
     Build {
         /// Path to Xcode.xip or Xcode.app
@@ -381,23 +397,50 @@ enum SdkCommand {
     Remove,
 }
 
+#[derive(Args)]
+struct SdkInstallArgs {
+    /// Path to Xcode.xip, Xcode.app, or a darwin.xtoolsdk of `compote sdk build`
+    path: std::path::PathBuf,
+    /// Keep all of Xcode's developer files, so that `compote sdk update` works. It uses
+    /// about four times the disk space
+    #[arg(long)]
+    full: bool,
+    /// Install a slim SDK, with only the iOS, watchOS, iOS Simulator and macOS SDKs and the
+    /// Swift libraries. This is the default
+    #[arg(long, conflicts_with = "full")]
+    slim: bool,
+    /// Report what would be installed, writing nothing
+    #[arg(long)]
+    dry_run: bool,
+    /// Directory with bin/ld64.lld (and optionally OpenAppleMacrosServer and plugins/)
+    /// to use instead of compote's
+    #[arg(long)]
+    toolset: Option<std::path::PathBuf>,
+    /// List every path left out
+    #[arg(short, long)]
+    verbose: bool,
+}
+
+#[derive(Args)]
+struct LoginArgs {
+    /// Apple ID email; asked for when omitted
+    #[arg(short = 'u', long, visible_alias = "username")]
+    apple_id: Option<String>,
+    /// Apple ID password; asked for when omitted
+    #[arg(short, long)]
+    password: Option<String>,
+    /// Login mode; asked for when omitted
+    #[arg(short, long, value_enum)]
+    mode: Option<AuthMode>,
+    /// Log in again even when a login is saved
+    #[arg(long)]
+    force: bool,
+}
+
 #[derive(Subcommand)]
 enum AuthCommand {
     /// Log in with your Apple ID (password, then two-factor code)
-    Login {
-        /// Apple ID email; asked for when omitted
-        #[arg(short = 'u', long, alias = "username")]
-        apple_id: Option<String>,
-        /// Apple ID password; asked for when omitted
-        #[arg(short, long)]
-        password: Option<String>,
-        /// Login mode; asked for when omitted
-        #[arg(short, long, value_enum)]
-        mode: Option<AuthMode>,
-        /// Log in again even when a login is saved
-        #[arg(long)]
-        force: bool,
-    },
+    Login(LoginArgs),
     /// Show the saved login
     Status,
     /// Forget the saved login
@@ -457,6 +500,12 @@ enum DevCommand {
     /// Registers the device and an App ID per bundle, gets the development certificate and
     /// signs the app in place with their profiles.
     Sign(SignArgs),
+    /// Not there yet: the build server of editors, which 0.1.0 had
+    #[command(hide = true)]
+    BuildServer {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Args)]
@@ -543,7 +592,47 @@ struct BuildArgs {
 }
 
 fn main() -> ExitCode {
+    pipe::guard(run)
+}
+
+/// What the Swift compote read in the environment and this one doesn't, with what to do.
+fn outdated_variables(variable: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let set = |name: &str| {
+        ["COMPOTE_", "XTL_"].iter().find_map(|prefix| {
+            let name = format!("{prefix}{name}");
+            variable(&name).map(|value| (name, value))
+        })
+    };
+    let mut warnings = Vec::new();
+    if let Some((name, value)) = set("HTTP_PROXY") {
+        warnings.push(format!(
+            "warning: {name} is no longer read. Set HTTPS_PROXY=http://{value} instead."
+        ));
+    }
+    if let Some((name, value)) = set("ANISETTE_PROVIDER")
+        && value != "local"
+    {
+        warnings.push(format!(
+            "warning: {name} is no longer read: Anisette is always generated on this computer."
+        ));
+    }
+    warnings
+}
+
+/// The login asked for, with `auth login` or `auth` alone; else the other subcommand.
+fn login_args(command: Option<AuthCommand>, login: LoginArgs) -> Result<LoginArgs, AuthCommand> {
+    match command {
+        None => Ok(login),
+        Some(AuthCommand::Login(login)) => Ok(login),
+        Some(other) => Err(other),
+    }
+}
+
+fn run() -> ExitCode {
     let cli = Cli::parse();
+    for warning in outdated_variables(|name| std::env::var(name).ok()) {
+        eprintln!("{warning}");
+    }
     let result = match cli.command {
         Command::Setup {
             accept_msvc_license,
@@ -556,10 +645,11 @@ fn main() -> ExitCode {
             "compote uses the Wi-Fi card for AirDrop on Linux only"
         )),
         Command::Doctor {
-            devices,
+            no_devices,
+            devices: _,
             device_timeout,
         } => match doctor::run(&doctor::Options {
-            devices,
+            devices: !no_devices,
             device_timeout,
         }) {
             Ok(true) => Ok(()),
@@ -600,7 +690,7 @@ fn main() -> ExitCode {
             template: args.template,
             bundle_id: args.bundle_id,
             org_id: args.org_id,
-            git: args.git,
+            git: !args.no_git,
             skip_setup: args.skip_setup,
         }),
         Command::Dev {
@@ -629,22 +719,22 @@ fn main() -> ExitCode {
             ..
         } => devsign::sign(&args.app, args.destination(), &args.app_ids)
             .map(|_| println!("Signed {}", args.app.display())),
+        Command::Dev {
+            command: Some(DevCommand::BuildServer { .. }),
+            ..
+        } => Err(anyhow::anyhow!(NO_BUILD_SERVER)),
         Command::AppId { command } => appid::cli::run(command),
         Command::MetalToolchain { command } => metal::run(&command),
-        Command::Sdk { command } => match command {
-            SdkCommand::Install {
-                path,
-                full,
-                slim: _,
-                dry_run,
-                toolset,
-                verbose,
-            } => sdk::install(&sdk::InstallOptions {
-                path,
-                slim: !full,
-                dry_run,
-                toolset,
-                verbose,
+        Command::Sdk { command, install } => match command
+            .or(install.map(SdkCommand::Install))
+            .expect("clap asks for a subcommand or a path")
+        {
+            SdkCommand::Install(args) => sdk::install(&sdk::InstallOptions {
+                path: args.path,
+                slim: !args.full,
+                dry_run: args.dry_run,
+                toolset: args.toolset,
+                verbose: args.verbose,
             }),
             SdkCommand::Build {
                 path,
@@ -656,12 +746,10 @@ fn main() -> ExitCode {
             SdkCommand::Status => sdk::status(),
             SdkCommand::Remove => sdk::remove(),
         },
-        Command::Auth { command } => auth_command(command.unwrap_or(AuthCommand::Login {
-            apple_id: None,
-            password: None,
-            mode: None,
-            force: false,
-        })),
+        Command::Auth { command, login } => match login_args(command, login) {
+            Ok(login) => auth_command(AuthCommand::Login(login)),
+            Err(other) => auth_command(other),
+        },
         Command::Ds { command } => match command {
             DsCommand::Teams { .. } => ds::teams(),
             DsCommand::Certificates { .. } => ds::list(ds::Resource::Certificates),
@@ -731,12 +819,12 @@ fn auth_command(command: AuthCommand) -> anyhow::Result<()> {
             print!("{}", logout(&config, reset_2fa)?);
             Ok(())
         }
-        AuthCommand::Login {
+        AuthCommand::Login(LoginArgs {
             apple_id,
             password,
             mode,
             force,
-        } => {
+        }) => {
             if !force
                 && let Loaded::Xcode(t) = token::load(&config)?
                 && !t.is_expired()
@@ -793,6 +881,10 @@ fn login(config: &std::path::Path, options: LoginOptions) -> anyhow::Result<()> 
             println!("Logged in.");
             println!("- ASC key ID: {}", key.id);
             println!("- Issuer ID: {}", key.issuer_id);
+            println!(
+                "compote doesn't sign apps with such a key yet: for that, log in with your Apple \
+                 ID, `compote auth login --mode password`."
+            );
             Ok(())
         }
         AuthMode::Password => password_login(
@@ -992,12 +1084,13 @@ mod tests {
         ] {
             let Command::Auth {
                 command:
-                    Some(AuthCommand::Login {
+                    Some(AuthCommand::Login(LoginArgs {
                         apple_id,
                         password,
                         mode,
                         ..
-                    }),
+                    })),
+                ..
             } = parse(args).command
             else {
                 panic!("not auth login");
@@ -1007,7 +1100,8 @@ mod tests {
             assert_eq!(mode, Some(AuthMode::Password));
         }
         let Command::Auth {
-            command: Some(AuthCommand::Login { mode, .. }),
+            command: Some(AuthCommand::Login(LoginArgs { mode, .. })),
+            ..
         } = parse(&["compote", "auth", "login", "-m", "key"]).command
         else {
             panic!("not auth login");
@@ -1022,14 +1116,16 @@ mod tests {
             assert!(matches!(
                 parse(&["compote", "auth", "logout", flag]).command,
                 Command::Auth {
-                    command: Some(AuthCommand::Logout { reset_2fa: true })
+                    command: Some(AuthCommand::Logout { reset_2fa: true }),
+                    ..
                 }
             ));
         }
         assert!(matches!(
             parse(&["compote", "auth", "logout"]).command,
             Command::Auth {
-                command: Some(AuthCommand::Logout { reset_2fa: false })
+                command: Some(AuthCommand::Logout { reset_2fa: false }),
+                ..
             }
         ));
     }

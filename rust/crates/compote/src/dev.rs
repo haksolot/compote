@@ -59,10 +59,19 @@ pub struct RunArgs {
     /// Rebuild, reinstall and relaunch the app each time a file of the project is saved
     #[arg(short, long)]
     watch: bool,
+    /// Not there yet: run the app in the iOS Simulator, which 0.1.0 did on macOS
+    #[arg(short, long, hide = true)]
+    simulator: bool,
 }
 
 /// Returns false when the app crashed (without `--watch`).
 pub fn run(args: RunArgs) -> Result<bool> {
+    if args.simulator {
+        return Err(anyhow!(
+            "compote doesn't run apps in the iOS Simulator yet: leave out --simulator to run on \
+             a device. On a Mac, `compote dev generate-xcode-project` opens the app in Xcode."
+        ));
+    }
     let config = compote_device::default_config_dir()?;
     let options = BuildOptions {
         release: matches!(args.configuration, crate::Configuration::Release),
@@ -126,6 +135,7 @@ pub async fn install(
             no_launch: false,
             frameworks: false,
             watch: false,
+            simulator: false,
         },
         target: None,
         consent: None,

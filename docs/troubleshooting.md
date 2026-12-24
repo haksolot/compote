@@ -1,8 +1,7 @@
 # Troubleshooting
 
 Start with `compote doctor`: it checks your setup and connected devices and suggests a
-fix for each problem. Run any command with `XTL_DEBUG_ERRORS=1` for more detailed
-errors.
+fix for each problem.
 
 ## The iPhone isn't found over USB, or is busy
 
@@ -22,23 +21,26 @@ compote talks to the iPhone itself, without usbmuxd or Apple Devices.
 
 ## Installation
 
-### `Fatal error: unable to find bundle named swift-anisette_Anisette`
+### `compote` is not found after the installation
 
-The `compote` binary was copied without its resource bundles. Reinstall with the
-[one-line installer](installation.md#2-install-compote) or `./scripts/install.sh`, or
-copy the whole `lib/compote` folder, `*.bundle` folders included.
+On Windows, open a new terminal: those already open don't see the new `PATH`. On Linux, add
+`~/.local/bin` to your `PATH`, as the installer says.
 
-### `cannot find 'pthread_setname_np' in scope` while building
+### `... is in use` when upgrading or removing (Windows)
 
-You're building an unpatched swift-anisette. compote vendors a fixed copy in
-`swift/Vendor/swift-anisette`; build from this repository.
+A compote is still running, such as `compote dev --watch` or `compote logs`. Close it, then run the
+installer again. Nothing was changed.
+
+### Swift doesn't start on Debian
+
+Swift needs `libncurses.so.6`, which Debian doesn't install by itself: `sudo apt install libncurses6`.
 
 ## Login
 
 ### `POST https://gsa.apple.com/grandslam/GsService2 failed: HTTP 503`
 
 Apple's login service is having trouble. compote already retries six times; if it still
-fails, wait a few minutes and run `compote auth` again.
+fails, wait a few minutes and run `compote auth login` again.
 
 ### `-29004`, "possible environment mismatch"
 
@@ -48,14 +50,9 @@ answer for one. compote tries up to six by itself. If all are refused, wait a fe
 `compote auth login` again. If compote stops at the first refusal, update it. A login that was
 saved before is kept.
 
-### `HTTP 502 Bad Gateway` from an Anisette server
-
-You're using a remote Anisette server (`XTL_ANISETTE_PROVIDER=omnisette`). Unset the
-variable to generate Anisette locally, then run `compote auth` again.
-
 ### `Your saved login was created with a different Anisette provider`
 
-The login was made with another Anisette provider. Run `compote auth` again.
+The login was made by compote 0.1.0 or by xtool. Run `compote auth login` again.
 
 ## Device
 
@@ -64,12 +61,11 @@ The login was made with another Anisette provider. Run `compote auth` again.
 Over USB:
 
 - Unlock the iPhone and check the cable (some cables only charge).
-- If you use `usbmuxd`, check that it runs: `systemctl status usbmuxd`. It usually starts when a device
-  is plugged in.
-- Check detection outside compote: `idevice_id -l`.
+- On Linux, `usbmuxd` isn't needed. If it is installed, compote goes through it: check that it runs,
+  with `systemctl status usbmuxd`.
 - If the iPhone asked whether to trust this computer, tap **Trust** and try again.
-- If `lsusb` lists the iPhone (`Apple, Inc. iPhone`) but `idevice_id -l` and compote
-  don't, usbmuxd may have dropped it: see [the next section](#lsusb-shows-the-iphone-but-compote-doesnt).
+- If `usbmuxd` runs and `lsusb` lists the iPhone (`Apple, Inc. iPhone`) but compote doesn't,
+  usbmuxd may have dropped it: see [the next section](#lsusb-shows-the-iphone-but-compote-doesnt).
 
 Over Wi-Fi:
 
@@ -86,9 +82,8 @@ Over Wi-Fi:
 ### `lsusb` shows the iPhone but compote doesn't
 
 The cable and the iPhone are fine: the kernel sees the device (`lsusb` lists
-`Apple, Inc. iPhone`), but `idevice_id -l` prints nothing and compote keeps waiting or
-`compote doctor` reports no device. usbmuxd, the service every iPhone tool on Linux goes
-through, has stopped talking to it. This happens when a USB transfer stalls: usbmuxd gives
+`Apple, Inc. iPhone`), but compote keeps waiting or `compote doctor` reports no device. usbmuxd,
+which compote goes through when it runs, has stopped talking to it. This happens when a USB transfer stalls: usbmuxd gives
 up on the device and doesn't pick it up again while it stays plugged in. Its log then
 has a line containing `RX transfer stalled`:
 
@@ -105,7 +100,7 @@ Either of these brings the device back:
   sudo systemctl restart usbmuxd
   ```
 
-Then check with `idevice_id -l` that the device is listed again. If it comes back often,
+Then check with `compote devices` that the device is listed again. If it comes back often,
 try another cable or USB port, preferably one directly on the computer rather than on a
 hub.
 
@@ -129,8 +124,6 @@ Unlock the iPhone and run the command again.
 - **Developer Mode** and **Untrusted Developer**: see above.
 - **`can't open a CoreDevice tunnel`**: the device runs iOS older than 17.4. Update it, or
   use `compote dev --no-launch` and open the app from the Home Screen.
-- **`compote-device not found`**: reinstall with the
-  [one-line installer](installation.md#2-install-compote), or `./scripts/install.sh` (needs Rust).
 
 ## Apple account limits
 

@@ -200,6 +200,9 @@ pub fn run(options: &Options) -> Result<bool> {
 
 // MARK: - System
 
+const REINSTALL: &str = "Install compote again: compote-device comes beside it. \
+                         Or set COMPOTE_DEVICE_HELPER to its path";
+
 fn os_name() -> &'static str {
     match std::env::consts::OS {
         "linux" => "Linux",
@@ -246,13 +249,15 @@ pub fn system_checks() -> Vec<Check> {
     }
     checks.push(usbmuxd_check());
     match locate_device_helper() {
-        Some(helper) => checks.push(
-            Check::ok("compote-device found").detail(helper.display().to_string()),
-        ),
+        Some(helper) => {
+            checks.push(Check::ok("compote-device found").detail(helper.display().to_string()))
+        }
         None => checks.push(
             Check::warn("compote-device not found")
-                .detail("It launches apps and reads crash reports. Building and installing still work without it.")
-                .fix("Reinstall with ./scripts/install.sh (needs Rust), or set COMPOTE_DEVICE_HELPER"),
+                .detail(
+                    "compote doctor checks devices with it. The other commands work without it.",
+                )
+                .fix(REINSTALL),
         ),
     }
     checks.push(ddi_check());
@@ -652,11 +657,7 @@ fn last_line(bytes: &[u8]) -> String {
 
 fn device_checks(timeout: f64, sdk_version: Option<&str>) -> Vec<Check> {
     let Some(helper) = locate_device_helper() else {
-        return vec![
-            Check::warn("Devices not checked: compote-device not found").fix(
-                "Reinstall with ./scripts/install.sh (needs Rust), or set COMPOTE_DEVICE_HELPER",
-            ),
-        ];
+        return vec![Check::warn("Devices not checked: compote-device not found").fix(REINSTALL)];
     };
     let devices = match list_devices(&helper, timeout) {
         Ok(devices) => devices,
