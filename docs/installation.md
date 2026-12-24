@@ -1,6 +1,6 @@
 # Installation
 
-compote runs on Windows 11 (x86_64) and Linux (x86_64 and arm64). Install it, then let
+compote runs on Windows 11 (x86_64), Linux (x86_64 and arm64) and macOS (Apple silicon). Install it, then let
 `compote setup` do the rest: Swift, access to the iPhone, your Apple ID and the iOS SDK.
 
 You need:
@@ -47,6 +47,26 @@ curl -fsSL https://raw.githubusercontent.com/haksolot/compote/main/scripts/get.s
 curl -fsSL https://raw.githubusercontent.com/haksolot/compote/main/scripts/get.sh | PREFIX=/opt/compote sh
 ```
 
+### macOS
+
+> [!NOTE]
+> Nobody has tried compote on a Mac with an iPhone yet: it is only built and tested there without a
+> device.
+
+The command is that of Linux, and so are the folders and the variables:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/haksolot/compote/main/scripts/get.sh | sh
+```
+
+The programs are for Macs with Apple silicon, and are built for macOS 11 or later; Swift, which you
+install yourself, may ask for a newer one. There is no archive for Intel processors:
+[build from source](#from-source).
+
+compote is not notarised by Apple. That stops nothing here: macOS checks files that a browser marks
+as downloaded, and `curl` doesn't mark them. For an archive downloaded with a browser, see
+[By hand](#by-hand).
+
 ### Upgrading and removing
 
 Run the same command again to upgrade: the former version is replaced whole, and your login, SDK
@@ -77,15 +97,27 @@ projects, SDK and devices paired for Wi-Fi are used as they are. What changes:
 ### By hand
 
 Each [release](https://github.com/haksolot/compote/releases) has an archive for Windows x86_64, one
-for Linux x86_64 and one for Linux aarch64 (arm64), and their `SHA256SUMS`. The Linux ones run on
+for Linux x86_64, one for Linux aarch64 (arm64) and one for macOS aarch64 (Apple silicon), and their
+`SHA256SUMS`. The Linux ones run on
 any distribution with glibc 2.35 or later, such as Ubuntu 22.04. An archive holds `compote`,
 `compote-adi`, which it needs to log in to Apple and to sign, `compote-device`, which
 `compote doctor` uses to look at the iPhone, and the licences. Unpack it where you like, and keep the
 three programs together. `compote-adi-<version>-source.tar.gz` is the source of `compote-adi`, which
 its licence, the GPL version 2, asks for: you don't need it.
 
-The programs are not signed: Windows may show a SmartScreen warning for an archive downloaded with a
-browser.
+The programs are not signed with a certificate. For an archive downloaded with a browser, Windows may
+show a SmartScreen warning, and macOS refuses to run them: it says that Apple can't check them for
+malicious software. If you trust the archive, having checked it against `SHA256SUMS`, Apple's way to
+allow a program is:
+
+1. Run it once, and choose **Done** in the warning.
+2. In System Settings, open **Privacy & Security**, scroll down to **Security** and click **Open
+   Anyway**. The button is there for about an hour. Confirm with your password.
+3. Run it again, and click **Open**.
+
+Do it for each of the three programs, `compote-adi` and `compote-device` included. Apple explains it
+in [Safely open apps on your Mac](https://support.apple.com/en-us/102445). `get.sh` avoids it, and
+never takes that mark off a file by itself.
 
 ### From source
 
@@ -133,7 +165,9 @@ on the computer uses it.
   Linux 2023 and Red Hat 9 and 10. On another distribution, such as Arch, install Swift 6.4 or later
   yourself and put it on the `PATH`, or name it in `COMPOTE_SWIFT`. On Debian, install `libncurses6`
   too.
-- **macOS**: install Swift 6.4 or later yourself.
+- **macOS**: install Swift 6.4 or later yourself, from [swift.org](https://swift.org/install/macos) or
+  with Xcode. Apps with Metal shaders also need Xcode, for Apple's Metal compiler. The rest needs
+  neither: logging in, devices, logs, and installing an app that is already built.
 
 ### Your Apple ID
 
