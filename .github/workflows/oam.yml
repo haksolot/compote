@@ -110,6 +110,6 @@ jobs:
           sha256sum OpenAppleMacrosServer-*.tar.gz > SHA256SUMS
           cat SHA256SUMS
           gh release create "oam-$version" OpenAppleMacrosServer-*.tar.gz SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest=false --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "OpenAppleMacrosServer $version" \
             --notes "OpenAppleMacrosServer from xtool-org/OpenAppleMacros v$version (MIT), built by scripts/build-oam.sh at $GITHUB_SHA with Swift $SWIFT_VERSION."

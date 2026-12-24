@@ -22,11 +22,14 @@ by Apple, which takes a paid developer account, or macOS refuses to open it.
 
 ## Build the archives by hand
 
-On Windows, in Git Bash, with `LIBCLANG_PATH` set; it takes about 5 GB of disk:
+On Windows, in Git Bash, with `LIBCLANG_PATH` set. It took 16 minutes on a laptop, and 2 GB of disk:
 
 ```bash
 ./scripts/build-release.sh v0.2.0
 ```
+
+An archive built on your computer holds paths with the name of your account, from the C libraries, and
+the script says so: try it, don't publish it. Those of `release.yml` hold the runner's.
 
 On Linux, in Docker:
 
@@ -62,7 +65,8 @@ COMPOTE_FROM=/tmp/compote-try sh scripts/get.sh
 ```
 
 Then, in a new terminal, with the iPhone plugged in and unlocked. Take its UDID from
-`compote devices` and give it to each command: another iPhone may be plugged in.
+`compote devices` and give it to each command: another iPhone may be plugged in. Count half an hour, with Swift and the SDK already there: the first
+build takes about three minutes.
 
 | Command | What it shows |
 |---|---|
