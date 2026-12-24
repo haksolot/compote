@@ -22,6 +22,7 @@ mod apple;
 mod assets;
 mod bytes;
 mod error;
+mod guard;
 mod headers;
 mod install;
 mod macho;
@@ -38,6 +39,7 @@ pub use assets::{
     sha256_hex, verify,
 };
 pub use error::{Error, Result};
+pub use guard::not_in_a_test;
 pub use headers::{Headers, device_headers, format_uuid};
 pub use install::{InstallReport, install_assets};
 pub use profile::{FORMER_MODEL, MODEL, PinnedAsset, SystemInfo};

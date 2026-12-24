@@ -182,6 +182,7 @@ struct AppleClient {
 
 impl AppleClient {
     fn new(anisette: &Anisette, identifier: [u8; 16]) -> Result<Self> {
+        crate::not_in_a_test()?;
         let mut roots: Vec<ureq::tls::Certificate<'static>> =
             webpki_root_certs::TLS_SERVER_ROOT_CERTS
                 .iter()

@@ -142,6 +142,8 @@ impl LocalAnisette {
     fn start(identity: &Identity) -> Result<Self> {
         // First, so that nothing is downloaded or asked for when it can't be used.
         compote_anisette::check_program()?;
+        // Every login and every developer service needs these headers: no test goes further.
+        compote_anisette::not_in_a_test()?;
         let anisette = match Anisette::load() {
             Ok(anisette) => anisette,
             Err(_) => {
