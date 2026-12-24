@@ -8,7 +8,7 @@ Run `compote help <command>` for the full help of any command.
 |---|---|
 | `compote doctor` | Check the toolchain, USB access to devices, login, SDK and connected devices, and explain how to fix problems. |
 | `compote setup` | Install compote's Swift toolchain (Linux, Windows), log in and install the SDK, whichever is missing. On Windows it offers to fetch Microsoft's C runtime and Windows SDK pieces from Microsoft; `--accept-msvc-license` confirms without asking. |
-| `compote setup --airdrop` | Linux, Rust version: install the helper that lends the Wi-Fi card to AirDrop, after asking. No card is known to work yet, so for now it says why and installs nothing. See [how it works](how-it-works.md#airdrop-and-the-wi-fi-card-linux). |
+| `compote setup --airdrop` | Linux: install the helper that lends the Wi-Fi card to AirDrop, after asking. No card is known to work yet, so for now it says why and installs nothing. See [how it works](how-it-works.md#airdrop-and-the-wi-fi-card-linux). |
 | `compote auth` | Log in to Apple Developer Services (`login` is the default subcommand). |
 | `compote auth status` | Show the logged-in Apple ID, team and token expiry. |
 | `compote auth logout` | Log out. `--reset-2fa` (`-r`) also forgets the device compote presents to Apple, so the next login asks for a two-factor code again. |
@@ -27,7 +27,7 @@ this computer yet makes the iPhone ask you to trust it.
 `compote auth login` accepts `--username` (`-u`), `--password` (`-p`) and `--mode key|password`
 (`-m`) for scripted logins; without `--mode` it asks which one. Avoid `--password` on shared
 machines: it ends up in your shell history. `--mode key` saves an App Store Connect API key
-(key ID, issuer ID and the `.p8` file); the Rust implementation saves it but signs only with an
+(key ID, issuer ID and the `.p8` file); compote saves it but signs only with an
 Apple ID login for now.
 
 ## Development
@@ -218,7 +218,6 @@ It also takes `--configuration`, `--env`, `--scheme` and `--scripts`, as `compot
   - There is a file for each of the last three versions of iOS, of 1 GiB at most, and lldb's own index of the symbols in `index`. The index also has the names of your app's functions; nothing of its data is kept.
   - To remove it all, delete the `debug` directory while no debugger runs. The next session fills it again.
 - The debugger's port is only open on 127.0.0.1, until lldb is connected. compote hangs up on any other program that connects to it, on Windows and Linux; on macOS it takes the first that comes.
-- This command is only in the Rust compote.
 
 #### In VS Code and other editors
 
@@ -235,7 +234,7 @@ extension and write `.vscode/launch.json`:
       "name": "Debug on the iPhone",
       "type": "lldb-dap",
       "request": "attach",
-      "debugAdapterExecutable": "/home/you/.cargo/bin/compote",
+      "debugAdapterExecutable": "/home/you/.local/lib/compote/compote",
       "debugAdapterArgs": ["debug", "--dap"],
       "attachCommands": ["compote-attach"],
       "timeout": 120
@@ -267,9 +266,8 @@ compote new Weather -t widget           # app + home screen widget extension
 | `--skip-setup` | Don't run `compote setup` first. |
 
 The first time, compote asks for your org ID if you don't pass one. Every project gets
-`compote.yml`, `.gitignore`, `.editorconfig`, VS Code recommendations, a README, editor
-support (`.bsp/compote.json`), an `AppEnvironment` helper for
-[environments](configuration.md#environments), and a git repository with no commit.
+`compote.yml`, `.gitignore`, `.editorconfig`, VS Code recommendations, a README, an
+`AppEnvironment` helper for [environments](configuration.md#environments), and a git repository with no commit.
 
 ### Logs
 
@@ -318,7 +316,7 @@ It also accepts `--udid`, `--usb`, `--network`, `--all` and `--host`.
 | `compote wifi enable` | Pair the device on USB for Wi-Fi. See [Wi-Fi](#wi-fi). |
 | `compote wifi status` | Show which devices are paired for Wi-Fi. |
 
-`compote install`, `fetch`, `launch`, `debug`, `crashes`, `info`, `photos`, `capture`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`; `compote uninstall` accepts `--udid` and still needs the cable. `compote wifi enable` accepts `--udid`.
+`compote install`, `uninstall`, `fetch`, `launch`, `debug`, `crashes`, `info`, `photos`, `capture`, `reboot` and `shutdown` accept `--udid`, `--usb`, `--network`, `--all` and `--host`; `compote devices` accepts `--usb`, `--network` and `--all`. `compote wifi enable` accepts `--udid`.
 
 ### Device information
 
@@ -362,7 +360,6 @@ $ compote info --json
 - compote doesn't ask the device for its serial number, IMEI or phone number.
 - Like `reboot`, it doesn't wait for a device: if none is reachable it fails and says where it looked. With several devices, `--json` needs `--udid`.
 - The developer disk image isn't needed.
-- This command is only in the Rust compote.
 
 ### Getting an app back
 
@@ -406,8 +403,6 @@ Removed the files kept on the device.
 - If the app was installed again since, `fetch --kept` warns that the files may be those of an earlier build. `--keep-ipa` replaces the files kept before.
 - `--symbols` takes a `.dSYM` or any file. compote doesn't make the `.dSYM`: run `dsymutil` on the built app's executable, on the computer that built it.
 
-These commands are only in the Rust compote.
-
 ### Photos and videos
 
 `compote photos list` shows what is in the device's photo library, newest first, and `compote photos pull` copies it:
@@ -431,7 +426,6 @@ Copied 118 files (1.2 GB) to /home/you/Pictures/iPhone. Already there: 2040 file
 - Characters Windows doesn't accept in file names are replaced with `_`, on every system.
 - A file the device refuses to give doesn't stop the others; they are listed at the end, and the command fails.
 - Both work over USB and [Wi-Fi](#wi-fi). Prefer the cable for a whole library: listing asks the device about each file, and videos are large.
-- These commands are only in the Rust compote.
 
 ### Network captures
 
@@ -461,7 +455,6 @@ $ compote capture network - | wireshark -k -i -
 - In PowerShell, `|` changes binary data before version 7.4: use a newer one, or `cmd`.
 - Like `compote info`, it doesn't wait for a device: if none is reachable it fails and says where it looked. With several devices, `-` needs `--udid`.
 - The developer disk image isn't needed.
-- This command is only in the Rust compote.
 
 ### Bluetooth captures
 
@@ -489,7 +482,6 @@ After 5 seconds without a packet, compote says so on the error output, and goes 
 - It works over the cable and over [Wi-Fi](#wi-fi): unlike network captures, iOS 27.3 allows it there.
 - iOS dates the packets in the device's local time. compote writes them in UTC, as Wireshark expects, from the time zone the device gives. A device whose time zone changes during a capture gives wrong times from there.
 - The developer disk image isn't needed.
-- This command is only in the Rust compote.
 
 ### Restarting and switching off
 
@@ -504,7 +496,6 @@ Shutting down iPhone (USB, udid: 00008030-001A2B3C4D5E802E).
 - `compote shutdown` asks first. `-y, --yes` skips the question; without a terminal to ask on, such as in a script, `--yes` is required. `compote reboot` doesn't ask.
 - Both return once the device has accepted, without waiting for it to go down or come back.
 - Like `compote info` and unlike the other commands, they don't wait for a device: if none is reachable they fail and say where they looked.
-- These commands are only in the Rust compote.
 
 ### Wi-Fi
 
@@ -574,7 +565,6 @@ com.yourname.Hello on iPhone: refreshed, ends 2026-12-30 21:05
   one of them, compote says so: install that app once more.
 - It asks nothing and never logs in. When Apple no longer takes the saved login, it stops and
   says to run `compote auth login --force`.
-- This command is only in the Rust compote.
 
 | Exit code | Meaning |
 |---|---|
