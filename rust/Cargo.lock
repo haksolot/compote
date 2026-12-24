@@ -1164,17 +1164,20 @@ dependencies = [
  "mdns-sd",
  "nusb",
  "plist",
+ "rsa",
  "serde",
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "ureq",
  "uuid",
  "windows-sys 0.61.2",
+ "x509-cert 0.2.5",
 ]
 
 [[package]]
