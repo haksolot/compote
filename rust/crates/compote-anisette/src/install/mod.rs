@@ -108,6 +108,7 @@ pub fn install_assets(directory: &Path) -> Result<InstallReport> {
     if missing.is_empty() {
         return Ok(InstallReport::default());
     }
+    crate::not_in_a_test()?;
     let image = restore_image()?;
     let http = HttpClient::new();
     let archive = RestoreArchive::open(remote_file(&http, &image.url, image.size))?;
