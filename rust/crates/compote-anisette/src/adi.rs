@@ -242,19 +242,32 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
-    /// examples/stand_in_adi.rs, copied under the name of what it does.
-    fn stand_in(directory: &Path, name: &str) -> PathBuf {
-        let suffix = std::env::consts::EXE_SUFFIX;
+    /// Where cargo puts the examples. How deep it puts tests under target/debug depends on its
+    /// version.
+    fn examples() -> PathBuf {
         let test = std::env::current_exe().unwrap();
-        // How deep cargo puts tests under target/debug depends on its version.
-        let built = test
-            .ancestors()
-            .map(|folder| folder.join(format!("examples/stand_in_adi{suffix}")))
-            .find(|built| built.is_file())
-            .expect("run the tests with the examples, not --lib alone");
-        let copy = directory.join(format!("{name}{suffix}"));
-        std::fs::copy(&built, &copy).unwrap();
-        copy
+        test.ancestors()
+            .map(|folder| folder.join("examples"))
+            .find(|folder| folder.join(built()).is_file())
+            .expect("run the tests with the examples, not --lib alone")
+    }
+
+    fn built() -> String {
+        format!("stand_in_adi{}", std::env::consts::EXE_SUFFIX)
+    }
+
+    /// A folder on the same disk as the examples, for the links.
+    fn folder() -> tempfile::TempDir {
+        tempfile::tempdir_in(examples()).unwrap()
+    }
+
+    /// examples/stand_in_adi.rs, under the name of what it does. A link, not a copy: a program
+    /// that another test starts meanwhile would hold the copy open for writing, and Linux
+    /// doesn't start such a file.
+    fn stand_in(directory: &Path, name: &str) -> PathBuf {
+        let link = directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::hard_link(examples().join(built()), &link).unwrap();
+        link
     }
 
     fn short() -> Limits {
@@ -265,7 +278,7 @@ mod tests {
     }
 
     fn refusal(name: &str) -> String {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = folder();
         let limits = Limits {
             greeting: Duration::from_secs(if name == "silent" { 1 } else { 20 }),
             ..short()
@@ -303,7 +316,7 @@ mod tests {
 
     #[test]
     fn a_program_that_stops_answering_is_stopped() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = folder();
         let request = Request::Open {
             identifier: [0; 16],
             state: vec![0; 4 << 20].into(),
@@ -323,7 +336,7 @@ mod tests {
 
     #[test]
     fn the_program_gets_no_argument() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = folder();
         let program = Program::start(&stand_in(directory.path(), "arguments"), short()).unwrap();
         assert_eq!(program.version, "0-arguments");
     }
