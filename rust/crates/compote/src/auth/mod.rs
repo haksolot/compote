@@ -263,7 +263,7 @@ pub fn runtime() -> Result<tokio::runtime::Runtime> {
 }
 
 /// Whether a failed login is worth retrying: Apple's login service intermittently answers
-/// 502, 503 or 504, as the Swift implementation's retry handles.
+/// 502, 503 or 504, as compote 0.1.0's retry handles.
 fn is_transient(error: &str) -> bool {
     [
         "502 Bad Gateway",
@@ -551,7 +551,7 @@ impl SigningIdentity {
     }
 }
 
-/// The App ID compote registers for `bundle_id`, as the Swift implementation's
+/// The App ID compote registers for `bundle_id`, as compote 0.1.0's
 /// `ProvisioningIdentifiers.registeredIdentifier`: `XTL-<team>.<bundle>`, an existing
 /// `XTL-` prefix replaced rather than stacked.
 pub fn registered_identifier(bundle_id: &str, team_id: &str) -> String {

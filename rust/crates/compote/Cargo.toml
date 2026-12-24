@@ -8,7 +8,7 @@ repository.workspace = true
 
 [dependencies]
 anyhow = "1"
-# Same version as swift-rcodesign, which the Swift implementation signs with.
+# Same version as swift-rcodesign, which compote 0.1.0 signs with.
 apple-codesign = { version = "=0.29.0", default-features = false }
 clap = { version = "4", features = ["derive"] }
 plist = "1"
@@ -50,7 +50,7 @@ rootcause = "0.13"
 reqwest = { version = "0.13.5", default-features = false }
 # `compote auth login --mode key` checks the App Store Connect key is a P-256 private key.
 p256 = { version = "0.13", default-features = false, features = ["pem", "pkcs8", "ecdsa"] }
-# Dates of `compote ds` lists, in local time as the Swift implementation prints them.
+# Dates of `compote ds` lists, in local time as compote 0.1.0 prints them.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rpassword = "7"
 # Same versions as isideload, whose certificate types they convert.

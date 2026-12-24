@@ -284,7 +284,7 @@ impl Host {
         self.directory.join("installed.json")
     }
 
-    /// The Swift implementation's, whose Wine prefix this one shares.
+    /// compote 0.1.0's, whose Wine prefix this one shares.
     fn wine_marker(&self) -> PathBuf {
         self.directory.join("installed")
     }

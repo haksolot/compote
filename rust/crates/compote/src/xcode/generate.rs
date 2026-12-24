@@ -1,5 +1,5 @@
 //! `compote dev generate-xcode-project`: an Xcode workspace for a Swift package's app, to open
-//! it in Xcode. Same layout as the Swift implementation's
+//! it in Xcode. Same layout as compote 0.1.0's
 //! (swift/Sources/XToolSupport/SwiftPMBuildDescriber+XcodeProject.swift): one target per bundle,
 //! which links the package's product and has no source of its own.
 

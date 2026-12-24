@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 /// File name of a device's Remote Pairing record.
 pub const REMOTE_PAIRING: &str = "remote-pairing.plist";
 
-/// The compote config directory, as the Swift implementation resolves it:
+/// The compote config directory, as compote 0.1.0 resolves it:
 /// `$XDG_CONFIG_HOME/compote`, else `~/.config/compote`; `%APPDATA%\compote` on Windows.
 pub fn config_dir(env: &HashMap<String, String>, home: &Path) -> PathBuf {
     if cfg!(windows)

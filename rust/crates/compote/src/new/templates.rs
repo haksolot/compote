@@ -1,4 +1,4 @@
-//! The starting points of `compote new`, byte for byte those of the Swift implementation
+//! The starting points of `compote new`, byte for byte those of compote 0.1.0
 //! (swift/Sources/XToolSupport/ProjectTemplate.swift).
 //!
 //! Each file is a text with three placeholders: `@NAME@` (the package name as typed),

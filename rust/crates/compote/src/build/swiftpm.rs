@@ -1,6 +1,6 @@
 //! Driving SwiftPM: reading the app's package, and building its products as executables.
 //!
-//! An app or extension is a library product of the user's package. The Swift implementation
+//! An app or extension is a library product of the user's package. compote 0.1.0
 //! wraps each one in a Swift Build application target that links the product into an otherwise
 //! empty executable. Here the wrapper is a generated package next to the build, with one
 //! executable target per bundle depending on the product, built by `swift build` with the Swift
@@ -229,7 +229,7 @@ pub fn swift_string(s: &str) -> Result<String> {
     ))
 }
 
-/// Linker flags of the Swift implementation's application and app extension targets.
+/// Linker flags of compote 0.1.0's application and app extension targets.
 fn linker_flags(is_extension: bool) -> Vec<&'static str> {
     let mut flags = vec![
         "-Xlinker",
@@ -240,7 +240,7 @@ fn linker_flags(is_extension: bool) -> Vec<&'static str> {
         "-dead_strip",
         "-Xclang-linker",
         "-rdynamic",
-        // Signed afterwards, like the Swift implementation's codesign step.
+        // Signed afterwards, like compote 0.1.0's codesign step.
         "-Xlinker",
         "-no_adhoc_codesign",
     ];
@@ -340,7 +340,7 @@ pub struct SwiftBuild<'a> {
     pub module_cache: Option<&'a Path>,
 }
 
-/// lld prints this for every iOS link; the Swift implementation's builds hide it too.
+/// lld prints this for every iOS link; compote 0.1.0's builds hide it too.
 const LLD_PLATFORM_WARNING: &str = "does not support linking for platform iOS";
 
 impl SwiftBuild<'_> {

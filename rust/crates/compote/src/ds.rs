@@ -1,4 +1,4 @@
-//! `compote ds`: read-only views of Apple Developer Services, as the Swift implementation's
+//! `compote ds`: read-only views of Apple Developer Services, as compote 0.1.0's
 //! `ds` commands print them (swift/Sources/XToolSupport/DSCommands).
 //!
 //! Teams come from the Xcode API (QH65B2 `listTeams`). Certificates, devices, bundle IDs and

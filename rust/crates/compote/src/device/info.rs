@@ -1,4 +1,4 @@
-//! `info`. The Swift compote doesn't have it.
+//! `info`. compote 0.1.0 doesn't have it.
 
 use anyhow::{Result, bail};
 use clap::Args;

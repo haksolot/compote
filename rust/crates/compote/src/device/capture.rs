@@ -1,4 +1,4 @@
-//! `capture network` and `capture bluetooth`. The Swift compote doesn't have it.
+//! `capture network` and `capture bluetooth`. compote 0.1.0 doesn't have it.
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};

@@ -1,6 +1,6 @@
 //! `compote dev build`: builds the SwiftPM project in the current directory into an iOS app.
 //!
-//! Port of the Swift implementation's `PackOperation` (swift/Sources/XToolSupport/DevCommand.swift)
+//! Port of compote 0.1.0's `PackOperation` (swift/Sources/XToolSupport/DevCommand.swift)
 //! for SwiftPM projects: reads compote.yml, builds the app and its extensions with the Swift
 //! toolchain and the installed Darwin SDK, assembles `compote/<Product>.app` and signs it ad hoc.
 
@@ -755,7 +755,7 @@ pub fn set_executable(_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Signs `bundle` ad hoc, shallowly, as the Swift implementation's codesign emulator does
+/// Signs `bundle` ad hoc, shallowly, as compote 0.1.0's codesign emulator does
 /// (`CodesignTool` with `RCodesignSigner`): an empty entitlements dictionary unless the bundle
 /// declares an entitlements file.
 pub fn sign_ad_hoc(bundle: &Path, entitlements: Option<&Path>) -> Result<()> {
