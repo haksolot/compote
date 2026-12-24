@@ -11,7 +11,10 @@ use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::{Context, Result, anyhow};
 use clap::Args;
@@ -23,7 +26,7 @@ use compote_device::{
 
 use crate::appid::{self, Destination, Refused, cli::AppIdArgs};
 use crate::build::{self, BuildOptions};
-use crate::device::{self, AppRunner, ConnectionArgs, RunEnd, Target};
+use crate::device::{self, AppRunner, ConnectionArgs, RunEnd, Target, watch::TrustArgs};
 use crate::devsign::{self, Signer};
 use crate::watch;
 
@@ -35,6 +38,8 @@ pub struct RunArgs {
     xcode: crate::XcodeArgs,
     #[command(flatten)]
     app_ids: AppIdArgs,
+    #[command(flatten)]
+    trust: TrustArgs,
     /// Build with configuration
     #[arg(short, long, value_enum, default_value = "debug")]
     configuration: crate::Configuration,
@@ -83,6 +88,8 @@ pub fn run(args: RunArgs) -> Result<bool> {
         link: None,
         signer: None,
         container: false,
+        to_watch: true,
+        at_watch: Arc::default(),
     };
     if session.args.watch {
         return device::run(move || async move { session.watch(root, options).await });
@@ -118,6 +125,7 @@ pub async fn install(
             connection: connection.clone(),
             xcode: crate::XcodeArgs::default(),
             app_ids,
+            trust: TrustArgs::default(),
             configuration: crate::Configuration::Debug,
             verbose: false,
             environment: None,
@@ -132,6 +140,8 @@ pub async fn install(
         link: None,
         signer: None,
         container: false,
+        to_watch: false,
+        at_watch: Arc::default(),
     };
     let bundle_id = session.deploy(app).await?;
     let consent = session.consent()?;
@@ -157,6 +167,10 @@ struct Session {
     signer: Option<Arc<Signer>>,
     /// The app only carries a watch app: there is nothing to launch on the device.
     container: bool,
+    /// Whether to put the watch app of a free account on the watch: not to debug the iOS app.
+    to_watch: bool,
+    /// Set while the watch is used: it must be left properly, even on Ctrl-C.
+    at_watch: Arc<AtomicBool>,
 }
 
 /// What a watch loop waits on.
@@ -241,6 +255,18 @@ impl Session {
         }
         eprintln!("\rInstalled.          ");
         signer.say_watch();
+        if self.to_watch
+            && let Some((watch_app, watch)) = signer.for_watch(&app)
+        {
+            let (udid, trust) = (self.target()?.udid.clone(), self.args.trust.clone());
+            let config = self.config.clone();
+            let link = self.link().await?.clone();
+            self.at_watch.store(true, Ordering::Relaxed);
+            let installed =
+                device::watch::install(&link, &config, &udid, &watch_app, watch, &trust).await;
+            self.at_watch.store(false, Ordering::Relaxed);
+            installed.map_err(|error| signer.hide(error))?;
+        }
         Ok(bundle_id)
     }
 
@@ -353,10 +379,19 @@ impl Session {
             // Installing replaces the running app: stop following it.
             console = None;
             let event = {
-                let deploy = self.deploy_and_launch(app);
+                let at_watch = self.at_watch.clone();
+                let mut deploy = std::pin::pin!(self.deploy_and_launch(app));
                 tokio::select! {
-                    deployed = deploy => Event::Deployed(deployed),
-                    _ = tokio::signal::ctrl_c() => Event::Interrupted,
+                    // First: what is done on the watch hears Ctrl-C too, and fails.
+                    biased;
+                    _ = tokio::signal::ctrl_c() => {
+                        // It ends once the iPhone let go of the watch.
+                        if at_watch.load(Ordering::Relaxed) {
+                            let _ = deploy.await;
+                        }
+                        Event::Interrupted
+                    }
+                    deployed = &mut deploy => Event::Deployed(deployed),
                 }
             };
             match event {

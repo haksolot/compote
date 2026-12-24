@@ -14,3 +14,7 @@ repository = "https://github.com/haksolot/compote"
 # crates/compote-device/vendor/README.md.
 [patch.crates-io]
 idevice = { path = "crates/compote-device/vendor/idevice" }
+
+# Making an RSA key takes many seconds without it: compote's identity on an Apple Watch.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3

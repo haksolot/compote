@@ -14,8 +14,9 @@ const FREE_APPS: usize = 3;
 /// App IDs a free account may make in 7 days.
 const FREE_APP_IDS: u64 = 10;
 
-/// What is known of watch apps signed by a free account (TASK-2cfa, on watchOS 10.6.2).
-pub const FREE_WATCH_APPS: &str = "This account looks like a free one. watchOS 10.6.2 refused a watch app signed by a free account when it came through the iPhone (MIInstallerErrorDomain 111): expect the app on the iPhone, and maybe not on the watch.";
+/// How the watch app of a free account gets on the watch: watchOS 10.6.2 refused one that came
+/// through the iPhone (TASK-2cfa) and took it from its developer service (TASK-9edf).
+pub const FREE_WATCH_APPS: &str = "This account looks like a free one. watchOS refuses its watch apps when they come through the iPhone, so compote dev and compote install put them on the watch themselves: the first time, the watch asks whether to trust compote.";
 
 /// Whether the account is a free one: only its count of App IDs tells.
 pub fn free(account: &ListAppIdsResponse) -> bool {

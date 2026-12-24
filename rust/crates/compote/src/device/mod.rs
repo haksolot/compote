@@ -12,6 +12,7 @@ pub mod manage;
 pub mod photos;
 pub mod power;
 pub mod syslog;
+pub mod watch;
 
 use std::io::{BufRead, Write};
 use std::net::SocketAddr;

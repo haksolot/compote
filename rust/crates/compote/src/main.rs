@@ -191,6 +191,11 @@ enum Command {
         #[command(subcommand)]
         command: device::manage::WifiCommand,
     },
+    /// Manage what compote left on the Apple Watch paired with an iPhone
+    Watch {
+        #[command(subcommand)]
+        command: device::watch::WatchCommand,
+    },
     /// Create a new iOS app project
     ///
     /// Creates a Swift package ready to build with `compote dev`: app sources, compote.yml, a
@@ -595,6 +600,7 @@ fn main() -> ExitCode {
         Command::Reboot(args) => device::power::reboot(args),
         Command::Shutdown(args) => device::power::shutdown(args),
         Command::Wifi { command } => device::manage::wifi(command),
+        Command::Watch { command } => device::watch::watch(command),
         Command::New(args) => new::run(&new::Options {
             name: args.name,
             template: args.template,
