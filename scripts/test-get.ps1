@@ -124,7 +124,8 @@ $line = Join-Path $work 'line.ps1'
 
 # Runs get.ps1 with these variables; sets $status and $out.
 function Invoke-Get([hashtable] $variables = @{}) {
-    $all = @{ COMPOTE_RELEASES_URL = $url; COMPOTE_INSTALL_DIR = $script:folder; COMPOTE_NO_PATH = '1' } + $variables
+    $all = @{ COMPOTE_RELEASES_URL = $url; COMPOTE_INSTALL_DIR = $script:folder; COMPOTE_NO_PATH = '1' }
+    foreach ($name in $variables.Keys) { $all[$name] = $variables[$name] }
     foreach ($name in $all.Keys) { Set-Item "env:$name" $all[$name] }
     try {
         $ErrorActionPreference = 'Continue'
