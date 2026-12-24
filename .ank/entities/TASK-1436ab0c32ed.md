@@ -17,5 +17,5 @@ done_criteria: |
 criteria_by: creator
 method: tdd
 schema: 4
-version: 5
+version: 7
 ---
