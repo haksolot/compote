@@ -234,6 +234,23 @@ impl<'a, P: Phone, H: Person> WatchApps<'a, P, H> {
             .await
     }
 
+    /// Whether the watch has the app `bundle_id`. Asks the person nothing.
+    pub async fn has(&mut self, bundle_id: &str) -> Result<bool> {
+        const AGAIN: &str = "Install the app once more, to be asked to trust it again";
+        let record = Record::load(self.config, &self.udid)?
+            .context("The Apple Watch doesn't trust compote")
+            .context(AGAIN)?;
+        self.visit(async |watch| {
+            let mut wire = watch.trusted(&record).await?;
+            watch.has(&mut wire, &record, bundle_id).await
+        })
+        .await
+        .map_err(|error| match refusal(&error) {
+            Some(UNTRUSTED) => error.context(AGAIN),
+            _ => error,
+        })
+    }
+
     /// Removes the app `bundle_id` from the watch. False when the watch doesn't have it.
     pub async fn uninstall(&mut self, bundle_id: &str) -> Result<bool> {
         let record = Record::load(self.config, &self.udid)?.context(
@@ -242,9 +259,7 @@ impl<'a, P: Phone, H: Person> WatchApps<'a, P, H> {
         self.visit(async |watch| watch.uninstall(&record, bundle_id).await)
             .await
             .map_err(|error| match refusal(&error) {
-                Some(UNTRUSTED) => error.context(
-                    "The Apple Watch no longer trusts compote. Remove the app on the watch",
-                ),
+                Some(UNTRUSTED) => error.context("Remove the app on the watch"),
                 _ => error,
             })
     }
@@ -352,6 +367,7 @@ fn explain(error: Error, gone: bool) -> Error {
         (Some(Broken::Closed(_)), _) => {
             "The connection to the Apple Watch was cut. Keep the watch unlocked and near the iPhone, and try again"
         }
+        (_, Some(UNTRUSTED)) => "The Apple Watch no longer trusts compote",
         (_, Some("PasswordProtected")) => "The Apple Watch is locked. Unlock it, and try again",
         (_, Some("UserDeniedPairing")) => {
             "The Apple Watch was told not to trust compote. Try again, and accept on the watch"

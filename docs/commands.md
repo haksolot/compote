@@ -537,7 +537,8 @@ Installing to device: iPhone (Wi-Fi, udid: 00008030-001A2B3C4D5E802E)
 
 An app signed with a free Apple account stops opening after 7 days. `compote refresh` signs
 again the apps that compote installed and whose signature ends within a day, and installs them
-over themselves. It builds nothing, and the apps keep their data. An app that is open is closed.
+over themselves. It builds nothing, and the apps keep their data on the iPhone or iPad. An
+app that is open is closed.
 
 ```console
 $ compote refresh
@@ -565,13 +566,18 @@ com.yourname.Hello on iPhone: refreshed, ends 2026-12-30 21:05
   others go on.
 - The apps keep their App IDs, and no new one is registered. If your account no longer has
   one of them, compote says so: install that app once more.
+- With a free account, it also renews the [watch app](#a-watch-app-with-a-free-account) that
+  compote put on the Apple Watch, after its iOS app. A watch that can't be reached, or no longer
+  trusts compote, leaves the iOS app refreshed: the run ends with 1, and the next one tries the
+  watch alone. A watch app you removed on the watch is not put back. The iPhone may erase the
+  watch app's data on the way.
 - It asks nothing and never logs in. When Apple no longer takes the saved login, it stops and
   says to run `compote auth login --force`.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Every app that was due is refreshed, or none was. |
-| 1 | An app that was due could not be refreshed: its device was away or locked, for example. |
+| 1 | An app that was due could not be refreshed: its device, or its Apple Watch, was away or locked, for example. |
 | 3 | You must log in again. |
 
 ### Refreshing on a timer
@@ -717,9 +723,9 @@ says so, waits for up to 3 minutes, and installs the app again if the iPhone rem
   config directory. The iPhone's own record isn't touched.
 - With several watches paired with the iPhone, compote installs on none: it can't tell which
   one it would reach.
-- `compote refresh` signs the iOS app again, not the copy of the watch app on the watch. After
-  7 days, run `compote install` or `compote dev` again.
-- `compote debug` leaves the watch app out.
+- `compote refresh` renews the watch app too, once this version of compote has installed it.
+- `compote debug` leaves the watch app out. The iPhone may then remove it from the watch, as
+  above; `compote refresh`, or a new install, puts it back.
 - To reach the watch, the iPhone opens ports for compote, which closes them when it ends, on
   Ctrl-C too. If it was killed, the next command that reaches the iPhone closes them, and so
   does unplugging the iPhone.

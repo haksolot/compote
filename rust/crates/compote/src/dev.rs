@@ -299,8 +299,14 @@ impl Session {
                 device::watch::install(&link, &config, &udid, &watch_app, watch, &trust).await;
             self.at_watch.store(false, Ordering::Relaxed);
             self.watch_error = after_watch(installed)?.map(|error| signer.hide(error));
-            if let Some(error) = &self.watch_error {
-                eprintln!("\nError: {}", compote_device::describe_error(error));
+            match &self.watch_error {
+                Some(error) => {
+                    eprintln!("\nError: {}", compote_device::describe_error(error));
+                }
+                None => {
+                    let (signer, app) = (signer.clone(), app.clone());
+                    off_runtime(move || signer.installed_on_watch(&app)).await;
+                }
             }
         }
         Ok(bundle_id)

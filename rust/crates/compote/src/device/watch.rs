@@ -122,6 +122,44 @@ pub async fn install(
     Ok(())
 }
 
+/// Nobody is there: `compote refresh` asks nothing, on the watch either.
+struct Nobody;
+
+impl Person for Nobody {
+    async fn trust(&self) -> Result<()> {
+        Err(NotAllowed::new(
+            "The Apple Watch doesn't trust compote any more. Install the app once more, with compote dev or compote install, to be asked again".into(),
+        )
+        .into())
+    }
+
+    async fn reveal(&self) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn say(&self, line: &str) {
+        println!("{line}");
+    }
+
+    fn progress(&self, _: u64) {}
+
+    async fn interrupted(&self) {
+        watch_app::interrupted().await
+    }
+}
+
+/// Whether the watch paired with the iPhone `udid` has the app `bundle_id`.
+pub async fn has(link: &Link, config: &Path, udid: &str, bundle_id: &str) -> Result<bool> {
+    let mut watch = WatchApps::open(link, config, udid, &Nobody, WAITS).await?;
+    watch.has(bundle_id).await
+}
+
+/// Installs the watch app at `app` over the one that compote installed, asking nothing.
+pub async fn renew(link: &Link, config: &Path, udid: &str, app: &Path) -> Result<()> {
+    let mut watch = WatchApps::open(link, config, udid, &Nobody, WAITS).await?;
+    watch.install(app).await
+}
+
 /// Removes the watch app `bundle_id`. False when the watch doesn't have it.
 pub async fn uninstall(link: &Link, config: &Path, udid: &str, bundle_id: &str) -> Result<bool> {
     let user = User::new("", false);
@@ -172,5 +210,11 @@ mod tests {
         assert!(error.to_string().contains("--trust-watch"), "{error}");
         // `compote dev --watch` stops on it, rather than fail again at each save.
         assert!(error.is::<NotAllowed>());
+    }
+
+    #[tokio::test]
+    async fn an_unattended_refresh_never_agrees_to_anything() {
+        assert!(Nobody.trust().await.unwrap_err().is::<NotAllowed>());
+        assert!(!Nobody.reveal().await.unwrap());
     }
 }

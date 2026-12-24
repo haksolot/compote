@@ -100,6 +100,7 @@ pub fn install(args: InstallArgs) -> Result<bool> {
                         .await
                 })
                 .map_err(|error| signer.hide(error))?;
+                signer.installed_on_watch(&app);
             }
             Ok(true)
         }
@@ -192,11 +193,7 @@ pub struct UninstallArgs {
 fn watch_app_of(apps: &[Installed], udid: &str, identifier: &str) -> String {
     apps.iter()
         .filter(|app| app.udid == udid && app.identifier == identifier)
-        .flat_map(|app| &app.bundles)
-        .find(|bundle| {
-            let name = bundle.path.strip_prefix("Watch/");
-            name.is_some_and(|name| !name.contains('/'))
-        })
+        .find_map(Installed::watch_app)
         .map_or_else(
             || format!("{identifier}.watchkitapp"),
             |bundle| bundle.identifier.clone(),
@@ -320,6 +317,7 @@ mod tests {
             reused: false,
             ends: 0,
             copy: None,
+            on_watch: None,
         };
         let apps = [app];
         assert_eq!(watch_app_of(&apps, "PHONE", "dev.a"), "dev.a.w");

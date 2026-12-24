@@ -1052,6 +1052,28 @@ async fn an_interruption_stops_the_forwards_too() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn looking_for_an_app_asks_nothing() {
+    let config = config();
+    let person = person();
+    let has = async |fake: &Fake| {
+        let mut watch = WatchApps::open(fake, config.path(), IPHONE, &person, WAITS).await?;
+        watch.has(APP).await
+    };
+    let error = text(has(&Fake::new()).await);
+    assert!(error.contains("doesn't trust compote"), "{error}");
+    let fake = Fake::paired(config.path());
+    assert!(!has(&fake).await.unwrap());
+    let fake = fake.with(|state| state.installed = vec![APP.into()]);
+    assert!(has(&fake).await.unwrap());
+    fake.check_all_stopped();
+    let fake = fake.with(|state| state.trusted = None);
+    let error = text(has(&fake).await);
+    assert!(error.contains("no longer trusts compote"), "{error}");
+    assert_eq!(count(&fake.asked(), "Pair"), 0);
+    assert!(person.asked.borrow().is_empty());
+}
+
 // MARK: - Undoing
 
 #[tokio::test(start_paused = true)]
