@@ -68,13 +68,13 @@ An app can carry one Apple Watch app, built from another SwiftPM product:
 | Key | Type | Description |
 |---|---|---|
 | `product` | string | **Required.** The SwiftPM product of the watch app. |
-| `infoPath` | string | The watch app's `Info.plist`. compote fills `WKApplication`, `WKCompanionAppBundleIdentifier` and `CFBundleIdentifier`; values given here win over the generated ones. |
+| `infoPath` | string | The watch app's `Info.plist`. compote fills `WKApplication`, `CFBundleIdentifier` and `WKCompanionAppBundleIdentifier` (`WKWatchOnly` for a watch-only app); values given here win over the generated ones. |
 | `bundleID` | string | Defaults to `<app bundle ID>.watchkitapp`. Must start with the app's bundle ID followed by a dot. |
 | `displayName` | string | Defaults to the app's `displayName`. |
 | `iconPath` | string | Watch icon. Not supported yet: compote refuses it, and a watch app is built without an icon. |
 | `resources` | list of strings | Files or folders copied into the watch app. |
 | `entitlementsPath` | string | Entitlements for the watch app. |
-| `deploymentTarget` | string | Minimum watchOS version, such as `10.0`. Defaults to the lowest version the SDK supports (9.0 for Xcode 27.3). |
+| `deploymentTarget` | string | Minimum watchOS version, such as `10.0`. Defaults to the `.watchOS` version of `Package.swift`, or to the lowest version the SDK supports (9.0 for Xcode 27.3) when it declares none. |
 | `watchOnly` | boolean | `true` for a watch app without an iOS app. compote generates the iOS container it ships in, and `product` can be left out at the top level. |
 
 ```yaml
@@ -87,7 +87,7 @@ watch:
 - `compote dev build` builds the watch app for `arm64_32` and `arm64` and puts it in
   `<App>.app/Watch/<product>.app`. The `arm64` half needs watchOS 26 whatever the
   `deploymentTarget`; watches with an older watchOS run the `arm64_32` one.
-- If `Package.swift` declares `.watchOS(...)`, set `deploymentTarget` to that version or later.
+- A `deploymentTarget` lower than the `.watchOS(...)` of `Package.swift` is refused.
 - An environment's `bundleIDSuffix` goes after the app's part of both bundle IDs:
   `com.yourname.Hello.watch` becomes `com.yourname.Hello.dev.watch`.
 - `extensions` are always iOS extensions.

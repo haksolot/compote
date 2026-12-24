@@ -1,4 +1,4 @@
-//! The Apple Watch app of a project, `watch` in compote.yml (SPEC-70e5): a single-target app in
+//! The Apple Watch app of a project, `watch` in compote.yml (SPEC-246b): a single-target app in
 //! the `Watch` directory of the iOS app, built for the two architectures of watches. A watch-only
 //! app goes in an iOS app that does nothing (ADR-bcee).
 
@@ -74,12 +74,14 @@ pub fn plan(
     }
     let mut generated_info = Dictionary::new();
     generated_info.insert("WKApplication".into(), true.into());
-    generated_info.insert(
-        "WKCompanionAppBundleIdentifier".into(),
-        Value::String(app_id.clone()),
-    );
+    // One or the other: a watch-only app has no companion.
     if watch.watch_only {
         generated_info.insert("WKWatchOnly".into(), true.into());
+    } else {
+        generated_info.insert(
+            "WKCompanionAppBundleIdentifier".into(),
+            Value::String(app_id.clone()),
+        );
     }
     let plan = BundlePlan {
         kind: BundleKind::Watch,
@@ -199,14 +201,21 @@ fn deployment_target(
 ) -> Result<String> {
     let lowest = sdk.minimum_deployment_target.as_deref();
     let lowest = lowest.context("The watchOS SDK does not say which versions it supports")?;
-    let target = watch.deployment_target.as_deref().unwrap_or(lowest);
+    let explicit = watch.deployment_target.as_deref();
+    let needed = package.watchos_deployment_target.as_deref();
+    let target = explicit.or(needed).unwrap_or(lowest);
     if version_is_newer(lowest, target) {
+        if explicit.is_none() {
+            bail!(
+                "Package.swift declares watchOS {target}, and the installed SDK builds for watchOS {lowest} and later: set watch.deploymentTarget to '{lowest}' or later in compote.yml."
+            );
+        }
         bail!(
             "compote.yml: watch.deploymentTarget is {target}, and the installed SDK builds for watchOS {lowest} and later."
         );
     }
     // SwiftPM would refuse it too, in the name of a package the user did not write.
-    if let Some(needed) = package.watchos_deployment_target.as_deref()
+    if let Some(needed) = needed
         && version_is_newer(needed, target)
     {
         bail!(
@@ -376,6 +385,7 @@ mod tests {
         assert_eq!(app["LSApplicationLaunchProhibited"], Value::Boolean(true));
         assert_eq!(text(&app, "CFBundleExecutable"), Some("Clock"));
         assert_eq!(watch["WKWatchOnly"], Value::Boolean(true));
+        assert!(!watch.contains_key("WKCompanionAppBundleIdentifier"));
         assert_eq!(text(&watch, "CFBundleDisplayName"), Some("Mine"));
 
         let dir = tempfile::tempdir().unwrap();
@@ -470,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn the_deployment_target_is_the_lowest_by_default() {
+    fn the_deployment_target_follows_the_package_then_the_sdk() {
         let dir = tempfile::tempdir().unwrap();
         let target = |more: &str, needs: Option<&str>| {
             prepared(dir.path(), more, needs)
@@ -478,11 +488,12 @@ mod tests {
                 .map_err(|error| error.to_string())
         };
         assert_eq!(target("", None).unwrap(), "9.0");
+        assert_eq!(target("", Some("11.0")).unwrap(), "11.0");
         let ten = "  deploymentTarget: '10.0'\n";
         assert_eq!(target(ten, Some("10.0")).unwrap(), "10.0");
         for (more, needs) in [
             ("  deploymentTarget: '8.0'\n", None),
-            ("", Some("10.0")),
+            ("", Some("8.0")),
             (ten, Some("11.0")),
         ] {
             let error = target(more, needs).unwrap_err();
