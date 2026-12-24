@@ -697,6 +697,15 @@ watch unlocked and near the iPhone.
 If the watch app can't be installed, the iOS app stays, compote says why and exits with 1.
 `compote dev` then doesn't launch the iOS app.
 
+> [!WARNING]
+> Installing a new version can erase the watch app's data. When its own copy of the app is
+> updated, the iPhone may remove the watch app from the watch, with its data, before compote
+> puts the new version there. compote can't prevent it. Keep nothing on the watch that you
+> can't lose while you develop.
+
+The iPhone may also be installing or removing the watch app when compote gets there. compote
+says so, waits for up to 3 minutes, and installs the app again if the iPhone removed it.
+
 | Command | What it does |
 | --- | --- |
 | `compote uninstall <app> --watch` | Removes the watch app, then the iOS app. |
