@@ -695,7 +695,9 @@ watch unlocked and near the iPhone.
 3. Open the app on the watch: compote can't open it from the computer.
 
 If the watch app can't be installed, the iOS app stays, compote says why and exits with 1.
-`compote dev` then doesn't launch the iOS app.
+`compote dev` launches the iOS app all the same, and says the watch's error again when it
+ends. `compote dev --watch` tries the watch again at each save. When nobody can be asked about
+the trust record, or you answer no, both stop at once.
 
 > [!WARNING]
 > Installing a new version can erase the watch app's data. When its own copy of the app is
