@@ -158,6 +158,27 @@ impl Link {
         installed_apps(&mut proxy).await
     }
 
+    /// The Apple Watches paired with the device: none with an iPad.
+    pub async fn watches(&mut self) -> Result<Vec<watches::Watch>> {
+        let model = match self {
+            Link::Usb(provider) => {
+                let mut lockdown = lockdown_session(provider).await?;
+                lockdown.get_value(Some("ProductType"), None).await?
+            }
+            Link::Wifi { handle, handshake } => {
+                let mut lockdown = LockdownClient::connect_rsd(handle, handshake).await?;
+                lockdown.get_value(Some("ProductType"), None).await?
+            }
+        };
+        if !model.as_string().is_some_and(|m| m.starts_with("iPhone")) {
+            return Ok(Vec::new());
+        }
+        match self {
+            Link::Usb(provider) => watches::paired(provider).await,
+            Link::Wifi { handle, handshake } => watches::paired_rsd(handle, handshake).await,
+        }
+    }
+
     /// Uninstalls the app `bundle_id`, with its data.
     pub async fn uninstall(&mut self, bundle_id: &str) -> Result<()> {
         let mut proxy = match self {

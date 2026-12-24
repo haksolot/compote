@@ -92,7 +92,7 @@ impl Account {
     fn stop(&self, error: anyhow::Error) -> Stop {
         let refused = error.is::<LoginRefused>();
         let error = match &self.token {
-            Some(token) => Private::new(token, None).hide(error),
+            Some(token) => Private::new(token, &[]).hide(error),
             None => error,
         };
         match refused {

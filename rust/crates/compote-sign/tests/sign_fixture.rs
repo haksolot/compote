@@ -4,13 +4,14 @@
 
 use std::{collections::BTreeMap, fs, path::Path};
 
-use apple_codesign::{MachFile, SignatureReader};
+use apple_codesign::{MachFile, SignatureReader, UniversalBinaryBuilder, cryptography::DigestType};
 use compote_sign::{
     BundleSigning, EMBEDDED_PROFILE, Identity, SigningIdentity, nested_bundles,
     profile_entitlements, read_entitlements, sign_app,
 };
 
 const EXECUTABLE: &[u8] = include_bytes!("fixtures/executable");
+const WATCH_EXECUTABLE: &[u8] = include_bytes!("fixtures/executable-arm64_32");
 const CERTIFICATE: &[u8] = include_bytes!("fixtures/certificate.der");
 const KEY: &[u8] = include_bytes!("fixtures/key.pem");
 const PROFILE: &[u8] = include_bytes!("fixtures/profile.mobileprovision");
@@ -161,6 +162,107 @@ fn signs_an_app_and_its_extension() {
         SignatureReader::from_path(&app).unwrap(),
         SignatureReader::Bundle(_)
     ));
+}
+
+/// A watch app, for the two architectures of watches, names its iPhone app: it is signed before
+/// the app that seals it, and follows its new identifier.
+#[test]
+fn signs_a_watch_app_before_its_app() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = fixture_app(tmp.path());
+    let watch = app.join("Watch/Clock.app");
+    let older = watch.join("PlugIns/Older.appex");
+    fs::create_dir_all(&older).unwrap();
+    let mut universal = UniversalBinaryBuilder::default();
+    universal.add_binary(WATCH_EXECUTABLE.to_vec()).unwrap();
+    universal.add_binary(EXECUTABLE.to_vec()).unwrap();
+    let mut executable = Vec::new();
+    universal.write(&mut executable).unwrap();
+    fs::write(watch.join("Clock"), &executable).unwrap();
+    fs::write(older.join("Older"), &executable).unwrap();
+    let with = |id: &str, name: &str, more: &str| {
+        info_plist(id, name, "APPL").replacen("<dict>", &format!("<dict>{more}"), 1)
+    };
+    let companion = "<key>WKCompanionAppBundleIdentifier</key><string>old.fixture</string>";
+    let info = with("old.fixture.watchkitapp", "Clock", companion);
+    fs::write(watch.join("Info.plist"), info).unwrap();
+    let extension = "<key>NSExtension</key><dict><key>NSExtensionAttributes</key><dict>\
+        <key>WKAppBundleIdentifier</key><string>old.fixture.watchkitapp</string></dict></dict>";
+    let info = with("old.fixture.watchkitapp.older", "Older", extension);
+    fs::write(older.join("Info.plist"), info).unwrap();
+
+    let signing = |id: &str| BundleSigning {
+        bundle_id: Some(id.into()),
+        profile: Some(PROFILE.to_vec()),
+        entitlements: Some(plist::Dictionary::from_iter([(
+            "application-identifier".to_owned(),
+            plist::Value::from(id),
+        )])),
+    };
+    let bundles = BTreeMap::from([
+        (String::new(), signing("new.app")),
+        ("PlugIns/Widget.appex".into(), signing("new.app.widget")),
+        ("Watch/Clock.app".into(), signing("new.app.clock")),
+        (
+            "Watch/Clock.app/PlugIns/Older.appex".into(),
+            signing("new.app.clock.older"),
+        ),
+    ]);
+    let identity = Identity::Certificate(Box::new(SigningIdentity::new(CERTIFICATE, KEY).unwrap()));
+    sign_app(&app, &identity, &bundles).unwrap();
+
+    let info = |bundle: &Path| {
+        let info = plist::Value::from_file(bundle.join("Info.plist")).unwrap();
+        info.into_dictionary().unwrap()
+    };
+    assert_eq!(bundle_id(&watch), "new.app.clock");
+    assert_eq!(
+        info(&watch)["WKCompanionAppBundleIdentifier"].as_string(),
+        Some("new.app")
+    );
+    let extension = info(&older)["NSExtension"].clone();
+    let attributes = extension.into_dictionary().unwrap()["NSExtensionAttributes"].clone();
+    assert_eq!(
+        attributes.into_dictionary().unwrap()["WKAppBundleIdentifier"].as_string(),
+        Some("new.app.clock")
+    );
+
+    // Each architecture is signed, with the entitlements of the watch app.
+    let signed = fs::read(watch.join("Clock")).unwrap();
+    let file = MachFile::parse(&signed).unwrap();
+    assert_eq!(file.iter_macho().count(), 2);
+    for macho in file.iter_macho() {
+        let signature = macho.code_signature().unwrap().expect("signed");
+        assert!(signature.signed_data().unwrap().is_some());
+        let entitlements = signature.entitlements().unwrap().expect("entitlements");
+        assert!(
+            entitlements
+                .as_str()
+                .contains("<string>new.app.clock</string>")
+        );
+    }
+
+    // The app seals the watch app as it was once signed.
+    let resources = plist::Value::from_file(app.join("_CodeSignature/CodeResources")).unwrap();
+    let resources = resources.into_dictionary().unwrap()["files2"].clone();
+    let resources = resources.into_dictionary().unwrap();
+    for sealed in [
+        "Clock",
+        "Info.plist",
+        EMBEDDED_PROFILE,
+        "_CodeSignature/CodeResources",
+    ] {
+        let hash = resources[&format!("Watch/Clock.app/{sealed}")]
+            .as_dictionary()
+            .and_then(|entry| entry.get("hash2")?.as_data())
+            .unwrap();
+        let data = fs::read(watch.join(sealed)).unwrap();
+        assert_eq!(
+            hash,
+            DigestType::Sha256.digest_data(&data).unwrap(),
+            "{sealed}"
+        );
+    }
 }
 
 /// `compote refresh` signs again an app that is signed already.

@@ -132,7 +132,8 @@ impl SigningIdentity {
 /// What to do to one bundle of the app before it is signed.
 #[derive(Debug, Clone, Default)]
 pub struct BundleSigning {
-    /// New `CFBundleIdentifier`, written to the bundle's Info.plist.
+    /// New `CFBundleIdentifier`, written to the bundle's Info.plist, and wherever another
+    /// listed bundle names this one: a watch app names its iPhone app.
     pub bundle_id: Option<String>,
     /// Raw provisioning profile, written as `embedded.mobileprovision`.
     pub profile: Option<Vec<u8>>,
@@ -194,9 +195,18 @@ pub fn sign_app(
         }
     }
 
+    let mut renamed = BTreeMap::new();
     for (dir, _, bundle, _) in &scoped {
-        if let Some(id) = &bundle.bundle_id {
-            set_bundle_identifier(&dir.join("Info.plist"), id)?;
+        if let Some(id) = &bundle.bundle_id
+            && let Some(former) = InfoPlist::read(&dir.join("Info.plist"))?.identifier()
+        {
+            renamed.insert(former.to_owned(), id.as_str());
+        }
+    }
+    for (dir, _, bundle, _) in &scoped {
+        let mut info = InfoPlist::read(&dir.join("Info.plist"))?;
+        if info.rename(bundle.bundle_id.as_deref(), &renamed) {
+            info.write()?;
         }
         if let Some(profile) = &bundle.profile {
             let target = dir.join(EMBEDDED_PROFILE);
@@ -339,27 +349,74 @@ fn bundle_scope_with(path: &str, separator: &str) -> Result<SettingsScope> {
     ))
 }
 
-fn set_bundle_identifier(info_plist: &Path, id: &str) -> Result<()> {
-    let bad = |message: String| Error::InfoPlist {
-        path: info_plist.to_owned(),
-        message,
-    };
-    let data = fs::read(info_plist).map_err(io(info_plist))?;
-    let binary = data.starts_with(b"bplist");
-    let mut dict = plist::Value::from_reader(Cursor::new(&data))
-        .map_err(|e| bad(e.to_string()))?
-        .into_dictionary()
-        .ok_or_else(|| bad("not a plist dictionary".into()))?;
-    dict.insert("CFBundleIdentifier".into(), id.into());
-    let value = plist::Value::Dictionary(dict);
-    let mut out = Vec::new();
-    if binary {
-        value.to_writer_binary(&mut out)
-    } else {
-        value.to_writer_xml(&mut out)
+struct InfoPlist {
+    path: PathBuf,
+    dict: plist::Dictionary,
+    binary: bool,
+}
+
+impl InfoPlist {
+    fn read(path: &Path) -> Result<Self> {
+        let bad = |message: String| Error::InfoPlist {
+            path: path.to_owned(),
+            message,
+        };
+        let data = fs::read(path).map_err(io(path))?;
+        let dict = plist::Value::from_reader(Cursor::new(&data))
+            .map_err(|e| bad(e.to_string()))?
+            .into_dictionary()
+            .ok_or_else(|| bad("not a plist dictionary".into()))?;
+        Ok(Self {
+            path: path.to_owned(),
+            dict,
+            binary: data.starts_with(b"bplist"),
+        })
     }
-    .map_err(|e| bad(e.to_string()))?;
-    fs::write(info_plist, out).map_err(io(info_plist))
+
+    fn identifier(&self) -> Option<&str> {
+        self.dict.get("CFBundleIdentifier")?.as_string()
+    }
+
+    /// Gives the bundle its new identifier, and the bundles it names theirs (`renamed`, from
+    /// former to new). Says whether anything changed.
+    fn rename(&mut self, id: Option<&str>, renamed: &BTreeMap<String, &str>) -> bool {
+        let former = self.dict.clone();
+        if let Some(id) = id {
+            self.dict.insert("CFBundleIdentifier".into(), id.into());
+        }
+        let follow = |value: Option<&mut plist::Value>| {
+            if let Some(value) = value
+                && let Some(new) = value.as_string().and_then(|id| renamed.get(id))
+            {
+                *value = (*new).into();
+            }
+        };
+        // The iPhone app of a watch app, and the watch app of an extension of the older kind.
+        follow(self.dict.get_mut("WKCompanionAppBundleIdentifier"));
+        let attributes = self
+            .dict
+            .get_mut("NSExtension")
+            .and_then(plist::Value::as_dictionary_mut)
+            .and_then(|extension| extension.get_mut("NSExtensionAttributes"))
+            .and_then(plist::Value::as_dictionary_mut);
+        follow(attributes.and_then(|a| a.get_mut("WKAppBundleIdentifier")));
+        self.dict != former
+    }
+
+    fn write(self) -> Result<()> {
+        let value = plist::Value::Dictionary(self.dict);
+        let mut out = Vec::new();
+        if self.binary {
+            value.to_writer_binary(&mut out)
+        } else {
+            value.to_writer_xml(&mut out)
+        }
+        .map_err(|e| Error::InfoPlist {
+            path: self.path.clone(),
+            message: e.to_string(),
+        })?;
+        fs::write(&self.path, out).map_err(io(&self.path))
+    }
 }
 
 fn make_writable(root: &Path) -> Result<Vec<PathBuf>> {

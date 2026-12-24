@@ -429,24 +429,13 @@ mod tests {
         }
     }
 
-    /// Signed as the others are, the watch app would reach a device with a profile that leaves
-    /// the watch out.
     #[test]
-    fn what_does_not_know_watch_apps_refuses_them() {
+    fn an_xcode_project_is_not_generated_without_the_watch_app() {
         let dir = tempfile::tempdir().unwrap();
         project(
             dir.path(),
             &format!("{BASE}watch:\n  product: Clock\n"),
             None,
-        );
-        let options = BuildOptions {
-            signed: true,
-            ..BuildOptions::default()
-        };
-        let error = super::super::build(dir.path(), &options).err().unwrap();
-        assert!(
-            error.to_string().contains("can't sign Apple Watch"),
-            "{error}"
         );
         let error = super::super::generate_xcode_project(dir.path()).unwrap_err();
         assert!(error.to_string().contains("Apple Watch"), "{error}");

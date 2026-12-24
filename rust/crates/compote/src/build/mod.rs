@@ -36,8 +36,6 @@ pub struct BuildOptions {
     /// Scheme of the Xcode project, before compote.yml's.
     pub scheme: Option<String>,
     pub scripts: Option<crate::xcode::Scripts>,
-    /// The app is then signed with the Apple ID, for a device.
-    pub signed: bool,
 }
 
 pub struct BuildResult {
@@ -342,11 +340,6 @@ pub fn build(directory: &Path, options: &BuildOptions) -> Result<BuildResult> {
     }
     if scheme.is_some() {
         bail!("Scheme selection requires an Xcode project or workspace.");
-    }
-    if options.signed && project.config.watch.is_some() {
-        bail!(
-            "compote can't sign Apple Watch apps yet: `compote dev build` builds this project, without --sign."
-        );
     }
     let sdk = DarwinSdk::installed()?;
     let arch = triple.split('-').next().unwrap_or("arm64");

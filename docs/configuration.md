@@ -95,9 +95,11 @@ watch:
   kept it, install it again; `compote doctor` tells.
 
 > [!NOTE]
-> compote builds watch apps but doesn't sign them for a watch yet: `compote dev` and
-> `compote dev build --sign` refuse a project with `watch`. Asset catalogs and `.metal` files
-> of the watch app are refused too, because compote only compiles them for iOS.
+> Asset catalogs and `.metal` files of the watch app are refused, because compote only
+> compiles them for iOS.
+
+`compote dev` signs the watch app and installs it with the iOS app; see [Apple Watch
+apps](commands.md#apple-watch-apps).
 
 ### `info`
 

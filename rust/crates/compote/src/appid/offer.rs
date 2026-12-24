@@ -44,7 +44,7 @@ fn used(identifier: &str, installed: &[App], except: &str) -> bool {
     })
 }
 
-/// The identifiers of the app and its extensions when the app takes `base`. iOS wants those of
+/// The identifiers of the app, its extensions and its watch app when the app takes `base`. iOS wants those of
 /// the extensions to start with the app's: each takes its usual one under `base`, or, when the
 /// account lacks it, another that compote made under `base`.
 pub fn assign(base: &str, account: &ListAppIdsResponse, request: &Request<'_>) -> Vec<String> {
@@ -135,8 +135,12 @@ impl Offers {
                 short(&offer.names[0])
             ));
             for (bundle, name) in request.bundles.iter().zip(&offer.names).skip(1) {
+                let kind = match bundle.path.strip_prefix("Watch/") {
+                    Some(app) if app.ends_with(".app") => "watch app",
+                    _ => "extension",
+                };
                 lines.push(format!(
-                    "      its extension {} as {}",
+                    "      its {kind} {} as {}",
                     short(&bundle.original),
                     short(name)
                 ));
@@ -152,7 +156,7 @@ impl Offers {
             (self.used, "used by apps on this device"),
             (
                 self.incomplete,
-                "with no App IDs under them for this app's extensions",
+                "with no App IDs under them for this app's extensions or watch app",
             ),
             (
                 self.theirs,

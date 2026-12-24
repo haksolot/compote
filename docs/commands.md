@@ -664,12 +664,35 @@ Unregister-ScheduledTask 'compote refresh'   # to remove it
 
 The task runs while you are logged in, and a console window shows for as long as it runs.
 
+## Apple Watch apps
+
+`compote dev`, `compote install`, `dev sign` and `dev build --sign` also sign the watch app
+that an app carries. With the iPhone, compote finds the Apple Watches paired with it. Before
+it registers anything, it lists what your Apple account needs and doesn't have yet:
+
+- the iPhone and each paired watch, registered as devices;
+- an App ID for the watch app, beside the app's own.
+
+The iPhone then sends the watch app to the watch by itself, once it trusts the developer
+(Settings > General > VPN & Device Management).
+
+- `compote app-id plan <app>` says the same and changes nothing.
+- `compote dev sign` reaches no iPhone: give the watch with `--watch-udid <UDID>`.
+- `compote dev build --sign` registers no device: only the watches that are registered
+  already can open the watch app.
+- An app that is for the watch alone is installed on the iPhone but not launched: open it on
+  the watch. `compote debug` doesn't debug it.
+
+> [!WARNING]
+> With a free Apple account, the watch app may never reach the watch: watchOS 10.6.2 refused
+> one that came through the iPhone (`MIInstallerErrorDomain 111`). It still uses an App ID.
+
 ## App IDs of a free account
 
-Each app, and each of its extensions, is signed under an App ID of your Apple account. A
-free account may make 10 in 7 days (see [what a free account
-allows](troubleshooting.md#apple-account-limits)). compote works out what the app and its
-extensions need together, and when Apple's count says they don't all fit, registers none.
+Each app, each of its extensions and its watch app is signed under an App ID of your Apple
+account. A free account may make 10 in 7 days (see [what a free account
+allows](troubleshooting.md#apple-account-limits)). compote works out what they all need
+together, and when Apple's count says they don't all fit, registers none.
 
 At the limit, compote lists the App IDs it made before that no app on the device uses, and
 you pick one, once or each time you sign this app. The app is then signed, installed and
@@ -691,8 +714,8 @@ Options of `compote dev`, `dev build --sign`, `dev sign`, `install` and `debug`:
 
 - compote takes an App ID for its own when it has both the identifier (`XTL-<team>.…`) and
   the name (`XTool …`) that compote gives. Any other is taken for yours and never offered.
-- iOS wants an extension's identifier to start with its app's, so an app with a widget can
-  only take an App ID that has another one under it.
+- iOS wants an extension's identifier to start with its app's, so an app with a widget or a
+  watch app can only take an App ID that has another one under it.
 - iOS treats two apps with the same identifier as one: installing under an App ID whose app
   is on the device replaces that app **and destroys its data**. compote says so and asks. It
   only sees the device it installs on: your other devices may still have the old app.

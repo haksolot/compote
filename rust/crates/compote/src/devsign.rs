@@ -6,7 +6,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
+use compote_device::text::printable;
 use compote_sign::{BundleSigning, Identity};
 
 use crate::appid::{
@@ -14,6 +15,7 @@ use crate::appid::{
 };
 use crate::auth::{self, Developer};
 use crate::refresh::store::{Installed, SignedBundle, Store};
+use compote_device::watches::Watch;
 
 /// The bundle ID of the bundle at `dir`, as its Info.plist has it.
 pub fn bundle_id(dir: &Path) -> Result<String> {
@@ -31,6 +33,35 @@ fn end_in(profile: &plist::Dictionary) -> Result<i64> {
         .and_then(|date| date.as_date())
         .context("The provisioning profile has no ExpirationDate")?;
     Ok(crate::refresh::seconds(date.into()))
+}
+
+/// Whether `app` does nothing but carry a watch-only app: iOS does not open it.
+pub fn is_watch_container(app: &Path) -> bool {
+    let info = plist::Value::from_file(app.join("Info.plist")).ok();
+    let info = info.as_ref().and_then(|info| info.as_dictionary());
+    info.and_then(|info| info.get("ITSWatchOnlyContainer"))
+        .and_then(|value| value.as_boolean())
+        == Some(true)
+}
+
+/// Checks that the watches may open what is signed with `profile`: otherwise the app would
+/// only be refused once on its way to them.
+fn check_watches(profile: &plist::Dictionary, watches: &[Watch], bundle: &str) -> Result<()> {
+    let Some(devices) = profile.get("ProvisionedDevices").and_then(|d| d.as_array()) else {
+        return Ok(());
+    };
+    let listed = |watch: &Watch| {
+        let mut udids = devices.iter().filter_map(|d| d.as_string());
+        udids.any(|udid| udid.eq_ignore_ascii_case(&watch.udid))
+    };
+    match watches.iter().find(|watch| !listed(watch)) {
+        None => Ok(()),
+        Some(watch) => bail!(
+            "Apple's profile for {} is not for the Apple Watch {}, which would refuse the app. Nothing was signed.",
+            appid::short(bundle),
+            printable(appid::watch_name(watch))
+        ),
+    }
 }
 
 fn info_string(dir: &Path, key: &str) -> Result<String> {
@@ -79,27 +110,32 @@ pub struct Signer {
 
 /// Registers the device, when given, and gets the certificate and profiles to sign `app` with.
 pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -> Result<Signer> {
+    let bundles = appid::bundles(app)?;
+    if let Some(device) = &destination
+        && device.watches.is_none()
+        && appid::has_watch(&bundles)
+    {
+        bail!(
+            "{} has an Apple Watch app: give the UDID of the watch too, with --watch-udid.",
+            app.display()
+        );
+    }
     let config = crate::paths::config_directory()?;
     let token = auth::token::saved(&config)?;
-    let bundles = appid::bundles(app)?;
     let mut choices = Choices::load(&config)?;
-    let private = Private::new(&token, destination.as_ref().map(|d| d.udid.as_str()));
+    let udids = destination.as_ref().map(Destination::udids);
+    let private = Private::new(&token, &udids.unwrap_or_default());
     let runtime = auth::runtime()?;
     let prepared = runtime.block_on(async {
         let mut developer = Developer::restore(&config, &token).await?;
         let team = developer.team.team_id.clone();
-        if let Some(device) = &destination {
-            eprintln!("Registering the device {}...", device.name);
-            developer
-                .register_device(&device.udid, &device.name)
-                .await?;
-        }
         let request = appid::Request {
             team: &team,
             bundles: &bundles,
             destination: destination.as_ref(),
             args,
         };
+        appid::register_devices(&mut developer, &mut Terminal, &choices, &request).await?;
         // Before the certificate, which may ask to revoke another.
         let placement = appid::place(&mut developer, &mut Terminal, &mut choices, &request).await?;
         eprintln!("Fetching the development certificate...");
@@ -112,6 +148,10 @@ pub fn prepare(app: &Path, destination: Option<Destination>, args: &AppIdArgs) -
                 appid::short(&app_id.identifier)
             );
             let profile = developer.profile(app_id).await?;
+            if let Some(device) = destination.as_ref().filter(|_| bundle.for_watch()) {
+                let content = compote_sign::decode_profile(&profile)?;
+                check_watches(&content, device.watches(), &app_id.identifier)?;
+            }
             let mut entitlements = compote_sign::profile_entitlements(&profile)?;
             if placement.reused {
                 let (kept, lacks) = offer::fit(entitlements, &bundle.entitlements);
@@ -172,6 +212,17 @@ impl Signer {
         }
     }
 
+    /// Once the app is installed, says how its watch app gets to the watch.
+    pub fn say_watch(&self) {
+        let watches = self.destination.as_ref().map(Destination::watches);
+        for watch in watches.unwrap_or_default() {
+            eprintln!(
+                "The iPhone now sends the watch app to {} by itself, once it trusts the developer (Settings > General > VPN & Device Management). The Watch app of the iPhone shows it.",
+                printable(appid::watch_name(watch))
+            );
+        }
+    }
+
     /// Remembers that `app`, signed, is on the device now: to know it again when it is updated,
     /// and to refresh it before its profile ends.
     pub fn installed(&self, app: &Path) {
@@ -211,6 +262,7 @@ impl Signer {
             executable: info_string(app, "CFBundleExecutable").ok(),
             team: self.team.clone(),
             bundles,
+            watches: device.watches().iter().map(|w| w.udid.clone()).collect(),
             reused: self.reused,
             ends,
             copy: None,
@@ -272,6 +324,63 @@ async fn confirm_revocation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_must_be_for_the_watch() {
+        let watch = |udid: &str| Watch {
+            udid: udid.into(),
+            name: Some("My Watch".into()),
+            model: None,
+            version: None,
+        };
+        let paired = [watch("00008030-001A2B3C4D5E802E")];
+        let profile = |udids: &[&str]| {
+            let udids = udids.iter().map(|udid| (*udid).into()).collect();
+            let devices = plist::Value::Array(udids);
+            plist::Dictionary::from_iter([("ProvisionedDevices".to_owned(), devices)])
+        };
+        let check = |profile: &plist::Dictionary| {
+            check_watches(profile, &paired, "XTL-TEAMID1234.com.a.app.watchkitapp")
+        };
+        check(&profile(&["phone", "00008030-001a2b3c4d5e802e"])).unwrap();
+        // A profile without a list is for any device.
+        check(&plist::Dictionary::new()).unwrap();
+        let error = check(&profile(&["phone"])).unwrap_err().to_string();
+        assert!(
+            error.contains("My Watch") && error.contains(" com.a.app.watchkitapp "),
+            "{error}"
+        );
+    }
+
+    /// Refused before a login is looked for.
+    #[test]
+    fn the_watch_must_be_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("App.app");
+        for (path, id) in [("", "com.a.app"), ("Watch/W.app", "com.a.app.watchkitapp")] {
+            let bundle = app.join(path);
+            std::fs::create_dir_all(&bundle).unwrap();
+            let info = plist::Dictionary::from_iter([
+                ("CFBundleIdentifier".to_owned(), plist::Value::from(id)),
+                ("ITSWatchOnlyContainer".to_owned(), path.is_empty().into()),
+            ]);
+            plist::Value::Dictionary(info)
+                .to_file_xml(bundle.join("Info.plist"))
+                .unwrap();
+        }
+        let phone = Destination {
+            udid: "00008030-001A2B3C4D5E802E".into(),
+            name: "iPhone".into(),
+            installed: None,
+            watches: None,
+        };
+        let error = prepare(&app, Some(phone), &AppIdArgs::default())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("--watch-udid"), "{error}");
+        assert!(is_watch_container(&app));
+        assert!(!is_watch_container(&app.join("Watch/W.app")));
+    }
 
     #[test]
     fn the_end_of_a_profile_is_read() {
