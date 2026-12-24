@@ -117,7 +117,7 @@ Windows SDK files, once you confirm that you hold a Visual Studio licence.
 
 | File | Source | Size |
 |---|---|---|
-| Swift 6.4.4 | `download.swift.org` | ~1.2 GB on Windows, ~1 GB on Linux |
+| Swift 6.4.4 | `download.swift.org` | ~1.3 GB on Windows, ~1.1 GB on Linux |
 | MSVC C runtime and Windows SDK files (Windows) | Microsoft's download servers | ~113 MB |
 
 ## Local Anisette

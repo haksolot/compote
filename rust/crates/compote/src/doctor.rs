@@ -305,6 +305,37 @@ fn msvc_check() -> Option<Check> {
     })
 }
 
+fn swift_ok(version: &str, source: crate::toolchain::Source) -> Check {
+    use crate::toolchain::{Source, VERSION, pin_for_host};
+    match source {
+        Source::Compote => Check::ok(format!("Swift {version}, compote's own")),
+        Source::Variable => Check::ok(format!("Swift {version}, from COMPOTE_SWIFT")),
+        Source::Path => {
+            let check = Check::ok(format!("Swift {version}, from your PATH"));
+            match pin_for_host() {
+                Ok(pin) => check.detail(format!(
+                    "`compote setup` would install its own Swift {VERSION} beside it: {:.1} GB to download.",
+                    pin.download_size() as f64 / 1e9
+                )),
+                Err(_) => check,
+            }
+        }
+    }
+}
+
+/// The version of `swift`, when it runs.
+pub fn swift_version(swift: &crate::toolchain::Swift) -> Option<String> {
+    let output = swift
+        .command()
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let (major, minor, patch) = parse_swift_version(&String::from_utf8_lossy(&output.stdout))
+        .or_else(|| parse_swift_version(&String::from_utf8_lossy(&output.stderr)))?;
+    Some(format!("{major}.{minor}.{patch}"))
+}
+
 pub fn swift_check() -> Check {
     let swift = crate::toolchain::resolve();
     let fix = swift_fix(&swift);
@@ -329,7 +360,7 @@ pub fn swift_check() -> Check {
         Some(v @ (major, minor, patch)) => {
             let version = format!("{major}.{minor}.{patch}");
             if v >= (6, 4, 0) {
-                Check::ok(format!("Swift {version}"))
+                swift_ok(&version, swift.source)
             } else {
                 Check::fail(format!("Swift {version} is too old")).fix(fix)
             }
@@ -767,6 +798,23 @@ pub fn checks_for_device(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_whose_swift_it_is_and_what_setup_would_add() {
+        use crate::toolchain::{Source, pin_for_host};
+        let own = swift_ok("6.4.4", Source::Compote);
+        assert_eq!(own.title, "Swift 6.4.4, compote's own");
+        assert!(own.detail.is_none());
+        assert!(swift_ok("6.4.4", Source::Variable).detail.is_none());
+        let path = swift_ok("6.4.4", Source::Path);
+        assert_eq!(path.status, Status::Ok);
+        assert_eq!(path.title, "Swift 6.4.4, from your PATH");
+        // Not where compote downloads none, as on macOS.
+        assert_eq!(path.detail.is_some(), pin_for_host().is_ok());
+        if let Some(detail) = path.detail {
+            assert!(detail.contains("GB to download"), "{detail}");
+        }
+    }
 
     #[test]
     fn reports_the_watchos_sdk() {

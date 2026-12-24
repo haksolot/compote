@@ -7,7 +7,7 @@ You need:
 
 - an Apple ID (a free account works) and an iPhone or iPad;
 - `Xcode.xip`, which you download from Apple in a browser (see [below](#the-ios-sdk));
-- about 15 GB of free disk space: Swift (3 GB on Windows), the iOS SDK (2 GB), `Xcode.xip`
+- about 15 GB of free disk space: Swift (4 GB, 5 while it unpacks), the iOS SDK (2 GB), `Xcode.xip`
   while it is read, and your builds.
 
 ## 1. Install compote
@@ -155,13 +155,14 @@ The first command that reaches the iPhone asks you, on its screen, to trust this
 ### Swift
 
 compote downloads Swift 6.4.4 from swift.org, checks it, and keeps it in its own folder: nothing else
-on the computer uses it.
+on the computer uses it. That is so even when you have a Swift already, which stays as it is: to build
+with yours, set `COMPOTE_SWIFT` to the path of its `swift` first.
 
-- **Windows**: about 1.2 GB. Swift also needs Microsoft's C runtime and Windows SDK files. compote
+- **Windows**: about 1.3 GB to download. Swift also needs Microsoft's C runtime and Windows SDK files. compote
   offers to download them (about 113 MB) if you confirm that you hold a Visual Studio licence, the
   free Community one included. Otherwise, install Visual Studio Build Tools yourself. Extracting the
   SDK also needs Developer Mode, in the Settings of Windows.
-- **Linux**: about 1 GB, for Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, Fedora 41, Amazon
+- **Linux**: about 1.1 GB to download, for Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, Fedora 41, Amazon
   Linux 2023 and Red Hat 9 and 10. On another distribution, such as Arch, install Swift 6.4 or later
   yourself and put it on the `PATH`, or name it in `COMPOTE_SWIFT`. On Debian, install `libncurses6`
   too.

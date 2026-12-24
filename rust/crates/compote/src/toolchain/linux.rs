@@ -244,6 +244,7 @@ pub fn install(archive: &Archive, dir: &Path) -> Result<()> {
     super::download_checked(
         &archive.url(),
         None,
+        None,
         archive.size,
         archive.sha256,
         &download,
