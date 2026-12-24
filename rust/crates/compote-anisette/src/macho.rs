@@ -1,7 +1,7 @@
 //! The Mach-O view the runtime needs: load commands, symbols, exports, and the
 //! relocations that move an image to its guest address.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::bytes::{Cursor, c_string, check_range, put_u64, slice, u16_at, u32_at, u64_at};
 use crate::error::{Error, Result, add_signed, bail, guest_add, require};
@@ -290,7 +290,7 @@ impl MachO {
     }
 
     /// Replaces pointers to shared-cache functions with their guest stubs.
-    pub fn prelink(&mut self, external: &HashMap<u64, u64>) -> Result<()> {
+    pub fn prelink(&mut self, external: &BTreeMap<u64, u64>) -> Result<()> {
         let segments = self.segments.clone();
         for segment in segments {
             if segment.name == "__TEXT" || segment.name == "__LINKEDIT" || segment.length < 8 {

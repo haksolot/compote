@@ -140,6 +140,8 @@ struct LocalAnisette {
 
 impl LocalAnisette {
     fn start(identity: &Identity) -> Result<Self> {
+        // First, so that nothing is downloaded or asked for when it can't be used.
+        compote_anisette::check_program()?;
         let anisette = match Anisette::load() {
             Ok(anisette) => anisette,
             Err(_) => {

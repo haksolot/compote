@@ -491,6 +491,11 @@ pub fn account_checks(config: &Path) -> Vec<Check> {
         ),
     }
 
+    checks.push(match compote_anisette::check_program() {
+        Ok(version) => Check::ok(format!("compote-adi {version} found")),
+        Err(error) => Check::fail("compote-adi can't be used").detail(error.to_string()),
+    });
+
     // Anisette is always generated on this machine (compote-anisette): there is no remote
     // provider to warn about, as the Swift implementation does for COMPOTE_ANISETTE_PROVIDER.
     let ready = compote_anisette::default_anisette_directory()

@@ -1,7 +1,7 @@
 //! Runs against the Apple assets in compote's cache when they are there (they are
 //! downloaded by the Swift compote's first login); skipped otherwise, as on CI.
 
-use compote_anisette::{Anisette, Error, default_anisette_directory, read_assets};
+use compote_anisette::{Anisette, default_anisette_directory, read_assets};
 
 fn cached() -> Option<Anisette> {
     let directory = Anisette::assets_directory(&default_anisette_directory()?);
@@ -35,13 +35,4 @@ fn prepared_images_match_swift_anisette() {
             "{name}"
         );
     }
-}
-
-#[test]
-fn an_unprovisioned_identity_is_reported_as_such() {
-    let Some(anisette) = cached() else { return };
-    let context = anisette.open([0x42; 16], &[]).expect("ADI starts");
-    let error = context.request_otp().unwrap_err();
-    assert!(error.is_not_provisioned(), "{error}");
-    assert_eq!(error.adi_status(), Some(Error::NOT_PROVISIONED));
 }

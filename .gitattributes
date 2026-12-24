@@ -4,3 +4,4 @@ swift/Examples/DemoXcode/Resources/*.txt text eol=lf
 # Written into Swift files, and compared with generated ones.
 rust/crates/compote/src/build/assets/**/*.swift text eol=lf
 rust/crates/compote/src/build/assets/fixtures/*.bin binary
+rust/crates/compote-adi/tests/recorded.txt text eol=lf

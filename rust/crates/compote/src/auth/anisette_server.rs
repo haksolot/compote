@@ -110,10 +110,10 @@ fn identifier(value: &Value) -> std::result::Result<[u8; 16], Error> {
     let bytes = value
         .as_str()
         .and_then(|text| STANDARD.decode(text).ok())
-        .ok_or_else(|| Error::from_message("invalid identifier"))?;
+        .ok_or_else(|| Error::new("invalid identifier"))?;
     bytes
         .try_into()
-        .map_err(|_| Error::from_message("identifier is not 16 bytes"))
+        .map_err(|_| Error::new("identifier is not 16 bytes"))
 }
 
 fn get_headers(anisette: &Anisette, request: &Value) -> Value {
@@ -122,7 +122,7 @@ fn get_headers(anisette: &Anisette, request: &Value) -> Value {
         let state = request["adi_pb"]
             .as_str()
             .and_then(|text| STANDARD.decode(text).ok())
-            .ok_or_else(|| Error::from_message("invalid adi_pb"))?;
+            .ok_or_else(|| Error::new("invalid adi_pb"))?;
         anisette.open(id, &state)?.request_otp()
     })();
     match result {
@@ -192,7 +192,7 @@ fn provisioning_session(mut socket: Socket, anisette: &Anisette) -> Result<()> {
         step().map_err(|error| {
             let message = error.to_string();
             exchange_error = Some(message.clone());
-            Error::from_message(message)
+            Error::new(message)
         })
     });
     match outcome {
