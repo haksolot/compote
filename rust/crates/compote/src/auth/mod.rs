@@ -273,11 +273,23 @@ fn is_transient(error: &str) -> bool {
 /// Apple's code for "This action could not be completed due to possible environment mismatch."
 const ENVIRONMENT_MISMATCH: i64 = -29004;
 
-const MISMATCH_HELP: &str = "Apple refused the login before checking the password (-29004, \
-\"possible environment mismatch\"). This is not about your password. Since December 2026 Apple \
-answers this to many tools like compote, at times and not always. Don't try again right away, as \
-repeated failures may lock your Apple ID: wait a few hours, then run `compote auth login` again. \
-A login that was saved before is kept.";
+const MISMATCH_HELP: &str = "Apple refused the login (-29004, \"possible environment \
+mismatch\"). This is not about your password. Since December 2026 Apple refuses many of the \
+device identities that tools like compote make up. Wait a few minutes, then run \
+`compote auth login` again. A login that was saved before is kept.";
+
+/// How many identities one login may show Apple. It refuses about half of the new ones.
+const IDENTITIES: usize = 6;
+
+/// Whether Apple refused the identity alone: at the first request, before anything made from
+/// the password is sent. Later, a new identity would only ask for another two-factor code.
+fn identity_refused(error: &Report, challenged: bool) -> bool {
+    !challenged
+        && mismatch(error)
+        && error
+            .to_string()
+            .contains("GrandSlam error during initial login request")
+}
 
 fn mismatch(error: &Report) -> bool {
     error.iter_reports().any(|node| {
@@ -292,7 +304,7 @@ fn mismatch(error: &Report) -> bool {
 ///
 /// `two_factor` answers Apple's two-factor challenge. A transient server error before the
 /// challenge is retried, up to 5 attempts; after it, retrying would send a new code, so it
-/// is reported instead.
+/// is reported instead. An identity that Apple refuses is replaced, [`IDENTITIES`] in all.
 pub async fn login<F, Fut>(
     config: &Path,
     apple_id: &str,
@@ -305,11 +317,11 @@ where
     Fut: Future<Output = Result<TwoFactorCallbackResponse, Report>> + Send + 'static,
 {
     let mut identity = Identity::saved(config);
-    let mut may_renew = identity.fits_a_login();
-    if !may_renew {
+    if !identity.exists() {
         identity = Identity::new(config)?;
     }
-    let anisette = LocalAnisette::start(&identity)?;
+    let mut anisette = LocalAnisette::start(&identity)?;
+    let mut identities = 1;
     let mut attempt = 0;
     let mut account = loop {
         attempt += 1;
@@ -336,11 +348,16 @@ where
                     tokio::time::sleep(std::time::Duration::from_secs(attempt * 2)).await;
                     continue;
                 }
-                // Apple may refuse the identity alone, before it looks at the password.
-                if may_renew && mismatch(&error) {
-                    eprintln!("Apple refuses the device compote was: logging in as a new one.");
-                    may_renew = false;
+                if identities < IDENTITIES
+                    && identity_refused(&error, challenged.load(Ordering::SeqCst))
+                {
+                    identities += 1;
+                    eprintln!(
+                        "Apple refused compote's device identity, trying a new one ({identities}/{IDENTITIES})..."
+                    );
                     identity = Identity::new(config)?;
+                    anisette = LocalAnisette::start(&identity)?;
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                     continue;
                 }
                 return Err(match mismatch(&error) {
@@ -566,16 +583,32 @@ mod tests {
     #[test]
     fn an_environment_mismatch_is_told_from_a_wrong_password() {
         use rootcause::prelude::ResultExt;
-        let error = |code, message: &str| {
+        let error_at = |stage: &'static str, code, message: &str| {
             let refused = SideloadError::AuthWithMessage(code, message.into());
             let result: Result<(), Report> = Err(Report::new_sendsync(refused).into_dynamic());
             let error = result
-                .context("GrandSlam error during initial login request")
+                .context(stage)
                 .context("Failed to log in to Apple ID");
             error.unwrap_err().into_dynamic()
         };
+        let first = "GrandSlam error during initial login request";
+        let error = |code, message: &str| error_at(first, code, message);
         assert!(mismatch(&error(-29004, "possible environment mismatch")));
         assert!(!mismatch(&error(-20101, "incorrect password (-29004)")));
+
+        // Only the first request's refusal is worth a new identity, and not once a code is asked.
+        assert!(identity_refused(&error(-29004, "mismatch"), false));
+        assert!(!identity_refused(&error(-29004, "mismatch"), true));
+        assert!(!identity_refused(
+            &error(-20101, "incorrect password"),
+            false
+        ));
+        let proof = error_at(
+            "GrandSlam error during proof login request",
+            -29004,
+            "mismatch",
+        );
+        assert!(mismatch(&proof) && !identity_refused(&proof, false));
     }
 
     #[test]
