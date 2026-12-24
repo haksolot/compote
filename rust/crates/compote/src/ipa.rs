@@ -1,5 +1,5 @@
 //! `compote dev build --ipa`: packs a built `.app` into `Payload/<App>.app` in a zip beside it,
-//! as the Swift implementation does, which moves the `.app` into the archive.
+//! as compote 0.1.0 does, which moves the `.app` into the archive.
 
 use std::fs::File;
 use std::io::{Read, Write};

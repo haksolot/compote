@@ -1,6 +1,7 @@
 compote-anisette is a Rust port of parts of swift-anisette
 (https://github.com/KishanBagaria/swift-anisette, MIT, see LICENSE.swift-anisette),
-as vendored in swift/Vendor/swift-anisette. src/profile.json is copied from it unchanged.
+as vendored in compote 0.1.0
+(https://github.com/haksolot/compote/tree/v0.1.0/swift/Vendor/swift-anisette). src/profile.json is copied from it unchanged.
 
 The restore-image reader in src/install/ follows swift-anisette's Assets sources.
 Its APFS reader (src/install/apfs.rs) is adapted, through swift-anisette, from go-apfs

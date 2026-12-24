@@ -1,6 +1,6 @@
 //! Info.plist of an app or app extension.
 //!
-//! The Swift implementation writes compote.yml's keys over the file at `infoPath`, derives build
+//! compote 0.1.0 writes compote.yml's keys over the file at `infoPath`, derives build
 //! settings from the result (`ProjectProduct.infoPlistConfiguration`), and lets Swift Build's
 //! Info.plist processor complete it (`InfoPlistProcessorTaskAction`). This module does both
 //! steps in the same order, so that the generated Info.plist has the same keys and values.
@@ -530,7 +530,7 @@ mod tests {
         Value::Array(v.iter().map(|s| Value::String((*s).into())).collect())
     }
 
-    /// The Info.plist the Swift implementation writes for the `app` template (compote 0.x,
+    /// The Info.plist compote 0.1.0 writes for the `app` template (compote 0.x,
     /// Darwin SDK iphoneos27.3, read from DemoApp.app/Info.plist).
     #[test]
     fn app_template_matches_swift_output() {

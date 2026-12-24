@@ -12,7 +12,7 @@
 //! Each bundle is signed with the entitlements its profile grants, and gets the
 //! bundle identifier the profile's `application-identifier` names. Without a
 //! certificate the signature is ad-hoc. `--identity-plist` reads the
-//! certificate and key from the binary plist the Swift implementation saves
+//! certificate and key from the binary plist compote 0.1.0 saves
 //! per team (`certificate` and `privateKey.data`).
 
 use std::{collections::BTreeMap, path::PathBuf, process::ExitCode};
@@ -41,7 +41,7 @@ fn bundle_for(profile: Vec<u8>) -> Result<BundleSigning, Box<dyn std::error::Err
         .map(|(_, id)| id.to_owned())
         .filter(|id| !id.contains('*'));
     // A profile grants `TEAM.*` keychain groups; sign with the app's own
-    // group, as the Swift implementation and Xcode do.
+    // group, as compote 0.1.0 and Xcode do.
     if let (Some(app_id), Some(groups)) = (
         app_id,
         entitlements

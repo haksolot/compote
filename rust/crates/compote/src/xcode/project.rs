@@ -805,7 +805,7 @@ fn members(directory: &Path, folder: &Dict) -> Result<Vec<Member>> {
     Ok(out)
 }
 
-/// The phase a file joins by its type: rules of the Swift implementation
+/// The phase a file joins by its type: rules of compote 0.1.0
 /// (XcodeSynchronizedFolder+Routing.swift), measured there against `xcodebuild -dumpPIF`.
 fn implicit_phase(file_type: &str, phases: &[Phase]) -> Option<usize> {
     const HEADERS: &[&str] = &["sourcecode.c.h", "sourcecode.cpp.h", "text.apinotes"];

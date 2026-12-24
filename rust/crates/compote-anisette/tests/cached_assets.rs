@@ -1,5 +1,5 @@
 //! Runs against the Apple assets in compote's cache when they are there (they are
-//! downloaded by the Swift compote's first login); skipped otherwise, as on CI.
+//! downloaded by compote 0.1.0's first login); skipped otherwise, as on CI.
 
 use compote_anisette::{Anisette, default_anisette_directory, read_assets};
 

@@ -1,6 +1,6 @@
 //! compote.yml: the project configuration, and its environments.
 //!
-//! Mirrors `PackSchema` in the Swift implementation (swift/Sources/XToolSupport/PackSchema.swift):
+//! Mirrors `PackSchema` in compote 0.1.0 (swift/Sources/XToolSupport/PackSchema.swift):
 //! same keys, same validation messages, same environment resolution.
 
 use std::collections::BTreeMap;

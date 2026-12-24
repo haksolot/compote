@@ -1,4 +1,4 @@
-//! What a user of compote 0.1.0, the Swift implementation, types and has on disk: every command
+//! What a user of compote 0.1.0, written in Swift, types and has on disk: every command
 //! line below is one its --help gives, and still works, or says what to type instead.
 
 use clap::Parser;

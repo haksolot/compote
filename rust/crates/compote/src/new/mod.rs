@@ -1,5 +1,5 @@
-//! `compote new`: a Swift package ready to build with `compote dev`, as the Swift
-//! implementation's `NewCommand` makes it (swift/Sources/XToolSupport/NewCommand.swift).
+//! `compote new`: a Swift package ready to build with `compote dev`, as compote 0.1.0's
+//! `NewCommand` makes it (swift/Sources/XToolSupport/NewCommand.swift).
 
 pub mod templates;
 
@@ -11,8 +11,8 @@ use anyhow::{Result, bail};
 
 pub use templates::Template;
 
-/// Where the organization ID is remembered: `<config>/data/CompoteOrgID`, the key the Swift
-/// implementation's `DirectoryStorage` uses, so that both read the same one.
+/// Where the organization ID is remembered: `<config>/data/CompoteOrgID`, the key compote 0.1.0's
+/// `DirectoryStorage` uses, so that both read the same one.
 const ORG_ID_STORAGE_KEY: &str = "CompoteOrgID";
 
 pub struct Options {
@@ -80,7 +80,7 @@ Created {name}. Next steps:
     Ok(())
 }
 
-/// Writes each file under `base` with a final newline, as the Swift implementation does.
+/// Writes each file under `base` with a final newline, as compote 0.1.0 does.
 pub fn write_files(
     base: &Path,
     files: &[(String, String)],
@@ -193,7 +193,7 @@ pub fn bundle_id_for(org_id: &str, module: &str) -> String {
 /// Runs `git init` unless git is missing or the directory is already inside a work tree.
 ///
 /// compote needs nothing installed beside it (ADR-4d50): git is used only when it is there,
-/// and its absence is reported, not an error, exactly as the Swift implementation does.
+/// and its absence is reported, not an error, exactly as compote 0.1.0 does.
 fn initialize_git(directory: &Path) -> bool {
     let git = |arguments: &[&str]| -> Option<bool> {
         Command::new("git")

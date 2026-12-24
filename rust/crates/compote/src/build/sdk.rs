@@ -1,6 +1,6 @@
 //! The Darwin SDK installed by `compote sdk install`, and the Swift SDK generated from it.
 //!
-//! The Swift implementation hands the SDK to Swift Build; this implementation drives SwiftPM
+//! compote 0.1.0 hands the SDK to Swift Build; this implementation drives SwiftPM
 //! instead, through a Swift SDK bundle (`swift-sdk.json`, `toolset.json`) written next to the
 //! build. Its settings are those of `BuildCoordinator.makeBuildRequest` on Linux.
 
@@ -10,14 +10,14 @@ use anyhow::{Context, Result, bail};
 use serde_json::json;
 
 /// Values Swift Build uses for the Xcode version when it runs without Xcode, as it does on
-/// Linux: they are what the Swift implementation writes in DTXcode and DTXcodeBuild.
+/// Linux: they are what compote 0.1.0 writes in DTXcode and DTXcodeBuild.
 pub const XCODE_VERSION_ACTUAL: &str = "10989";
 pub const XCODE_PRODUCT_BUILD_VERSION: &str = "99T999";
 /// Swift Build's default GCC_VERSION, written in DTCompiler.
 pub const GCC_VERSION: &str = "com.apple.compilers.llvm.clang.1_0";
 
 /// `$XDG_CONFIG_HOME/compote` when `XDG_CONFIG_HOME` is absolute, else `~/.config/compote`,
-/// as in the Swift implementation's `PersistentDirectoryProvider`; `%APPDATA%\compote` on
+/// as in compote 0.1.0's `PersistentDirectoryProvider`; `%APPDATA%\compote` on
 /// Windows, as compote-device resolves it.
 pub fn persistent_directory() -> Result<PathBuf> {
     if cfg!(windows)

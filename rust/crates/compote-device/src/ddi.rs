@@ -2,7 +2,7 @@
 //!
 //! Xcode downloads it separately from Xcode.xip, so compote fetches Apple's files from the
 //! DeveloperDiskImage repository (MIT) at a pinned commit and checks their SHA-256 (ADR-3c99),
-//! into the folder the Swift implementation uses: `<compote cache>/ddi/iOS-<build>`. The
+//! into the folder compote 0.1.0 uses: `<compote cache>/ddi/iOS-<build>`. The
 //! device only mounts the image with a signature Apple's server issues for that device,
 //! which covers the image's digest: a modified image would be refused anyway.
 
@@ -28,7 +28,7 @@ const FILES: [(&str, &str); 3] = [
     ),
 ];
 
-/// compote's cache root, as the Swift implementation computes it:
+/// compote's cache root, as compote 0.1.0 computes it:
 /// `$COMPOTE_TMPDIR/sh.compote` when set, `~/Library/Caches/sh.compote` on macOS,
 /// `%LOCALAPPDATA%\sh.compote` on Windows, `$XDG_CACHE_HOME/compote` or `~/.cache/compote`.
 pub fn cache_directory() -> Option<PathBuf> {

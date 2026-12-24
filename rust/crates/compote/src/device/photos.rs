@@ -1,4 +1,4 @@
-//! `photos list` and `photos pull`. The Swift compote has neither.
+//! `photos list` and `photos pull`. compote 0.1.0 has neither.
 
 use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::PathBuf;

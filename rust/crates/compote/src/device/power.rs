@@ -1,4 +1,4 @@
-//! `reboot` and `shutdown`. The Swift compote has neither.
+//! `reboot` and `shutdown`. compote 0.1.0 has neither.
 
 use std::io::IsTerminal;
 

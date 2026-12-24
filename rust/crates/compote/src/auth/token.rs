@@ -1,4 +1,4 @@
-//! The saved login, in the file the Swift implementation writes: `<config>/data/XTLAuthToken`,
+//! The saved login, in the file compote 0.1.0 writes: `<config>/data/XTLAuthToken`,
 //! the JSON Swift's `Codable` makes of `AuthToken.xcode(...)`.
 //!
 //! Swift encodes the enum as `{"xcode": {"_0": {...}}}` and `Date` as seconds since
