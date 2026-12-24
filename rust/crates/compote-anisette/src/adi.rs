@@ -246,10 +246,14 @@ mod tests {
     fn stand_in(directory: &Path, name: &str) -> PathBuf {
         let suffix = std::env::consts::EXE_SUFFIX;
         let test = std::env::current_exe().unwrap();
-        let built = test.parent().unwrap().with_file_name("examples");
-        let built = built.join(format!("stand_in_adi{suffix}"));
+        // How deep cargo puts tests under target/debug depends on its version.
+        let built = test
+            .ancestors()
+            .map(|folder| folder.join(format!("examples/stand_in_adi{suffix}")))
+            .find(|built| built.is_file())
+            .expect("run the tests with the examples, not --lib alone");
         let copy = directory.join(format!("{name}{suffix}"));
-        std::fs::copy(&built, &copy).expect("run the tests with the examples, not --lib alone");
+        std::fs::copy(&built, &copy).unwrap();
         copy
     }
 

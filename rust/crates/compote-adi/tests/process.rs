@@ -98,23 +98,24 @@ fn compote_adi_ends_with_a_compote_that_is_killed() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut errors = compote.stderr.take().unwrap();
-    let mut said = vec![];
-    while !String::from_utf8_lossy(&said).contains("ready") {
-        let mut byte = [0];
-        assert_eq!(errors.read(&mut byte).unwrap(), 1, "it did not start");
-        said.push(byte[0]);
+    fn read_until(words: &str, mut from: impl Read) {
+        let mut said = vec![];
+        while !String::from_utf8_lossy(&said).contains(words) {
+            let mut byte = [0];
+            assert_eq!(from.read(&mut byte).unwrap(), 1, "it did not say {words}");
+            said.push(byte[0]);
+        }
     }
+    read_until("ready", compote.stderr.as_mut().unwrap());
+    // compote-adi started too, and shares this pipe.
+    let mut output = compote.stdout.take().unwrap();
+    read_until("compote-adi 1 v", &mut output);
     compote.kill().unwrap();
     compote.wait().unwrap();
     // compote-adi holds the other end of this pipe: it closes once the program is gone.
     let killed = Instant::now();
-    let mut written = vec![];
-    let mut output = compote.stdout.take().unwrap();
-    output.read_to_end(&mut written).unwrap();
+    output.read_to_end(&mut vec![]).unwrap();
     assert!(killed.elapsed() < Duration::from_secs(10));
-    let written = String::from_utf8_lossy(&written);
-    assert!(written.contains("compote-adi 1 v"), "{written}");
 }
 
 #[test]
