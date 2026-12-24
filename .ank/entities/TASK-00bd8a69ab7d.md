@@ -16,7 +16,7 @@ done_criteria: |
 criteria_by: creator
 method: tdd
 schema: 4
-version: 3
+version: 5
 ---
 
 TASK-9edf proved the way on 2026-12-24 (Watch4,1, watchOS 10.6.2, iOS 27.3, Windows, free account). Its probe, compote-device's examples/watch_probe, holds the exchanges and a fake peer to start from, and goes once this task replaces it. Open questions: whether the pairing record needs the private key in the request, whether the tunnel over Wi-Fi works, and whether launching from the computer is possible.
