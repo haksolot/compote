@@ -3,9 +3,15 @@
 #   .\scripts\test-get.ps1
 #
 # Each case runs `irm <address>/get.ps1 | iex` in a new Windows PowerShell 5.1, and in PowerShell 7
-# when there is one, as a user does, and checks what the user would see: the exit status, the
-# output, and what landed in the folder. PATH, in the registry, is touched only on GitHub's
-# runners, or with COMPOTE_TEST_PATH=1. Needs Python 3.
+# when there is one, and checks what the user would see: the exit status, the output, and what
+# landed in the folder.
+#
+# That line is in a script file, not in the arguments of PowerShell: Microsoft Defender takes
+# `powershell -Command "irm ... | iex"` for a trojan (Commando.B!ml) and at times refuses to start it.
+# A user types the line in a terminal, which starts nothing.
+#
+# PATH, in the registry, is touched only on GitHub's runners, or with COMPOTE_TEST_PATH=1. Needs
+# Python 3.
 param([string[]] $Shells = (@('powershell.exe') + @(if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' })))
 $ErrorActionPreference = 'Stop'
 $work = Join-Path ([IO.Path]::GetTempPath()) "compote test $([IO.Path]::GetRandomFileName())"  # with spaces
@@ -114,13 +120,15 @@ $server = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList '-I',
 
 function Get-Installed { try { & (Join-Path $script:folder 'compote.exe') --version } catch { 'nothing' } }
 
+$line = Join-Path $work 'line.ps1'
+
 # Runs get.ps1 with these variables; sets $status and $out.
 function Invoke-Get([hashtable] $variables = @{}) {
     $all = @{ COMPOTE_RELEASES_URL = $url; COMPOTE_INSTALL_DIR = $script:folder; COMPOTE_NO_PATH = '1' } + $variables
     foreach ($name in $all.Keys) { Set-Item "env:$name" $all[$name] }
     try {
         $ErrorActionPreference = 'Continue'
-        $script:out = & $script:shell -NoProfile -Command "irm $url/get.ps1 | iex" 2>&1 | ForEach-Object { "$_" }
+        $script:out = & $script:shell -NoProfile -ExecutionPolicy Bypass -File $line 2>&1 | ForEach-Object { "$_" }
         $script:status = $LASTEXITCODE
     } finally { foreach ($name in $all.Keys) { Remove-Item "env:$name" -ErrorAction SilentlyContinue } }
 }
@@ -134,6 +142,7 @@ function Test-Refused([string] $what, [string] $words, [string] $installed = 'no
 try {
     foreach ($try in 1..100) { if (Test-Path -LiteralPath $port) { break }; Start-Sleep -Milliseconds 100 }
     $url = "http://127.0.0.1:$([IO.File]::ReadAllText($port))"
+    [IO.File]::WriteAllText($line, "irm $url/get.ps1 | iex")
     foreach ($script:shell in $Shells) {
         Write-Host "get.ps1 in $shell"
         $script:folder = Join-Path $work "$shell home\Programs\compote"
