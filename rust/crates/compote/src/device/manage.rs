@@ -96,7 +96,8 @@ pub fn install(args: InstallArgs) -> Result<bool> {
                 run(move || async move {
                     let link = connect(&device, &config).await?;
                     let udid = &device.udid;
-                    super::watch::install(&link, &config, udid, &watch_app, &watch, &args.trust)
+                    let trust = &args.trust;
+                    super::watch::install(&link, &config, udid, &watch_app, &watch, trust, None)
                         .await
                 })
                 .map_err(|error| signer.hide(error))?;

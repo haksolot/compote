@@ -98,7 +98,8 @@ impl Person for User {
 }
 
 /// Installs the signed watch app at `app` on the watch paired with the iPhone `udid`, which
-/// has the iOS app already.
+/// has the iOS app already. `former` and what is returned: the build there, which isn't sent
+/// again.
 pub async fn install(
     link: &Link,
     config: &Path,
@@ -106,20 +107,27 @@ pub async fn install(
     app: &Path,
     watch: &str,
     trust: &TrustArgs,
-) -> Result<()> {
+    former: Option<u64>,
+) -> Result<u64> {
     let user = User::new(watch, trust.trust_watch);
     let installed = async {
         let mut watch = WatchApps::open(link, config, udid, &user, WAITS).await?;
-        watch.install(app).await
+        watch.install(app, former).await
     };
-    installed
+    let installed = installed
         .await
         .context("The app is on the iPhone, but its watch app was not installed on the watch")?;
-    eprintln!(
-        "\rInstalled on the Apple Watch {}: open it there.",
-        user.watch
-    );
-    Ok(())
+    match installed.kept {
+        true => eprintln!(
+            "\rThe watch app didn't change: it stays as it is on the Apple Watch {}.",
+            user.watch
+        ),
+        false => eprintln!(
+            "\rInstalled on the Apple Watch {}: open it there.",
+            user.watch
+        ),
+    }
+    Ok(installed.build)
 }
 
 /// Nobody is there: `compote refresh` asks nothing, on the watch either.
@@ -157,7 +165,8 @@ pub async fn has(link: &Link, config: &Path, udid: &str, bundle_id: &str) -> Res
 /// Installs the watch app at `app` over the one that compote installed, asking nothing.
 pub async fn renew(link: &Link, config: &Path, udid: &str, app: &Path) -> Result<()> {
     let mut watch = WatchApps::open(link, config, udid, &Nobody, WAITS).await?;
-    watch.install(app).await
+    watch.install(app, None).await?;
+    Ok(())
 }
 
 /// Removes the watch app `bundle_id`. False when the watch doesn't have it.

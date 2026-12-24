@@ -706,13 +706,19 @@ ends. `compote dev --watch` tries the watch again at each save. When nobody can 
 the trust record, or you answer no, both stop at once.
 
 > [!WARNING]
-> Installing a new version can erase the watch app's data. When its own copy of the app is
-> updated, the iPhone may remove the watch app from the watch, with its data, before compote
-> puts the new version there. compote can't prevent it. Keep nothing on the watch that you
-> can't lose while you develop.
+> An update normally keeps the watch app's data, but it can erase them. When its own copy of
+> the app is updated, the iPhone sometimes removes the watch app from the watch, with its data,
+> before compote puts the new version there: seen once in the updates tried. compote can't
+> prevent it. Keep nothing on the watch that you can't lose while you develop.
 
-The iPhone may also be installing or removing the watch app when compote gets there. compote
-says so, waits for up to 3 minutes, and installs the app again if the iPhone removed it.
+An update takes longer than a first install. The iPhone also sends its own copy of the new
+version, which the watch refuses with a free account, and compote waits for the end of that: a
+few seconds most often, up to 6 minutes when the watch doesn't answer the iPhone. compote reads
+the iPhone's log to know when it is over. If the iPhone removed the app, compote installs it.
+
+With `compote dev --watch`, count about 20 seconds more for each save that changes the watch app,
+and about 10 when it stays the same: compote then only checks that it is still there. These are
+estimates from the logs of a few installs of a small app.
 
 | Command | What it does |
 | --- | --- |

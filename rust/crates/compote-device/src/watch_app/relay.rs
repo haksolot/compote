@@ -15,7 +15,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use idevice::{Idevice, pairing_file::PairingFile, provider::IdeviceProvider};
+use idevice::{
+    Idevice, pairing_file::PairingFile, provider::IdeviceProvider, syslog_relay::SyslogRelayClient,
+};
 use tokio::time::sleep;
 
 use super::wire::{Broken, Stream, Wire, dict, port, within};
@@ -40,11 +42,19 @@ pub struct Waits {
     pub settle: Duration,
     /// Stopping one forward.
     pub stop: Duration,
-    /// For the iPhone to end what it does itself with the app on the watch, from the first
-    /// time it is in the way.
+    /// For the iPhone to end what it does itself with the app on the watch, from the moment its
+    /// iOS app is installed.
     pub busy: Duration,
-    /// Between two tries meanwhile.
+    /// How long its log says nothing of the app before it is taken to do nothing.
+    pub quiet: Duration,
+    /// Instead, when its log can't be read.
+    pub unheard: Duration,
+    /// Between two tries, when its log doesn't say that it ended.
     pub again: Duration,
+    /// The same, when its log can't be read.
+    pub again_unheard: Duration,
+    /// How long the person waits without a word.
+    pub wordless: Duration,
     /// From the start of an install, how long the iPhone may take to remove the app: it did
     /// 3 s after its own was updated.
     pub removal: Duration,
@@ -58,9 +68,15 @@ pub const WAITS: Waits = Waits {
     settle: Duration::from_secs(1),
     // Windows leaves a program 5 s when its window is closed, with two forwards to stop.
     stop: Duration::from_secs(2),
-    // The iPhone's own install was seen running for 49 s.
-    busy: Duration::from_secs(180),
-    again: Duration::from_secs(5),
+    // An install of the iPhone's that the watch didn't answer lasted 298 s.
+    busy: Duration::from_secs(360),
+    // Its install began 2 to 3 s after the iOS app's, with a line each second, and the watch
+    // refused it 3 s later.
+    quiet: Duration::from_secs(5),
+    unheard: Duration::from_secs(12),
+    again: Duration::from_secs(60),
+    again_unheard: Duration::from_secs(30),
+    wordless: Duration::from_secs(10),
     removal: Duration::from_secs(10),
 };
 
@@ -70,6 +86,8 @@ pub trait Phone {
     /// A new connection to the companion proxy, which answers one command per connection.
     async fn companion(&self) -> Result<Stream>;
     async fn connect(&self, port: u16) -> Result<Stream>;
+    /// The iPhone's log, from now on.
+    async fn log(&self) -> Result<SyslogRelayClient>;
 }
 
 impl Phone for Link {
@@ -103,6 +121,10 @@ impl Phone for Link {
             Link::Wifi { handle, .. } => Ok(Box::new(handle.clone().connect(port).await?)),
         }
     }
+
+    async fn log(&self) -> Result<SyslogRelayClient> {
+        self.clone().syslog().await
+    }
 }
 
 /// TLS over `stream`, with the keys of `record`.
@@ -119,7 +141,7 @@ struct Forward {
 }
 
 pub struct Relay<'a, P> {
-    phone: &'a P,
+    pub phone: &'a P,
     pub waits: Waits,
     forwards: Vec<Forward>,
     /// The ports that may be forwarded. Locked: one compote at a time uses the watch.

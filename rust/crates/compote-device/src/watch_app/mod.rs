@@ -6,6 +6,7 @@
 //! `com.apple.streaming_zip_conduit` takes the app. compote never turns Developer Mode on.
 
 mod conduit;
+mod iphone;
 mod record;
 mod relay;
 #[cfg(test)]
@@ -21,6 +22,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 pub use relay::{Phone, WAITS, Waits};
 
 use conduit::App;
+use iphone::Work;
 use record::Record;
 use relay::{Relay, secure};
 use wire::{Broken, Refused, Stream, Wire, dict, is_true, port, refusal, refuse_errors, within};
@@ -33,6 +35,8 @@ const AMFI: &str = "com.apple.amfi.lockdown";
 const UNTRUSTED: &str = "InvalidHostID";
 /// How much of the app goes in one write.
 const PART: usize = 64 << 10;
+/// Between two looks at what the iPhone does.
+const LOOK: Duration = Duration::from_millis(250);
 
 const UNLOCK: &str = "The Apple Watch doesn't answer. Unlock it, keep it on your wrist or its charger, near the iPhone, and try again. After a restart it answers only once unlocked";
 const TURN_ON: &str = "Developer Mode is off on the Apple Watch, and only you can turn it on. On the watch: Settings > Privacy & Security > Developer Mode. The watch restarts and asks to confirm; unlock it, then try again. Nothing was sent to the watch";
@@ -85,6 +89,14 @@ impl fmt::Display for Removed {
 
 impl std::error::Error for Removed {}
 
+/// How an install ended.
+pub struct Installed {
+    /// Names this very build, signature included.
+    pub build: u64,
+    /// Whether the watch had it already, and nothing was sent.
+    pub kept: bool,
+}
+
 /// The one watch paired with an iPhone.
 pub struct WatchApps<'a, P, H> {
     config: &'a Path,
@@ -92,6 +104,8 @@ pub struct WatchApps<'a, P, H> {
     relay: Relay<'a, P>,
     /// The watch's.
     udid: String,
+    /// Whether the progress of sending the app was shown: once, however many tries.
+    shown: bool,
 }
 
 /// Stops what an earlier compote left forwarded on the iPhone `udid`, just reached.
@@ -169,6 +183,7 @@ impl<'a, P: Phone, H: Person> WatchApps<'a, P, H> {
             person,
             relay,
             udid,
+            shown: false,
         })
     }
 
@@ -178,18 +193,47 @@ impl<'a, P: Phone, H: Person> WatchApps<'a, P, H> {
     /// To call right after its iOS app is installed, never before. When the iPhone updates an
     /// app whose watch app is on the watch, it acts there by itself: it installs its own copy,
     /// or finds the watch app untrusted for a moment and removes it. compote can't prevent
-    /// either, so it comes last, and tries again while the iPhone is in the way.
-    pub async fn install(&mut self, app: &Path) -> Result<()> {
+    /// either: it waits for the end of that, then installs.
+    ///
+    /// `former`: the build that compote knows it put there last. The same one is only looked
+    /// for.
+    pub async fn install(&mut self, app: &Path, former: Option<u64>) -> Result<Installed> {
         let app = App::read(app)?;
+        let work = Work::new(&app.bundle_id, self.relay.waits);
+        let phone = self.relay.phone;
+        tokio::select! {
+            done = self.install_after(&work, &app, former) => done,
+            never = work.follow(phone) => match never {},
+        }
+    }
+
+    async fn install_after(
+        &mut self,
+        work: &Work<'_>,
+        app: &App,
+        former: Option<u64>,
+    ) -> Result<Installed> {
         let waits = self.relay.waits;
-        let mut end = None;
-        let mut said = None;
+        let end = Instant::now() + waits.busy;
+        let build = app.build();
+        let mut said = false;
+        self.wait(end, &mut said, || work.is_over()).await?;
+        // Without the app, or without an answer, the install below says what is wrong.
+        if former == Some(build) {
+            match self.has(&app.bundle_id).await {
+                Ok(true) => return Ok(Installed { build, kept: true }),
+                Err(error) if error.is::<Interrupted>() => return Err(error),
+                _ => {}
+            }
+        }
         let done = loop {
-            let done = self.install_once(&app).await;
-            let Some(why) = done.as_ref().err().and_then(in_the_way) else {
+            let start = Instant::now();
+            let done = self.install_once(app).await;
+            let Some(obstacle) = done.as_ref().err().and_then(in_the_way) else {
                 break done;
             };
-            if Instant::now() >= *end.get_or_insert_with(|| Instant::now() + waits.busy) {
+            self.shown = true;
+            if Instant::now() >= end {
                 break done.map_err(|error| match error.is::<Removed>() {
                     true => error,
                     false => error.context(format!(
@@ -198,14 +242,17 @@ impl<'a, P: Phone, H: Person> WatchApps<'a, P, H> {
                     )),
                 });
             }
-            if said.replace(why) != Some(why) {
-                self.person.say(why);
+            match obstacle {
+                Obstacle::Removed => self.person.say(
+                    "The app is gone from the Apple Watch: the iPhone can remove it when its own app is updated. Installing it again...",
+                ),
+                Obstacle::Held => {
+                    self.say_busy(&mut said);
+                    let refused = Instant::now();
+                    self.wait(end, &mut said, || work.is_worth_a_try(start, refused))
+                        .await?;
+                }
             }
-            let pause = async {
-                sleep(waits.again).await;
-                Ok(())
-            };
-            self.or_interrupted(pause).await?;
         };
         match done {
             Err(error) if error.is::<DeveloperModeOff>() => {
@@ -215,7 +262,32 @@ impl<'a, P: Phone, H: Person> WatchApps<'a, P, H> {
             Err(error) if error.is::<Interrupted>() => {
                 Err(error.context("The watch may still finish installing the app"))
             }
-            done => done,
+            Err(error) => Err(error),
+            Ok(()) => Ok(Installed { build, kept: false }),
+        }
+    }
+
+    /// Waits until `ready`, or `end`. A wait that lasts is explained, once.
+    async fn wait(&self, end: Instant, said: &mut bool, ready: impl Fn() -> bool) -> Result<()> {
+        let start = Instant::now();
+        let looks = async {
+            while !ready() && Instant::now() < end {
+                if start.elapsed() >= self.relay.waits.wordless {
+                    self.say_busy(said);
+                }
+                sleep(LOOK).await;
+            }
+            Ok(())
+        };
+        self.or_interrupted(looks).await
+    }
+
+    fn say_busy(&self, said: &mut bool) {
+        if !std::mem::replace(said, true) {
+            self.person.say(&format!(
+                "The iPhone is installing or removing the app on the Apple Watch too. compote waits for it to end: a few seconds most often, up to {} minutes when the watch doesn't answer it. Nothing is broken.",
+                self.relay.waits.busy.as_secs() / 60
+            ));
         }
     }
 
@@ -319,6 +391,7 @@ impl<'a, P: Phone, H: Person> WatchApps<'a, P, H> {
         let mut visit = Visit {
             relay: &mut self.relay,
             person: self.person,
+            show: !self.shown,
         };
         let done = tokio::select! {
             done = work(&mut visit) => done,
@@ -339,22 +412,24 @@ impl<'a, P: Phone, H: Person> WatchApps<'a, P, H> {
     }
 }
 
-/// What to say when `error` comes from what the iPhone does itself with the app on the watch,
-/// which ends.
-fn in_the_way(error: &Error) -> Option<&'static str> {
+/// What the iPhone does itself with the app on the watch, and which ends.
+enum Obstacle {
+    /// It removed the app that compote had installed.
+    Removed,
+    /// Its own work holds the app.
+    Held,
+}
+
+fn in_the_way(error: &Error) -> Option<Obstacle> {
     if error.is::<Removed>() {
-        return Some(
-            "The app is gone from the Apple Watch: the iPhone can remove it when its own app is updated. Installing it again...",
-        );
+        return Some(Obstacle::Removed);
     }
     // 48: another program's install holds the app. 24: it was uninstalled meanwhile.
     let detail = &error.downcast_ref::<Refused>()?.detail;
     let held = ["48", "24"]
         .iter()
         .any(|code| detail.contains(&format!("IXErrorDomain Code={code} ")));
-    held.then_some(
-        "The iPhone is installing or removing the app on the Apple Watch too. Waiting for it to end...",
-    )
+    held.then_some(Obstacle::Held)
 }
 
 /// `error` led by what it means for the person. `gone`: the iPhone doesn't answer either.
@@ -384,6 +459,8 @@ fn explain(error: Error, gone: bool) -> Error {
 struct Visit<'v, 'a, P, H> {
     relay: &'v mut Relay<'a, P>,
     person: &'a H,
+    /// Whether to show the progress of sending the app.
+    show: bool,
 }
 
 // MARK: - Lockdown
@@ -619,7 +696,9 @@ impl<P: Phone, H: Person> Visit<'_, '_, P, H> {
             for part in stream.chunks(PART) {
                 conduit.write(part).await?;
                 sent += part.len();
-                self.person.progress((sent * 100 / stream.len()) as u64);
+                if self.show {
+                    self.person.progress((sent * 100 / stream.len()) as u64);
+                }
             }
             anyhow::Ok(())
         };
