@@ -107,7 +107,12 @@ pub fn run(args: RunArgs) -> Result<bool> {
     let app = build::build(Path::new("."), &options)?.app;
     device::run(move || async move {
         let bundle_id = session.deploy(app).await?;
-        match session.launch(&bundle_id).await? {
+        // Once the watch was used, Ctrl-C no longer ends the program by itself.
+        let launched = tokio::select! {
+            launched = session.launch(&bundle_id) => launched?,
+            () = compote_device::watch_app::interrupted() => return Err(anyhow!("interrupted")),
+        };
+        match launched {
             Some(console) => Ok(console.await? != RunEnd::Crashed),
             None => Ok(true),
         }
