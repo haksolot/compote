@@ -5,15 +5,20 @@ slug: a-watch-app-is-installed-through-the-paired-ipho
 title: A watch app is installed through the paired iPhone, by the iPhone's transfer or straight into the watch's developer services
 created: 2026-12-24T08:45:19Z
 author: worker-6f12
-status: proposed
+status: accepted
 scope:
   - rust/crates/compote/**
   - rust/crates/compote-device/**
 constraint: |
   compote builds a watchOS app as a single-target app embedded in Watch/ of an iOS app (a minimal stub container when watch-only), and installs it through the paired iPhone, either by the iPhone's own transfer or, for free accounts, by the companion proxy to the watch's own lockdown and streaming_zip_conduit with a trust record of the watch's own; compote never turns Developer Mode on by itself; watchOS support is written in Rust, never in the Swift implementation.
 supersedes: ADR-bcee237fd99e
+ratified: 8973f453cb72
+anchor: b915ee4aa5819302e508cdfa1e0e7434a2b918c0
+verified:
+  - by: seanl@sean-laptop
+    at: 2026-12-24T08:47:56Z
 schema: 4
-version: 1
+version: 2
 ---
 
 ## Context
